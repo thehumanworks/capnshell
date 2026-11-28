@@ -18,12 +18,15 @@ const NO_WAIT = process.platform === "win32" ? 0 : constants.O_NONBLOCK ?? 0;
 /**
  * Make a rename in a directory last through a crash or power loss: on POSIX the name is the
  * directory's to keep, so the directory is synced too. Windows cannot open a directory for that,
- * and NTFS logs the rename itself.
+ * and NTFS logs the rename itself. The rename has taken effect by then, so a directory that cannot
+ * be synced, as on some network file systems, leaves the save made rather than reported as failed.
  */
 function syncDirectory(directory: string): void {
   if (process.platform === "win32") return;
-  const fd = openSync(directory, "r");
-  try { fsyncSync(fd); } finally { closeSync(fd); }
+  try {
+    const fd = openSync(directory, "r");
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  } catch { /* Made, if less certain to survive a power loss. */ }
 }
 
 /** A private directory under the configuration directory, holding one private file per name. */

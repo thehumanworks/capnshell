@@ -31,6 +31,18 @@ test.skipIf(process.platform === "win32")("a rewrite syncs the new file, then it
   try { queueFiles.rewrite("0123abcd", "new\n"); } finally { spy.mockRestore(); }
   expect(synced).toEqual(["file", "directory"]);
   expect(queueFiles.read("0123abcd")).toBe("new\n");
+
+  // The rename has taken effect by then: a directory that cannot be synced does not make it fail.
+  const failing = spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+    if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error("EINVAL: invalid argument, fsync"), { code: "EINVAL" });
+    sync(fd);
+  });
+  try { queueFiles.rewrite("0123abcd", "newer\n"); } finally { failing.mockRestore(); }
+  expect(queueFiles.read("0123abcd")).toBe("newer\n");
+  // The file's own sync stays strict: a save that may not last is reported, and the old contents stay.
+  const strict = spyOn(fs, "fsyncSync").mockImplementation(() => { throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" }); });
+  try { expect(() => queueFiles.rewrite("0123abcd", "lost\n")).toThrow("EIO"); } finally { strict.mockRestore(); }
+  expect(queueFiles.read("0123abcd")).toBe("newer\n");
 });
 
 test.skipIf(process.platform === "win32")("names are validated, and a saved name is never replaced", () => {
