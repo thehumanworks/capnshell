@@ -24,12 +24,15 @@ mock.module("./config.js", () => ({
 }));
 const studio = generateIdentity();
 const pi = generateIdentity();
+const gateway = generateIdentity();
 let dir: string;
 const previous = process.env.CNS_CONFIG_DIR;
 before(() => {
   dir = mkdtempSync(path.join(os.tmpdir(), "cns-options-"));
   process.env.CNS_CONFIG_DIR = dir;
   if (posix) savePairedPeer("studio", { publicKey: studio.publicKey, addresses: ["ws://192.168.1.10:47381"], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: expandGrants(["all"]) } });
+  // The cns gateway, as a mesh saves it: it dials devices and is never dialed.
+  if (posix) savePairedPeer("gateway", { publicKey: gateway.publicKey, addresses: [], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: [] }, mesh: "home", gateway: true });
   if (posix) savePairedPeer("pi", { publicKey: pi.publicKey, addresses: ["ws://192.168.1.20:47381"], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: [] } });
 });
 after(() => {
@@ -181,6 +184,7 @@ test("run takes several devices, DEVICE,DEVICE or --all, each of which must be p
   copyFileSync(path.join(dir, "peers", "studio"), path.join(dir, "peers", "Studio"));
   try { assert.deepEqual(names(parseOptions(["run", "studio,pi,Studio", "--", "uptime"])), ["studio", "pi"]); }
   finally { rmSync(path.join(dir, "peers", "Studio")); }
+  // Every paired device but the gateway.
   assert.deepEqual(names(parseOptions(["run", "--all", "--", "uptime"])), ["pi", "studio"]);
   assert.deepEqual(names(parseOptions(["run", "-a", "-n", "--", "uptime"])), ["pi", "studio"]);
   assert.deepEqual(parseOptions(["run", "studio,pi", "--secret", "KEY", "--", "uptime"]).secrets, ["KEY"]);
