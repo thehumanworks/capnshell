@@ -65,13 +65,13 @@ export async function openCopy(from: Side, value: string, options: OpenOptions =
   const { root = os.tmpdir(), open = (file: string) => openWithDefaultApp(file) } = options;
   const source = from.resolve(value);
   const shown = strictlyPrintable(`${from.prefix}${source}`);
+  const found = await from.stat(source);
+  if (!found) throw new Error(`${shown}: No such file or directory. With cns completion loaded, Tab completes the paths there (see cns completion --help).`);
+  if (found.kind === "directory") throw new Error(`${shown} is a directory; cns open opens one file. To copy the directory here: cns cp -r ${shown} .`);
   const name = copyName(from.paths.basename(source));
   if (!OPENS.has(path.extname(name).slice(1).toLowerCase())) {
     throw new Error(`cns open opens PDFs, images, audio, video and plain text (cns open --help lists them), which apps show rather than run; ${shown} may run as a program. To open it anyway, copy it here and open it yourself: cns cp ${shown} .`);
   }
-  const found = await from.stat(source);
-  if (!found) throw new Error(`${shown}: No such file or directory. With cns completion loaded, Tab completes the paths there (see cns completion --help).`);
-  if (found.kind === "directory") throw new Error(`${shown} is a directory; cns open opens one file. To copy the directory here: cns cp -r ${shown} .`);
   await sweep(root);
   // mkdtemp makes the folder 0700, under a name no one could have made first.
   const folder = await mkdtemp(path.join(root, FOLDER_PREFIX));
