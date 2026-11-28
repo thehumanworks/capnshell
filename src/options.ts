@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { resolvePeer, type Grant } from "./peers.js";
+import { reachablePeers, resolvePeer, type Grant } from "./peers.js";
 import { Command, Option } from "commander";
 import { z } from "zod";
 import { MAX_SCREEN_HISTORY, MAX_TIMEOUT_MS, sessionNameSchema } from "./shell.js";
@@ -49,6 +49,7 @@ const peerOptionsSchema = z.strictObject({
   until: z.string().min(1, "--until requires text.").max(4096).optional(),
   json: z.boolean().optional(),
   stdin: z.boolean().default(true),
+  all: z.boolean().optional(),
   recursive: z.boolean().optional(),
 });
 
@@ -120,6 +121,8 @@ export interface PeerConfig {
   json?: boolean;
   /** For run: forward this process's stdin when it is not a terminal (the default). */
   stdin?: boolean;
+  /** For run on several devices, DEVICE,DEVICE or --all: each of them, in order; `expect` is the first. */
+  fleet?: ExpectedPeer[];
   /** For cp: what to copy, from where to where. */
   copy?: CopyRequest;
   /** For cp between two paired devices: the destination, which `expect`, the source, is not. */
@@ -264,7 +267,10 @@ export function addPeerCommands(
     if (role === "run" || role === "shell") {
       command.option("-e, --secret <names>", "Set mesh secrets this device reads as the program's environment variables: NAME or MESH:NAME, separated by commas or given again", collect);
     }
-    if (role === "run") command.option("-n, --no-stdin", "Do not forward this process's stdin to the command");
+    if (role === "run") {
+      command.option("-n, --no-stdin", "Do not forward this process's stdin to the command")
+        .option("-a, --all", "Run on every paired device at once, in place of DEVICE");
+    }
     if (role === "sessions") command.option("-j, --json", "Print the sessions as JSON");
     if (role === "cp") {
       command.option("-r, --recursive", "Copy directories and everything in them");
@@ -312,7 +318,9 @@ export function addPeerCommands(
         const before = operands.slice(0, operands.length - words.length);
         const option = command.opts<{ device?: string }>().device;
         if (option !== undefined && before.length) throw new Error(`With --device, give no DEVICE argument: cns ${role} --device ${option} -- command.`);
-        const { device: name, rest: extra } = deviceAndRest(role, before, option, "DEVICE -- command");
+        const all = command.opts<{ all?: boolean }>().all === true;
+        if (all && (before.length || option !== undefined)) throw new Error("Name the devices or give --all, not both: cns run studio,nas -- command, or cns run --all -- command.");
+        const { device: name, rest: extra } = all ? { device: undefined, rest: [] } : deviceAndRest(role, before, option, "DEVICE -- command");
         if (extra.length || (delimiter < 0 && role === "run")) {
           throw new Error(`${role} requires -- before its command: cns ${role} DEVICE -- command.`);
         }
@@ -322,10 +330,11 @@ export function addPeerCommands(
         if (commandOption !== undefined && delimiter >= 0) throw new Error("Give the command once: after --command, or after --.");
         const shellCommand = delimiter < 0 ? commandOption : words.join(" ");
         if (shellCommand !== undefined && (!shellCommand.trim() || shellCommand.length > 8192)) throw new Error("Command must contain 1-8192 characters.");
-        const config = resolveOptions(role, command, name);
+        const fleet = role === "run" ? runFleet(name, command.opts<{ secret?: string[] }>().secret !== undefined) : undefined;
+        const config = resolveOptions(role, command, fleet ? fleet[0]!.name : name!);
         if (config.attach && shellCommand !== undefined) throw new Error("--attach joins a running session; it does not take a command.");
         if (config.detached && config.screen && shellCommand === undefined) throw new Error("-d --screen prints what a command shows: give the command after --, or with --command.");
-        return run({ ...config, command: shellCommand });
+        return run({ ...config, command: shellCommand, ...fleet ? { fleet } : {} });
       });
     } else if (role === "cp") {
       command.usage("[options] <source> <destination>").argument("<source>").argument("<destination>");
@@ -376,6 +385,24 @@ export function addPeerCommands(
       });
     }
   }
+}
+
+/**
+ * The devices cns run runs on when it names several, DEVICE,DEVICE, or none with --all; undefined
+ * for one. Each name must be a paired device, so a misspelt or removed one runs nothing anywhere.
+ */
+function runFleet(name: string | undefined, secrets: boolean): ExpectedPeer[] | undefined {
+  if (name !== undefined) {
+    if (!name.includes(",")) return undefined;
+    const names = name.split(",");
+    if (names.includes("")) throw new Error("Separate the devices' names with commas alone: cns run studio,nas -- command.");
+    return [...new Set(names)].map((each) => resolvePeer(each));
+  }
+  if (secrets) throw new Error("--secret gives its values to each device: name them, as in cns run studio,nas --secret NAME -- command, rather than --all.");
+  // As for cns upgrade --all: every paired device but those removed here, and the gateway, which is never dialed.
+  const devices = reachablePeers().filter((peer) => !peer.gateway).map((peer) => resolvePeer(peer.name));
+  if (!devices.length) throw new Error("No paired devices to run on. Pair with one first: cns pair.");
+  return devices;
 }
 
 /**
