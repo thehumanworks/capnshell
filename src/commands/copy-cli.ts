@@ -1,4 +1,4 @@
-import { AuthError, authExitCode } from "../auth.js";
+import { authExitCode } from "../auth.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import type { PeerConfig } from "../options.js";
 import { secureReady } from "../secure.js";
@@ -102,8 +102,12 @@ export function meterFor(stream: { isTTY?: boolean; write(text: string): unknown
   return stream.isTTY ? new Meter((text) => { stream.write(text); }) : undefined;
 }
 
-/** A failure to reach a device again that trying more cannot mend. */
-const final = (error: unknown) => error instanceof AuthError || /was removed from this device/.test(errorMessage(error));
+/**
+ * A failure to reach a device again that trying more cannot mend: the device refused this one
+ * (authExitCode, as fleet-sessions.ts reads it) or it was removed here. A connection that closed
+ * or a handshake that went wrong, as a relay holding a dead registration gives, is worth trying again.
+ */
+export const lasting = (error: unknown) => authExitCode(error) !== 1 || /was removed from this device/.test(errorMessage(error));
 
 /**
  * `cns cp`: copy between this device and paired devices over links of its own, or the local
@@ -128,7 +132,7 @@ export async function runCopy(config: PeerConfig): Promise<number> {
     const side = await relinkingSide(device, async (signal): Promise<Linked> => {
       const { remote, info, lost, close } = await connectDevice(expect, signal);
       return { files: remote, info, lost, close };
-    }, { retryMs: RETRY_MS, say, final, hint });
+    }, { retryMs: RETRY_MS, say, final: lasting, hint });
     opened.set(device, side);
     return side;
   };

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { AuthError } from "./auth.js";
-import { clock, Meter, meterFor, REDRAW_MS, size } from "./commands/copy-cli.js";
+import { clock, lasting, Meter, meterFor, REDRAW_MS, size } from "./commands/copy-cli.js";
 import { copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions } from "./commands/copy.js";
 import type { RemoteFiles } from "./console.js";
 import { makeDirectory, readDirectory, readFileChunk, statPath, writeFileAt, type WriteAtOptions } from "./files.js";
@@ -223,6 +223,25 @@ test("a link that does not come back fails the copy with what to run, and one th
   const refused = studio(home, { dropAt: [1], onConnect: async () => { throw new AuthError("not-paired", "Not paired with this device."); } });
   const again = await relinkingSide("studio", refused.connect, refused.relink);
   try { await assert.rejects(copy(again, "big.bin", localSide(), path.join(here, "other.bin")), AuthError); } finally { again.close(); }
+});
+
+test("only a device that refuses this one, or one removed here, ends the retrying: a closed connection is tried again", async () => {
+  for (const code of ["closed", "protocol", "refused"] as const) assert.equal(lasting(new AuthError(code, "The connection closed.")), false, code);
+  for (const code of ["not-paired", "identity-changed", "invalid-proof"] as const) assert.equal(lasting(new AuthError(code, "No.")), true, code);
+  assert.equal(lasting(new Error("Permission denied: files is not granted.")), true);
+  assert.equal(lasting(new Error("studio was removed from this device; pair it again.")), true);
+  assert.equal(lasting(new Error("Cannot connect to studio: connection refused")), false);
+  const here = await folder();
+  const home = await folder();
+  const bytes = randomBytes(3 * MiB);
+  await writeFile(path.join(home, "big.bin"), bytes);
+  // A relay holding a dead registration closes the handshake: twice, then the device is back.
+  let closes = 2;
+  const device = studio(home, { dropAt: [1], onConnect: async () => { if (closes-- > 0) throw new AuthError("closed", "The connection closed before the handshake finished."); } });
+  const from = await relinkingSide("studio", device.connect, { ...device.relink, final: lasting });
+  try { await copy(from, "big.bin", localSide(), here); } finally { from.close(); }
+  assert.deepEqual(await readFile(path.join(here, "big.bin")), bytes);
+  assert.equal(device.links(), 2);
 });
 
 test("an earlier copy's partial file is continued when it hashes as the source's start does, and replaced when it does not", async () => {
