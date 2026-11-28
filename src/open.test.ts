@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, lutimes, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, chown, lutimes, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -156,6 +156,18 @@ test("cns open removes this user's copies a day old, and nothing else", { skip: 
   assert.equal(await readFile(path.join(root, "elsewhere", "a.pdf"), "utf8"), "pdf");
   // A root that cannot be read is no reason to fail.
   await sweep(path.join(root, "missing"));
+});
+
+test("the sweep leaves another user's folder that looks like a copy's", { skip: process.getuid?.() !== 0 }, async () => {
+  const root = path.join(dir, "shared-tmp");
+  const theirs = path.join(root, `${FOLDER_PREFIX}theirs`);
+  await mkdir(theirs, { recursive: true });
+  await writeFile(path.join(theirs, "a.pdf"), "pdf");
+  await chown(theirs, 65534, 65534);
+  const old = (Date.now() - KEEP_MS - 60_000) / 1000;
+  await utimes(theirs, old, old);
+  await sweep(root);
+  assert.equal(await readFile(path.join(theirs, "a.pdf"), "utf8"), "pdf");
 });
 
 /** A device whose PATH has only `programs`. */
