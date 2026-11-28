@@ -363,6 +363,7 @@ export function addPeerCommands(
       command.action((file: string) => {
         const remote = splitRemote(file);
         if (!remote) throw new Error("open opens a file on a paired device: cns open DEVICE:PATH, such as cns open studio:~/report.pdf.");
+        if (remote.target.includes(",")) throw new Error("open opens one file from one device: cns open DEVICE:PATH, once for each device.");
         return run({ ...resolveOptions(role, command, remote.target), open: remote.path });
       });
     } else if (role === "sessions") {

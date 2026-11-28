@@ -399,6 +399,10 @@ test("open takes one DEVICE:PATH, and says how to write one for a path here", { 
   assert.equal(parseOptions(["open", "studio:"]).open, "");
   assert.throws(() => parseOptions(["open", "./report.pdf"]), /^Error: open opens a file on a paired device: cns open DEVICE:PATH, such as cns open studio:~\/report\.pdf\.$/);
   for (const argv of [["open", "studio:a.pdf", "studio:b.pdf"], ["open", "-D", "studio", "a.pdf"], ["open", "-r", "studio:a.pdf"]]) assert.throws(() => parseOptions(argv), argv.join(" "));
+  // cns run's several devices are not cns open's: a comma list and --all are refused, not read as one device.
+  assert.throws(() => parseOptions(["open", "studio,nas:report.pdf"]), /^Error: open opens one file from one device: cns open DEVICE:PATH, once for each device\.$/);
+  assert.throws(() => parseOptions(["open", "--all", "studio:report.pdf"]), /unknown option '--all'/);
+  assert.throws(() => parseOptions(["open", "-a", "studio:report.pdf"]), /unknown option '-a'/);
 });
 
 test("DEVICE:PATH is told from local paths", () => {
