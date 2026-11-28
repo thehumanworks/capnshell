@@ -1,8 +1,8 @@
-import { auditPath, readAuditLog, type AuditEntry } from "../audit.js";
+import { auditPath, followAuditLog, readAuditLog, type AuditEntry } from "../audit.js";
 import { strictlyPrintable } from "../errors.js";
 import { describeExit } from "../session-text.js";
 
-export interface AuditOptions { peer?: string; since?: string; limit?: string; json?: boolean }
+export interface AuditOptions { peer?: string; since?: string; limit?: string; json?: boolean; follow?: boolean }
 
 const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
@@ -22,10 +22,10 @@ function span(ms: number): string {
   return `${Math.round(ms / 86_400_000)}d`;
 }
 
-function result(entry: AuditEntry): string {
+function result(entry: AuditEntry, live: boolean): string {
   if (entry.error !== undefined) return "failed";
-  // Still running, or its daemon stopped first.
-  if (entry.phase === "start") return "no end recorded";
+  // Still running, or its daemon stopped first; or, as --follow prints it, just started.
+  if (entry.phase === "start") return live ? "started" : "no end recorded";
   if (entry.exitCode === undefined && entry.signal === undefined) return "ok";
   const exit = describeExit({ exitCode: entry.exitCode ?? null, signal: entry.signal ?? null, timedOut: entry.timedOut === true });
   const took = entry.end ? Date.parse(entry.end) - Date.parse(entry.start) : NaN;
@@ -40,12 +40,16 @@ function target(entry: AuditEntry): string {
   return `${program}${entry.cwd ? ` (in ${entry.cwd})` : ""}${given.length ? ` with ${given.join(" and ")}` : ""}${entry.error === undefined ? "" : `: ${entry.error}`}`;
 }
 
-/** Entries as a table, every value made safe to print: a device chose the commands and paths. */
-export function formatAudit(entries: readonly AuditEntry[]): string {
-  const table = [["STARTED (UTC)", "PEER", "ACTION", "RESULT", "TARGET"], ...entries.map((entry) => [
-    entry.start.slice(0, 19).replace("T", " "), entry.peer, entry.action, result(entry), target(entry),
+/**
+ * Entries as a table, every value made safe to print: a device chose the commands and paths.
+ * `widths`, the columns' widths, grows to fit them. `live` rows, which --follow prints as they are
+ * written, come without the header and line up with the rows printed before with the same `widths`.
+ */
+export function formatAudit(entries: readonly AuditEntry[], { widths = [], live = false }: { widths?: number[]; live?: boolean } = {}): string {
+  const table = [...live ? [] : [["STARTED (UTC)", "PEER", "ACTION", "RESULT", "TARGET"]], ...entries.map((entry) => [
+    entry.start.slice(0, 19).replace("T", " "), entry.peer, entry.action, result(entry, live), target(entry),
   ].map(strictlyPrintable))];
-  const widths = table.reduce((max, row) => row.map((cell, index) => Math.max(cell.length, max[index] ?? 0)), [] as number[]);
+  for (const row of table) row.forEach((cell, index) => { widths[index] = Math.max(cell.length, widths[index] ?? 0); });
   return table.map((row) => row.map((cell, index) => index === row.length - 1 ? cell : cell.padEnd(widths[index]!)).join("  ")).join("\n");
 }
 
@@ -58,18 +62,43 @@ function oncePerAction(entries: readonly AuditEntry[]): AuditEntry[] {
 /**
  * `cns audit`: the newest entries of this device's audit log, newest first: what paired devices
  * did here. `--peer` takes a device's name here or its fingerprint; `--since` keeps what ended
- * since then, or, for what has no end, started since then.
+ * since then, or, for what has no end, started since then. `--follow` goes on, as follow() does.
  */
-export function audit(options: AuditOptions): void {
+export function audit(options: AuditOptions): void | Promise<void> {
   const limit = options.limit === undefined ? 50 : Number(options.limit);
   if (!Number.isInteger(limit) || limit < 1) throw new Error("--limit takes a number of entries, such as 100.");
   const since = options.since === undefined ? undefined : sinceTime(options.since);
-  const entries = oncePerAction(readAuditLog()).filter((entry) =>
-    (options.peer === undefined || entry.peer === options.peer || entry.fingerprint === options.peer)
-    && (since === undefined || Date.parse(entry.end ?? entry.start) >= since)).reverse().slice(0, limit);
+  const matches = (entry: AuditEntry) => (options.peer === undefined || entry.peer === options.peer || entry.fingerprint === options.peer)
+    && (since === undefined || Date.parse(entry.end ?? entry.start) >= since);
+  if (options.follow) return follow(options.json === true, matches, limit);
+  const entries = oncePerAction(readAuditLog()).filter(matches).reverse().slice(0, limit);
   if (options.json) { console.log(JSON.stringify(entries, null, 2)); return; }
   if (entries.length) { console.log(formatAudit(entries)); return; }
   const filtered = options.peer !== undefined || since !== undefined;
   console.error(filtered ? "No entries match. Run cns audit without --peer and --since to see them all."
     : `Nothing recorded yet in ${auditPath()}: the daemon records there what paired devices do on this device.`);
+}
+
+/**
+ * `cns audit --follow`: the entries cns audit shows, but oldest first, then each new one that
+ * matches as the daemon writes it, for good. A signal such as Ctrl-C's ends it as it ends any
+ * program, holding nothing to undo; so does its output closing, as under `| head`, with 141, the
+ * status SIGPIPE gives. A cancelled `cns run` does both: it kills the command, and closes its output.
+ */
+async function follow(json: boolean, matches: (entry: AuditEntry) => boolean, limit: number): Promise<void> {
+  const closed = new AbortController();
+  const close = () => { process.exitCode = 141; closed.abort(); };
+  // console.log drops what a closed pipe refuses; write says so.
+  const print = (text: string) => { process.stdout.write(`${text}\n`, (error) => { if (error) close(); }); };
+  process.stdout.on("error", close);
+  const widths: number[] = [];
+  let first = true;
+  try {
+    await followAuditLog(auditPath(), (entries) => {
+      const shown = first ? oncePerAction(entries).filter(matches).slice(-limit) : entries.filter(matches);
+      if (json) for (const entry of shown) print(JSON.stringify(entry));
+      else if (first || shown.length) print(formatAudit(shown, { widths, live: !first }));
+      first = false;
+    }, { signal: closed.signal });
+  } finally { process.stdout.off("error", close); }
 }
