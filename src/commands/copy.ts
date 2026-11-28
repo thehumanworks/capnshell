@@ -316,9 +316,12 @@ export async function relinkingSide(device: string, connect: (signal: AbortSigna
   let current: Linked | undefined = await connect(closing.signal);
   let reopening: Promise<void> | undefined;
   let failure: { error: unknown } | undefined;
+  /** When the link first dropped, until a call succeeds again: a link that comes back only to drop gets no more time. */
+  let since: number | undefined;
   const reconnect = async () => {
     options.say(`the link to ${device} was lost; trying to reach it again for up to ${duration(options.retryMs)} (Ctrl-C stops)`);
-    const deadline = Date.now() + options.retryMs;
+    since ??= Date.now();
+    const deadline = since + options.retryMs;
     for (let wait = RETRY_MIN_MS; ; wait = Math.min(RETRY_MAX_MS, wait * 2)) {
       try {
         const link = await connect(closing.signal);
@@ -350,8 +353,11 @@ export async function relinkingSide(device: string, connect: (signal: AbortSigna
     if (failure) throw failure.error;
     const at = current;
     if (!at) throw new LinkLost(`The link to ${device} is being opened again.`, () => again(undefined));
-    try { return await operation(at.files); }
-    catch (error) {
+    try {
+      const result = await operation(at.files);
+      since = undefined;
+      return result;
+    } catch (error) {
       if (await dropped(at, error)) throw new LinkLost(`The link to ${device} was lost.`, () => again(at));
       throw error;
     }
