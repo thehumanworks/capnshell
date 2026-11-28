@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -177,6 +177,10 @@ test("run takes several devices, DEVICE,DEVICE or --all, each of which must be p
   assert.deepEqual([names(several), several.expect, several.command, several.cwd], [["studio", "pi"], expected, "uptime", "/srv"]);
   assert.deepEqual(several.fleet![1], { name: "pi", publicKey: pi.publicKey, outgoing: [], addresses: ["ws://192.168.1.20:47381"] });
   assert.deepEqual(names(parseOptions(["run", "-D", "pi,studio,pi", "--", "uptime"])), ["pi", "studio"]);
+  // A device saved under two names, as Studio finds studio's record where a filesystem ignores case, runs once.
+  copyFileSync(path.join(dir, "peers", "studio"), path.join(dir, "peers", "Studio"));
+  try { assert.deepEqual(names(parseOptions(["run", "studio,pi,Studio", "--", "uptime"])), ["studio", "pi"]); }
+  finally { rmSync(path.join(dir, "peers", "Studio")); }
   assert.deepEqual(names(parseOptions(["run", "--all", "--", "uptime"])), ["pi", "studio"]);
   assert.deepEqual(names(parseOptions(["run", "-a", "-n", "--", "uptime"])), ["pi", "studio"]);
   assert.deepEqual(parseOptions(["run", "studio,pi", "--secret", "KEY", "--", "uptime"]).secrets, ["KEY"]);
