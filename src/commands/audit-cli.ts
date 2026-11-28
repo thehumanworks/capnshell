@@ -102,7 +102,9 @@ async function follow(json: boolean, matches: (entry: AuditEntry) => boolean, li
   // console.log drops what a closed pipe refuses; write says so.
   const print = (text: string) => { process.stdout.write(`${text}\n`, (error) => { if (error) close(); }); };
   process.stdout.on("error", close);
-  const widths: number[] = [];
+  // As wide as the widest action, session.attach, and most results, such as exited 0 after 12s,
+  // so that rows printed later line up after a backlog of short ones.
+  const widths = [0, 0, 14, 18];
   let first = true;
   try {
     await followAuditLog(auditPath(), (entries) => {

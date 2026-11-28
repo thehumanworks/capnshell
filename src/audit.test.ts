@@ -219,39 +219,47 @@ test("following the audit log gives each new entry once, holds a line back until
 test("cns audit --follow prints the entries that match, oldest first, then each new one as it is written: a table, or one JSON object a line", async (t) => {
   const dir = directory(t);
   const write = auditLog({ file: path.join(dir, "audit.log") });
+  // A backlog of short rows only.
   write(entry({ start: "2026-11-28T09:00:00.000Z", target: "older" }));
   write(entry({ peer: "studio", fingerprint: "zzzz", target: "elsewhere" }));
-  write(entry({ target: "newest", end: "2026-11-28T10:00:02.000Z", exitCode: 0 }));
-  const table = launchCli(t, ["audit", "--follow", "--peer", "laptop"], { env: { CNS_CONFIG_DIR: dir } });
-  const json = launchCli(t, ["audit", "--follow", "--json", "--limit", "1"], { env: { CNS_CONFIG_DIR: dir } });
+  write(entry({ action: "file.read", target: "newest" }));
+  const env = { CNS_CONFIG_DIR: dir };
+  const table = launchCli(t, ["audit", "--follow", "--peer", "laptop"], { env });
+  const json = launchCli(t, ["audit", "--follow", "--json", "--limit", "1"], { env });
+  const since = launchCli(t, ["audit", "--follow", "--json", "--since", "2026-11-28T09:30:00Z"], { env });
   await table.waitFor("newest\n");
   await json.waitFor("\n");
+  await since.waitFor("newest");
 
-  // A command's line as it starts and its line as it ends, around another device's; a device chose the text.
-  const running = { id: "live", target: "sleep 1\u001b]0;pwned\u0007\u009b2J\u202e\u2028" };
+  // A command's line as it starts and its line as it ends, around other lines; a device chose the text.
+  const running = { id: "live", target: "sleep 3\u001b]0;pwned\u0007\u009b2J\u202e\u2028" };
   write(entry({ ...running, phase: "start" }));
   write(entry({ peer: "studio", fingerprint: "zzzz", target: "not laptop" }));
-  write(entry({ ...running, end: "2026-11-28T10:00:01.000Z", exitCode: 0 }));
-  await table.waitFor("exited 0 after 1s");
-  await until(() => json.stdout.split("\n").length === 5, "four JSON lines");
+  write(entry({ action: "session.attach", target: "build" }));
+  write(entry({ start: "2026-11-28T09:00:00.000Z", peer: "studio", fingerprint: "zzzz", target: "before --since" }));
+  write(entry({ ...running, end: "2026-11-28T10:00:03.000Z", exitCode: 0 }));
+  await table.waitFor("exited 0 after 3s");
+  await until(() => json.stdout.split("\n").length === 7 && since.stdout.split("\n").length === 7, "six JSON lines from each");
 
   const rows = table.stdout.split("\n");
   assert.match(rows[0]!, /^STARTED \(UTC\) +PEER +ACTION +RESULT +TARGET$/);
   assert.match(rows[1]!, /^2026-11-28 09:00:00 +laptop +run +ok +older$/);
-  assert.match(rows[2]!, /^2026-11-28 10:00:00 +laptop +run +exited 0 after 2s +newest$/);
-  assert.match(rows[3]!, /^2026-11-28 10:00:00 +laptop +run +started +sleep 1/);
-  assert.match(rows[4]!, /^2026-11-28 10:00:00 +laptop +run +exited 0 after 1s +sleep 1/);
+  assert.match(rows[2]!, /^2026-11-28 10:00:00 +laptop +file\.read +ok +newest$/);
+  assert.match(rows[3]!, /^2026-11-28 10:00:00 +laptop +run +started +sleep 3/);
+  assert.match(rows[4]!, /^2026-11-28 10:00:00 +laptop +session\.attach +ok +build$/);
+  assert.match(rows[5]!, /^2026-11-28 10:00:00 +laptop +run +exited 0 after 3s +sleep 3/);
   // Rows printed later line up with the first ones.
   const column = rows[0]!.indexOf("TARGET");
-  assert.deepEqual(rows.map((row) => row.slice(column)), ["TARGET", "older", "newest", "sleep 1?]0;pwned??2J??", "sleep 1?]0;pwned??2J??", ""]);
+  assert.deepEqual(rows.map((row) => row.slice(column)), ["TARGET", "older", "newest", "sleep 3?]0;pwned??2J??", "build", "sleep 3?]0;pwned??2J??", ""]);
   // As cns audit --json prints them, but one a line, and what JSON leaves as it is escaped.
   assert.ok(!/[\u009b\u202e\u2028]/.test(json.stdout) && json.stdout.includes("\\u009b2J\\u202e\\u2028"), json.stdout);
-  const objects = json.stdout.trim().split("\n").map((line) => JSON.parse(line) as AuditEntry);
-  assert.deepEqual(objects.map((logged) => [logged.target, logged.phase]), [["newest", undefined], [running.target, "start"], ["not laptop", undefined], [running.target, undefined]]);
+  const targets = (output: string) => output.trim().split("\n").map((line) => { const logged = JSON.parse(line) as AuditEntry; return [logged.target, logged.phase]; });
+  assert.deepEqual(targets(json.stdout), [["newest", undefined], [running.target, "start"], ["not laptop", undefined], ["build", undefined], ["before --since", undefined], [running.target, undefined]]);
+  // --since keeps what ended, or started, since then: in the backlog and as they come.
+  assert.deepEqual(targets(since.stdout), [["elsewhere", undefined], ["newest", undefined], [running.target, "start"], ["not laptop", undefined], ["build", undefined], [running.target, undefined]]);
 
-  table.child.kill();
-  json.child.kill();
-  await Promise.all([table.exited, json.exited]);
+  for (const follow of [table, json, since]) follow.child.kill();
+  await Promise.all([table.exited, json.exited, since.exited]);
 });
 
 test("cns audit --follow ends on SIGINT, SIGTERM and SIGHUP, and once what reads its output has gone", async (t) => {
