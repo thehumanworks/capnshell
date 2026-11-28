@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AuthError } from "../auth.js";
+import { authExitCode } from "../auth.js";
 import { errorMessage, printable, strictlyPrintable } from "../errors.js";
 import { explainDenial, getPeer, reachablePeers, resolvePeer, type PeerEntry } from "../peers.js";
 import { latestRelease } from "../releases.js";
@@ -193,10 +193,10 @@ export function why(result: { code: number | null; stdout: string; stderr: strin
   return line ? printable(line).slice(0, 200).replace(/\.$/, "") : `exit ${result.code}`;
 }
 
-/** An error reaching the device or running a step: refused, so a person must act, or no answer. */
+/** An error reaching the device or running a step: refused, so a person must act, or no answer, as a closed connection is. */
 function fault(device: string, error: unknown): Outcome {
   const message = printable(errorMessage(error));
-  if (error instanceof AuthError || /^Permission denied/.test(message)) {
+  if (authExitCode(error) !== 1) {
     return { device, result: "manual", reason: explainDenial(message, device).replace(/\.$/, ""), next: `Then run cns upgrade ${device} again.` };
   }
   return { device, result: "unreachable", reason: message.replace(/\.$/, ""), later: `cns upgrade ${device}` };
