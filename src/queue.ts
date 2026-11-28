@@ -1,0 +1,312 @@
+import { randomBytes } from "node:crypto";
+import { RpcTarget } from "capnweb";
+import { z } from "zod";
+import { commandExitCode } from "./commands/one-shot.js";
+import { errorMessage, printable } from "./errors.js";
+import { queueFiles } from "./peer-files.js";
+import { publicKeySchema } from "./peers.js";
+import { commandSchema, MAX_TIMEOUT_MS } from "./platform.js";
+import type { ExecResult, ExecSink, RunOptions } from "./shell.js";
+
+/**
+ * Commands queued with cns run --when-online or --at, which this device's daemon runs over its
+ * standing link to the device once it is up and the time has come (docs/adr/0012-queued-commands.md).
+ * The daemon is the only one that reads or writes the queue, one private file per command.
+ */
+
+/** Waiting and running commands at once. */
+export const MAX_QUEUED = 100;
+/** Finished commands kept, newest first, for at most KEEP_FINISHED_MS. */
+export const MAX_FINISHED = 100;
+export const KEEP_FINISHED_MS = 7 * 24 * 60 * 60 * 1000;
+/** What is kept of each stream: its last bytes. */
+export const MAX_OUTPUT_BYTES = 64 * 1024;
+/** A timer for --at looks at the clock at least this often, so a sleep or a clock change delays a command by a minute at most. */
+const CLOCK_CHECK_MS = 60_000;
+
+const idSchema = z.string().regex(/^[0-9a-f]{8}$/);
+const states = ["waiting", "running", "exited", "failed", "interrupted", "cancelled"] as const;
+const queuedSchema = z.object({
+  id: idSchema,
+  /** The device's name here when it was queued. */
+  device: z.string(),
+  /** The key it was queued for: only a link that authenticated as this key gets it. */
+  publicKey: publicKeySchema,
+  command: commandSchema,
+  cwd: z.string().optional(),
+  timeoutMs: z.int().min(0).max(MAX_TIMEOUT_MS).optional(),
+  /** Not before this time, in milliseconds since the epoch. */
+  at: z.number().optional(),
+  queuedAt: z.number(),
+  state: z.enum(states),
+  startedAt: z.number().optional(),
+  endedAt: z.number().optional(),
+  /** As cns run would exit: 124 for a timeout, 128 + N for signal N. */
+  exitCode: z.int().optional(),
+  timedOut: z.boolean().optional(),
+  /** Why it failed, was interrupted or was cancelled. */
+  note: z.string().optional(),
+  stdout: z.string().optional(),
+  stderr: z.string().optional(),
+  /** Bytes of each stream that came before what was kept. */
+  dropped: z.object({ stdout: z.number(), stderr: z.number() }).optional(),
+});
+export type QueuedCommand = z.infer<typeof queuedSchema>;
+
+/** What cns run --when-online and --at ask the daemon: no variables, so no secret value is ever kept. */
+const requestSchema = z.strictObject({
+  publicKey: publicKeySchema,
+  command: commandSchema,
+  cwd: z.string().min(1).optional(),
+  timeoutMs: z.int().min(0).max(MAX_TIMEOUT_MS).optional(),
+  at: z.int().positive().optional(),
+});
+export type QueueRequest = z.infer<typeof requestSchema>;
+
+/** The device's shell, forked on the daemon's link for one command: releasing it ends the command there. */
+export interface QueuedShell extends Disposable {
+  exec(sink: ExecSink, command: string, options: RunOptions): Promise<ExecResult>;
+}
+
+/** What the queue needs from the daemon (peer.ts). */
+export interface QueueHost {
+  /** Whether the daemon's standing link to the device with this key is up and has answered. */
+  online(publicKey: string): boolean;
+  /** A fork of the device's shell on that link, or undefined without one. */
+  fork(publicKey: string): Promise<QueuedShell | undefined>;
+  /** The device's name while this key is paired here and not removed, else undefined. */
+  paired(publicKey: string): string | undefined;
+  /** A line for the daemon's log. */
+  say(message: string): void;
+}
+
+/** Keeps the last MAX_OUTPUT_BYTES of each stream. */
+class TailSink extends RpcTarget implements ExecSink {
+  #kept = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+  #dropped = { stdout: 0, stderr: 0 };
+  output(stream: "stdout" | "stderr", data: Uint8Array): void {
+    if (stream !== "stdout" && stream !== "stderr") return;
+    const both = Buffer.concat([this.#kept[stream], data]);
+    const cut = Math.max(0, both.length - MAX_OUTPUT_BYTES);
+    this.#dropped[stream] += cut;
+    this.#kept[stream] = both.subarray(cut);
+  }
+  /** What was kept, as text; after a cut it starts at a whole UTF-8 character. */
+  result(): Pick<QueuedCommand, "stdout" | "stderr" | "dropped"> {
+    const text = (stream: "stdout" | "stderr") => {
+      const kept = this.#kept[stream];
+      let start = 0;
+      while (this.#dropped[stream] && start < 3 && (kept[start]! & 0xc0) === 0x80) start++;
+      return kept.subarray(start).toString("utf8");
+    };
+    return { stdout: text("stdout"), stderr: text("stderr"), ...this.#dropped.stdout || this.#dropped.stderr ? { dropped: { ...this.#dropped } } : {} };
+  }
+}
+
+const finished = (entry: QueuedCommand) => entry.state !== "waiting" && entry.state !== "running";
+
+/** How a finished command ended, for the daemon's log and cns queue. */
+export function outcome(entry: Pick<QueuedCommand, "state" | "exitCode" | "timedOut">): string {
+  if (entry.state !== "exited") return entry.state;
+  return entry.timedOut ? "timed out" : `exit ${entry.exitCode}`;
+}
+
+/** The queue a daemon keeps, loaded with start() and fed the daemon's link events. */
+export class CommandQueue {
+  #host: QueueHost;
+  #entries = new Map<string, QueuedCommand>();
+  /** Devices, by key, with a queued command on its way: one at a time each, in the order queued. */
+  #busy = new Set<string>();
+  /** Running commands, by id: ending one releases its shell, which ends it on the device. */
+  #running = new Map<string, { cancel(): void; done: Promise<void> }>();
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #stopped = false;
+  constructor(host: QueueHost) { this.#host = host; }
+
+  /** Load the saved queue. A command that was running when the daemon stopped is interrupted: it never runs twice. */
+  start(): void {
+    for (const id of queueFiles.names()) {
+      let entry: QueuedCommand;
+      try { entry = { ...queuedSchema.parse(JSON.parse(queueFiles.read(id) ?? "null")), id }; }
+      catch (error) { this.#host.say(`Queued command ${id} cannot be read, so it is left as it is: ${errorMessage(error)}`); continue; }
+      this.#entries.set(id, entry);
+      if (entry.state === "running") this.#end(entry, "interrupted", { note: "The daemon here stopped while it ran. A queued command runs at most once, so it was not run again." });
+    }
+    this.changed();
+    this.#prune();
+    this.#arm();
+    // A link may have come up while the queue loaded.
+    for (const entry of this.#entries.values()) if (entry.state === "waiting") void this.#pump(entry.publicKey);
+  }
+
+  stop(): void {
+    this.#stopped = true;
+    clearTimeout(this.#timer);
+  }
+
+  /** The daemon's standing link to the device with this key has answered: run what waits for it. */
+  linked(publicKey: string): void { void this.#pump(publicKey); }
+
+  /** Pairings changed: a waiting command whose key is no longer paired here, as after cns peer remove or pairing again as another device, is cancelled. */
+  changed(): void {
+    for (const entry of this.#entries.values()) {
+      if (entry.state !== "waiting" || this.#host.paired(entry.publicKey) !== undefined) continue;
+      this.#end(entry, "cancelled", { note: `${entry.device} was removed here, or paired again as another device, since this was queued, so it was not sent.` });
+    }
+  }
+
+  /** Queue a command; it runs at once when the device is online and its time has come. */
+  add(request: unknown): { id: string; device: string; online: boolean } {
+    const { publicKey, command, cwd, timeoutMs, at } = requestSchema.parse(request);
+    const device = this.#host.paired(publicKey);
+    if (device === undefined) throw new Error("This device's daemon has no pairing with that device, or it was removed here. cns peers lists the paired devices.");
+    if ([...this.#entries.values()].filter((entry) => !finished(entry)).length >= MAX_QUEUED) {
+      throw new Error(`${MAX_QUEUED} commands are queued already. cns queue lists them; cns queue cancel ID cancels one.`);
+    }
+    let id: string;
+    do id = randomBytes(4).toString("hex"); while (this.#entries.has(id) || queueFiles.exists(id));
+    const entry: QueuedCommand = {
+      id, device, publicKey, command, ...cwd === undefined ? {} : { cwd }, ...timeoutMs === undefined ? {} : { timeoutMs },
+      ...at === undefined ? {} : { at }, queuedAt: Date.now(), state: "waiting",
+    };
+    queueFiles.create(id, JSON.stringify(entry) + "\n");
+    this.#entries.set(id, entry);
+    this.#host.say(`Queued command ${id} for ${device}, to run ${at === undefined ? "once it is online" : `at ${new Date(at).toISOString()}, or once it is online after that`}.`);
+    this.#arm();
+    void this.#pump(publicKey);
+    return { id, device, online: this.#host.online(publicKey) };
+  }
+
+  /** Every command, oldest first, without output; or the one with `id`, with its output. */
+  list(id?: string): QueuedCommand[] {
+    this.changed();
+    this.#prune();
+    if (id !== undefined) return [{ ...this.#get(id) }];
+    return [...this.#entries.values()].sort((a, b) => a.queuedAt - b.queuedAt).map(({ stdout: _stdout, stderr: _stderr, ...entry }) => entry);
+  }
+
+  /** Cancel a waiting command, or end a running one on its device. */
+  async cancel(id: string): Promise<QueuedCommand> {
+    const entry = this.#get(id);
+    const running = this.#running.get(entry.id);
+    if (running) {
+      running.cancel();
+      await running.done;
+    } else if (entry.state === "waiting") {
+      this.#end(entry, "cancelled", { note: "Cancelled with cns queue cancel before it ran." });
+    } else {
+      throw new Error(`${entry.id} has ended already (${outcome(entry)}), so there is nothing to cancel.`);
+    }
+    const { stdout: _stdout, stderr: _stderr, ...rest } = entry;
+    return rest;
+  }
+
+  #get(id: string): QueuedCommand {
+    const entry = typeof id === "string" && idSchema.safeParse(id).success ? this.#entries.get(id) : undefined;
+    if (!entry) throw new Error(`No queued command has the ID ${printable(String(id)).slice(0, 64)}. cns queue lists them.`);
+    return entry;
+  }
+
+  /** Run what is due for one device, one command at a time, while its link is up. */
+  async #pump(publicKey: string): Promise<void> {
+    if (this.#busy.has(publicKey)) return;
+    this.#busy.add(publicKey);
+    try {
+      for (let next = this.#next(publicKey); next && !this.#stopped && this.#host.online(publicKey); next = this.#next(publicKey)) {
+        if (!await this.#run(next)) break;
+      }
+    } catch (error) {
+      this.#host.say(`Queued commands: ${errorMessage(error)}`);
+    } finally {
+      this.#busy.delete(publicKey);
+    }
+  }
+
+  #next(publicKey: string): QueuedCommand | undefined {
+    const now = Date.now();
+    return [...this.#entries.values()].filter((entry) => entry.publicKey === publicKey && entry.state === "waiting" && (entry.at ?? 0) <= now)
+      .sort((a, b) => a.queuedAt - b.queuedAt)[0];
+  }
+
+  /** Run one command. False when the link went away before anything was sent, so it waits for the next one. */
+  async #run(entry: QueuedCommand): Promise<boolean> {
+    // Bound to its key: a device removed, or paired again as another device, never gets it.
+    if (this.#host.paired(entry.publicKey) === undefined) { this.changed(); return true; }
+    let shell: QueuedShell | undefined;
+    try { shell = await this.#host.fork(entry.publicKey); }
+    catch (error) {
+      // Nothing was sent. A device that does not let this one run commands says so here.
+      if (!this.#host.online(entry.publicKey)) return false;
+      this.#end(entry, "failed", { note: errorMessage(error) });
+      return true;
+    }
+    if (!shell) return false;
+    const forked = shell;
+    if (entry.state !== "waiting" || this.#stopped) { forked[Symbol.dispose](); return true; }
+    // At most once: it is on disk as running before the command is sent.
+    try { this.#save(entry, { state: "running", startedAt: Date.now() }); }
+    catch (error) { forked[Symbol.dispose](); throw error; }
+    this.#host.say(`Running queued command ${entry.id} on ${entry.device}.`);
+    const sink = new TailSink();
+    let cancelled = false;
+    let settle!: () => void;
+    this.#running.set(entry.id, { cancel: () => { cancelled = true; forked[Symbol.dispose](); }, done: new Promise((resolve) => { settle = resolve; }) });
+    try {
+      const options: RunOptions = { ...entry.cwd === undefined ? {} : { cwd: entry.cwd }, ...entry.timeoutMs === undefined ? {} : { timeoutMs: entry.timeoutMs } };
+      const result = await forked.exec(sink, entry.command, options);
+      this.#end(entry, "exited", { exitCode: commandExitCode(result), ...result.timedOut ? { timedOut: true } : {}, ...sink.result() });
+    } catch (error) {
+      // The session's broken-link callbacks run before its calls fail, so a lost link shows as offline here.
+      const state = cancelled ? "cancelled" : this.#host.online(entry.publicKey) ? "failed" : "interrupted";
+      this.#end(entry, state, {
+        note: cancelled ? "Cancelled with cns queue cancel while it ran, which ended it on the device."
+          : state === "failed" ? printable(errorMessage(error))
+          : `The link to ${entry.device} ended while it ran. A queued command runs at most once, so it was not run again.`,
+        ...sink.result(),
+      });
+    } finally {
+      this.#running.delete(entry.id);
+      forked[Symbol.dispose]();
+      settle();
+    }
+    return true;
+  }
+
+  /** Write a change to disk, then take it here: a change that cannot be saved is not made. */
+  #save(entry: QueuedCommand, change: Partial<QueuedCommand>): void {
+    queueFiles.rewrite(entry.id, JSON.stringify({ ...entry, ...change }) + "\n");
+    Object.assign(entry, change);
+  }
+
+  #end(entry: QueuedCommand, state: Exclude<QueuedCommand["state"], "waiting" | "running">, fields: Partial<QueuedCommand>): void {
+    try { this.#save(entry, { state, endedAt: Date.now(), ...fields }); }
+    catch (error) { this.#host.say(`Queued command ${entry.id}: cannot save how it ended (${outcome({ ...entry, state, ...fields })}): ${errorMessage(error)}`); return; }
+    this.#host.say(`Queued command ${entry.id} for ${entry.device}: ${outcome(entry)}${entry.note && state !== "exited" ? `. ${entry.note}` : "."}`);
+    this.#prune();
+  }
+
+  /** Forget finished commands past KEEP_FINISHED_MS, and all but the newest MAX_FINISHED. */
+  #prune(): void {
+    const now = Date.now();
+    const ended = [...this.#entries.values()].filter(finished).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
+    ended.forEach((entry, index) => {
+      if (index < MAX_FINISHED && now - (entry.endedAt ?? 0) < KEEP_FINISHED_MS) return;
+      try { queueFiles.remove(entry.id); this.#entries.delete(entry.id); }
+      catch (error) { this.#host.say(`Queued command ${entry.id}: cannot remove it: ${errorMessage(error)}`); }
+    });
+  }
+
+  /** Wake for the next --at time, or a minute from now when that is later. */
+  #arm(): void {
+    clearTimeout(this.#timer);
+    const now = Date.now();
+    const next = Math.min(...[...this.#entries.values()].flatMap((entry) => entry.state === "waiting" && entry.at !== undefined && entry.at > now ? [entry.at] : []));
+    if (this.#stopped || !Number.isFinite(next)) return;
+    this.#timer = setTimeout(() => {
+      const due = Date.now();
+      for (const entry of this.#entries.values()) if (entry.state === "waiting" && (entry.at ?? 0) <= due) void this.#pump(entry.publicKey);
+      this.#arm();
+    }, Math.min(next - now, CLOCK_CHECK_MS));
+    this.#timer.unref?.();
+  }
+}

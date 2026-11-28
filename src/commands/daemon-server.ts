@@ -5,6 +5,7 @@ import Bun from "bun";
 import { newBunWebSocketRpcSession, RpcTarget, type BunWebSocketTransport } from "capnweb";
 import type { ConnectionController, PeerController } from "../console.js";
 import type { Decision, Proposal } from "../pairing.js";
+import type { CommandQueue } from "../queue.js";
 import type { AccessOptions, GlobOptions, PtyOptions, PtySessionOptions, PtySink, ReadFileOptions, RunOptions, ShellApi } from "../shell.js";
 import { selfPath } from "../runtime.js";
 import { CNS_VERSION } from "../version.js";
@@ -33,6 +34,8 @@ export interface PairingController {
   meshChanged(): Promise<void>;
   /** End an invite nobody will decide on, telling a waiting device so. */
   cancel(id: string): void;
+  /** The commands queued with cns run --when-online or --at, which the daemon runs (queue.ts). */
+  queue: Pick<CommandQueue, "add" | "list" | "cancel">;
 }
 import { daemonStatePath, removeOwnedState, stateSchema, type DaemonStatus, type ListenerInfo } from "./daemon.js";
 
@@ -108,6 +111,11 @@ export class ControlApi extends RpcTarget {
   refresh(name: string) { return this.#paired().refresh(name); }
   forget(publicKey: string) { return this.#paired().forget(publicKey); }
   meshChanged() { return this.#paired().meshChanged(); }
+  /** Queue a command for a paired device, to run once it is online (cns run --when-online, --at); the daemon validates the request. */
+  queueAdd(request: unknown) { return this.#paired().queue.add(request); }
+  /** Every queued command without its output, or the one with `id` with it. */
+  queueList(id?: string) { return this.#paired().queue.list(id); }
+  queueCancel(id: string) { return this.#paired().queue.cancel(id); }
   peers() { return this.#controller.peers(); }
   info(id: string) { return this.#controller.info(id); }
   /** Pending commands keep running when an attached console detaches. */

@@ -1,0 +1,110 @@
+import { fstatSync } from "node:fs";
+import { errorMessage, printable } from "../errors.js";
+import { localDay, localTime, type PeerConfig } from "../options.js";
+import { MAX_OUTPUT_BYTES, outcome, type QueuedCommand, type QueueRequest } from "../queue.js";
+import { connectControl, type ControlConnection } from "./daemon.js";
+
+/** The local daemon, which keeps the queue and runs it, or an error that says to start it. */
+async function daemon(state?: string): Promise<ControlConnection> {
+  try { return await connectControl(state); }
+  catch (error) {
+    const none = error instanceof Error && "code" in error && error.code === "ENOENT";
+    throw new Error(`${none ? "No daemon runs on this device" : errorMessage(error)}. This device's daemon keeps queued commands and runs them: start it with cns up, then run this again.`, { cause: error });
+  }
+}
+
+/** A call to the daemon's queue, or an error that says to restart a daemon from before it. */
+async function ask<T>(call: () => Promise<T>): Promise<T> {
+  try { return await call(); }
+  catch (error) {
+    if (/'queue\w*' is not a function/.test(errorMessage(error))) throw new Error("This device's daemon runs a cns from before cns queue. Restart it on this cns with cns daemon restart, then run this again.", { cause: error });
+    throw error;
+  }
+}
+
+/** Input that cns run would forward to the command: a pipe, a file or a socket, not a terminal or /dev/null. */
+function pipedInput(config: PeerConfig): boolean {
+  if (config.stdin === false || process.stdin.isTTY) return false;
+  try {
+    const stat = fstatSync(0);
+    return stat.isFIFO() || stat.isFile() || stat.isSocket();
+  } catch { return false; }
+}
+
+const when = (time: number) => `${localDay(new Date(time))} ${localTime(new Date(time))}`;
+
+/** `cns run --when-online` or `--at`: hand the command to this device's daemon and print its ID. */
+export async function queueRun(config: PeerConfig): Promise<number> {
+  if (pipedInput(config)) throw new Error("A queued command runs later, without input, and cns keeps nothing piped to it. Pass -n to queue it without input, or run it now without --when-online and --at.");
+  const at = config.queue?.at;
+  const request: QueueRequest = {
+    publicKey: config.expect.publicKey, command: config.command!,
+    ...config.cwd === undefined ? {} : { cwd: config.cwd }, ...config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }, ...at === undefined ? {} : { at },
+  };
+  const control = await daemon();
+  try {
+    const { id, device, online } = await ask(() => control.remote.queueAdd(request));
+    process.stdout.write(`${id}\n`);
+    const runs = at !== undefined ? `runs on ${device} at ${when(at)}, or once it is online after that`
+      : online ? `runs on ${device} now, over this device's link to it` : `runs on ${device} once it is online`;
+    console.error(`cns: queued ${id}: it ${runs}. cns queue ${id} shows how it went; cns queue cancel ${id} cancels it.`);
+    return 0;
+  } finally { control.close(); }
+}
+
+/** The command as one line of a table: control characters shown as ?, cut at 60 characters. */
+const shown = (command: string) => {
+  const line = printable(command);
+  return line.length > 60 ? `${line.slice(0, 59)}…` : line;
+};
+
+/** When a command waits for, or what it did last. */
+function timing(entry: QueuedCommand): string {
+  if (entry.state === "waiting") return entry.at === undefined ? "when online" : `at ${when(entry.at)}`;
+  if (entry.state === "running") return `since ${when(entry.startedAt ?? entry.queuedAt)}`;
+  return `${entry.startedAt === undefined ? "ended" : "ran"} ${when(entry.endedAt ?? entry.queuedAt)}`;
+}
+
+/** `cns queue [ID]`: every queued command, one line each; with an ID, that one with its output. */
+export async function queueList(id: string | undefined, options: { state?: string }): Promise<void> {
+  const control = await daemon(options.state);
+  let entries: QueuedCommand[];
+  try { entries = await ask(() => control.remote.queueList(id)); }
+  finally { control.close(); }
+  if (id !== undefined) { process.stdout.write(details(entries[0]!)); return; }
+  if (!entries.length) { console.error("Nothing is queued. cns run DEVICE --when-online -- COMMAND queues a command for a device that is offline."); return; }
+  const table = [["ID", "STATUS", "DEVICE", "WHEN", "COMMAND"], ...entries.map((entry) => [entry.id, outcome(entry), entry.device, timing(entry), shown(entry.command)])];
+  const widths = table.reduce((max, row) => row.map((cell, index) => Math.max(cell.length, max[index] ?? 0)), [] as number[]);
+  console.log(table.map((row) => row.map((cell, index) => index === row.length - 1 ? cell : cell.padEnd(widths[index]!)).join("  ")).join("\n"));
+}
+
+/** One queued command: what, where and when, how it ended, then the output kept of each stream. */
+export function details(entry: QueuedCommand): string {
+  const stamp = (time: number) => `${localDay(new Date(time))} ${localTime(new Date(time), true)}`;
+  const lines = [
+    `${entry.id}: ${printable(entry.command)}`,
+    `Device:  ${entry.device}${entry.cwd === undefined ? "" : `, in ${printable(entry.cwd)}`}${entry.timeoutMs ? `, timeout ${entry.timeoutMs} ms` : ""}`,
+    `Status:  ${outcome(entry)}`,
+    `Queued:  ${stamp(entry.queuedAt)}, to run ${entry.at === undefined ? "once the device is online" : `at ${stamp(entry.at)}, or once the device is online after that`}`,
+    ...entry.startedAt === undefined ? [] : [`Ran:     ${stamp(entry.startedAt)}${entry.endedAt === undefined ? ", still running" : ` to ${stamp(entry.endedAt)}`}`],
+    ...entry.startedAt === undefined && entry.endedAt !== undefined ? [`Ended:   ${stamp(entry.endedAt)}`] : [],
+    ...entry.note ? [`Note:    ${printable(entry.note)}`] : [],
+  ];
+  for (const stream of ["stdout", "stderr"] as const) {
+    const text = entry[stream];
+    if (text === undefined) continue;
+    const dropped = entry.dropped?.[stream] ? ` (the last ${MAX_OUTPUT_BYTES / 1024} KiB; ${entry.dropped[stream]} bytes before it were not kept)` : "";
+    lines.push(`--- ${stream}${dropped}${text ? "" : ": none"}`);
+    if (text) lines.push(text.replace(/\n$/, ""));
+  }
+  return lines.join("\n") + "\n";
+}
+
+/** `cns queue cancel ID`: cancel a waiting command, or end a running one on its device. */
+export async function queueCancel(id: string, options: { state?: string }): Promise<void> {
+  const control = await daemon(options.state);
+  try {
+    const entry = await ask(() => control.remote.queueCancel(id));
+    console.log(entry.startedAt === undefined ? `Cancelled ${entry.id}; it did not run.` : `Cancelled ${entry.id}, which was running: cns ended it on ${entry.device}.`);
+  } finally { control.close(); }
+}

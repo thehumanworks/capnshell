@@ -140,6 +140,8 @@ export const endedMeshFiles = privateFiles(() => path.join(configDirectory(), "m
 export const secretFiles = privateFiles(() => path.join(configDirectory(), "secrets"), "secret");
 /** The devices removed here, which no mesh gives a record, one file per fingerprint (peers.ts). */
 export const revokedFiles = privateFiles(() => path.join(configDirectory(), "revoked"), "revoked device");
+/** The commands queued for paired devices, one file per command, named by its id (queue.ts). */
+export const queueFiles = privateFiles(() => path.join(configDirectory(), "queue"), "queued command");
 
 export function validatePeerUrl(value: string): string {
   const parsed = new URL(value);
