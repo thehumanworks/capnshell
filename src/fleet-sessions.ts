@@ -1,4 +1,4 @@
-import { AuthError } from "./auth.js";
+import { authExitCode } from "./auth.js";
 import { errorMessage, printable } from "./errors.js";
 import { explainDenial, type Grant } from "./peers.js";
 import { describeExit } from "./session-text.js";
@@ -46,7 +46,8 @@ export function shouldAsk(device: FleetDevice): DeviceSessions | undefined {
 export function failure(device: string, error: unknown, timedOutMs?: number): DeviceSessions {
   if (timedOutMs !== undefined) return { device, state: "unreachable", reason: `no answer within ${timedOutMs < 1000 ? `${timedOutMs} ms` : `${Math.round(timedOutMs / 1000)} seconds`}` };
   const message = printable(errorMessage(error));
-  if (error instanceof AuthError || /^Permission denied/.test(message)) return { device, state: "refused", reason: explainDenial(message, device) };
+  // A connection that closed, as the relay closes one to a device that does not answer, refused nothing.
+  if (authExitCode(error) !== 1) return { device, state: "refused", reason: explainDenial(message, device) };
   return { device, state: "unreachable", reason: message };
 }
 

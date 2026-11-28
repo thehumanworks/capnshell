@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -23,12 +23,17 @@ mock.module("./config.js", () => ({
   checkConfigDirectory: () => { const directory = configDirectory(); checkPrivateDirectory(directory); return directory; },
 }));
 const studio = generateIdentity();
+const pi = generateIdentity();
+const gateway = generateIdentity();
 let dir: string;
 const previous = process.env.CNS_CONFIG_DIR;
 before(() => {
   dir = mkdtempSync(path.join(os.tmpdir(), "cns-options-"));
   process.env.CNS_CONFIG_DIR = dir;
   if (posix) savePairedPeer("studio", { publicKey: studio.publicKey, addresses: ["ws://192.168.1.10:47381"], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: expandGrants(["all"]) } });
+  // The cns gateway, as a mesh saves it: it dials devices and is never dialed.
+  if (posix) savePairedPeer("gateway", { publicKey: gateway.publicKey, addresses: [], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: [] }, mesh: "home", gateway: true });
+  if (posix) savePairedPeer("pi", { publicKey: pi.publicKey, addresses: ["ws://192.168.1.20:47381"], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: [] } });
 });
 after(() => {
   mock.module("./config.js", () => real);
@@ -168,6 +173,32 @@ test("run requires an explicit delimiter and a nonempty command", { skip: !posix
     ["run", "studio", "--timeout", "2147483648", "--", "echo ok"],
     ["run", "studio", "--timeout", "1.5", "--", "echo ok"],
   ]) assert.throws(() => parseOptions(args), `Expected rejection: ${args.join(" ")}`);
+});
+
+test("run takes several devices, DEVICE,DEVICE or --all, each of which must be paired", { skip: !posix }, () => {
+  const names = (config: PeerConfig) => config.fleet?.map((device) => device.name);
+  const several = parseOptions(["run", "studio,pi", "--cwd", "/srv", "--", "uptime"]);
+  assert.deepEqual([names(several), several.expect, several.command, several.cwd], [["studio", "pi"], expected, "uptime", "/srv"]);
+  assert.deepEqual(several.fleet![1], { name: "pi", publicKey: pi.publicKey, outgoing: [], addresses: ["ws://192.168.1.20:47381"] });
+  assert.deepEqual(names(parseOptions(["run", "-D", "pi,studio,pi", "--", "uptime"])), ["pi", "studio"]);
+  // A device saved under two names, as Studio finds studio's record where a filesystem ignores case, runs once.
+  copyFileSync(path.join(dir, "peers", "studio"), path.join(dir, "peers", "Studio"));
+  try { assert.deepEqual(names(parseOptions(["run", "studio,pi,Studio", "--", "uptime"])), ["studio", "pi"]); }
+  finally { rmSync(path.join(dir, "peers", "Studio")); }
+  // Every paired device but the gateway.
+  assert.deepEqual(names(parseOptions(["run", "--all", "--", "uptime"])), ["pi", "studio"]);
+  assert.deepEqual(names(parseOptions(["run", "-a", "-n", "--", "uptime"])), ["pi", "studio"]);
+  assert.deepEqual(parseOptions(["run", "studio,pi", "--secret", "KEY", "--", "uptime"]).secrets, ["KEY"]);
+  assert.equal(parseOptions(["run", "studio", "--", "uptime"]).fleet, undefined, "one device runs as before");
+  // A misspelt name runs nothing anywhere.
+  assert.throws(() => parseOptions(["run", "studio,missing", "--", "uptime"]), /No paired device is saved as missing/);
+  assert.throws(() => parseOptions(["run", "studio,", "--", "uptime"]), /commas alone: cns run studio,nas -- command/);
+  assert.throws(() => parseOptions(["run", "--all", "studio", "--", "uptime"]), /Name the devices or give --all, not both/);
+  assert.throws(() => parseOptions(["run", "--all", "-D", "studio", "--", "uptime"]), /not both/);
+  assert.throws(() => parseOptions(["run", "--all", "--secret", "KEY", "--", "uptime"]), /name them, as in cns run studio,nas --secret NAME -- command, rather than --all/);
+  for (const args of [["run", "--all"], ["run", "--all", "--", " "], ["run", "--all", "--all", "--", "uptime"], ["shell", "--all"], ["shell", "studio,pi"]]) {
+    assert.throws(() => parseOptions(args), `Expected rejection: ${args.join(" ")}`);
+  }
 });
 
 test("shell --key names the key that detaches, CNS_KEY does when it is not given, and none leaves every key to the session", { skip: !posix }, () => {

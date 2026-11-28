@@ -26,17 +26,19 @@ test("devices that may not be listed are reported without being asked", async ()
 
 test("every device is asked at once and reported in the order given, however it answers", async () => {
   const started: string[] = [];
-  const results = await listEverywhere([device("slow"), device("denied"), device("gone"), device("stranger"), device("quick")], async (target) => {
+  const results = await listEverywhere([device("slow"), device("denied"), device("gone"), device("stranger"), device("asleep"), device("quick")], async (target) => {
     started.push(target.name);
     if (target.name === "slow") { await pause(80); return { sessions: [session("shell-1")], via: "relay" }; }
     if (target.name === "denied") throw new Error("Permission denied: sessions:list not granted to laptop.");
     if (target.name === "gone") throw new Error("connect ECONNREFUSED 127.0.0.1:47381");
     if (target.name === "stranger") throw new AuthError("not-paired", "This device is not paired here.");
+    if (target.name === "asleep") throw new AuthError("closed", "The other side closed the connection: The device did not answer through the relay.");
     return { sessions: [session("build")], via: "direct" };
   });
-  assert.equal(started.length, 5, "a slow device does not hold back the others");
+  assert.equal(started.length, 6, "a slow device does not hold back the others");
+  // A relay that closed the connection to a device that did not answer refused nothing.
   assert.deepEqual(results.map((result) => [result.device, result.state]), [
-    ["slow", "listed"], ["denied", "refused"], ["gone", "unreachable"], ["stranger", "refused"], ["quick", "listed"],
+    ["slow", "listed"], ["denied", "refused"], ["gone", "unreachable"], ["stranger", "refused"], ["asleep", "unreachable"], ["quick", "listed"],
   ]);
   assert.deepEqual(results[0], { device: "slow", state: "listed", sessions: [session("shell-1")], via: "relay" });
   // A refusal says what to run on the device that refused.

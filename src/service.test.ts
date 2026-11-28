@@ -289,15 +289,19 @@ test("systemd drop-ins whose ExecStart runs another cns are found, others are no
   })));
   const calls: string[][] = [];
   const shows = (output: string, code = 0): Runner => (file, args) => { calls.push([file, ...args]); return { code, output }; };
-  const all = `${Object.values(paths).join(" ")} ${path.join(root, "gone.conf")}\n`;
-  assert.deepEqual(serviceOverrides("systemd", self, shows(all)), [paths.recovery]);
-  assert.deepEqual(calls[0], ["systemctl", "--user", "show", "cns.service", "--property=DropInPaths", "--value"]);
-  assert.deepEqual(serviceOverrides("systemd", self, shows("")), []);
-  assert.deepEqual(serviceOverrides("systemd", self, shows("Failed to connect to bus", 1)), []);
+  // As systemctl show prints the two, in the unit's order rather than the one asked for.
+  const listed = (dropIns: string, reload = "no") => `NeedDaemonReload=${reload}\nDropInPaths=${dropIns}\n`;
+  const all = `${Object.values(paths).join(" ")} ${path.join(root, "gone.conf")}`;
+  assert.deepEqual(serviceOverrides("systemd", self, shows(listed(all))), { files: [paths.recovery], reload: false });
+  assert.deepEqual(calls[0], ["systemctl", "--user", "show", "cns.service", "--property=DropInPaths,NeedDaemonReload"]);
+  assert.deepEqual(serviceOverrides("systemd", self, shows(listed(""))), { files: [], reload: false });
+  assert.deepEqual(serviceOverrides("systemd", self, shows("Failed to connect to bus", 1)), { files: [], reload: false });
   // Only absolute paths are read: anything else in the output is not a drop-in.
-  assert.deepEqual(serviceOverrides("systemd", self, shows(`relative.conf ${paths.recovery}`)), [paths.recovery]);
+  assert.deepEqual(serviceOverrides("systemd", self, shows(listed(`relative.conf ${paths.recovery}`))), { files: [paths.recovery], reload: false });
+  // The drop-in deleted, but systemd not told: it still lists it and restarts with what it said, until a daemon-reload.
+  assert.deepEqual(serviceOverrides("systemd", self, shows(listed(path.join(root, "gone.conf"), "yes"))), { files: [], reload: true });
   calls.length = 0;
-  assert.deepEqual(serviceOverrides("launchd", self, shows(all)), []);
+  assert.deepEqual(serviceOverrides("launchd", self, shows(listed(all, "yes"))), { files: [], reload: false });
   assert.equal(calls.length, 0);
 });
 

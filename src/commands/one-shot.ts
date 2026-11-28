@@ -20,7 +20,7 @@ function printScreen(screen: PtyScreen) {
 }
 
 /** Writes a command's output to this process's stdout and stderr; each chunk is acknowledged once written. */
-class StdioSink extends RpcTarget implements ExecSink {
+export class StdioSink extends RpcTarget implements ExecSink {
   /** A local stream closed, as stdout does under `| head`: the peer then ends the command, as SIGPIPE would. */
   broken = false;
   constructor() {

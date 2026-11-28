@@ -365,16 +365,19 @@ export function installedServiceRuns(service: { kind: ServiceKind; path: string 
 }
 
 /**
- * The systemd drop-ins whose ExecStart runs something other than `executable`. Whatever the unit
- * file says, every restart then brings back what they name, such as a runtime drop-in left under
- * /run/user/UID/systemd/user/cns.service.d from an earlier recovery. Empty for launchd and Task Scheduler, and when
- * systemd cannot say.
+ * The systemd drop-ins whose ExecStart runs something other than `executable` (`files`). Whatever
+ * the unit file says, every restart then brings back what they name, such as a runtime drop-in left
+ * under /run/user/UID/systemd/user/cns.service.d from an earlier recovery. `reload`: systemd has
+ * not loaded the unit's files as they are now (NeedDaemonReload), so a restart runs the command it
+ * loaded before, as from a drop-in deleted since or a unit edited by hand. None, and no reload,
+ * for launchd and Task Scheduler, and when systemd cannot say.
  */
-export function serviceOverrides(kind: ServiceKind, executable: string, runner: Runner = runCommand): string[] {
-  if (kind !== "systemd") return [];
-  const result = runner("systemctl", ["--user", "show", SERVICE_UNIT, "--property=DropInPaths", "--value"]);
-  if (result.code !== 0) return [];
-  return result.output.split(/\s+/).filter((file) => {
+export function serviceOverrides(kind: ServiceKind, executable: string, runner: Runner = runCommand): { files: string[]; reload: boolean } {
+  if (kind !== "systemd") return { files: [], reload: false };
+  const result = runner("systemctl", ["--user", "show", SERVICE_UNIT, "--property=DropInPaths,NeedDaemonReload"]);
+  if (result.code !== 0) return { files: [], reload: false };
+  const property = (name: string) => new RegExp(`^${name}=(.*)$`, "m").exec(result.output)?.[1] ?? "";
+  const files = property("DropInPaths").split(/\s+/).filter((file) => {
     if (!path.posix.isAbsolute(file)) return false;
     let contents: string;
     try { contents = readFileSync(file, "utf8"); } catch { return false; }
@@ -382,6 +385,7 @@ export function serviceOverrides(kind: ServiceKind, executable: string, runner: 
     const commands = [...contents.matchAll(/^[ \t]*ExecStart[ \t]*=[ \t]*(\S.*)$/gm)].map((match) => match[1]!);
     return commands.some((command) => !command.includes(executable));
   });
+  return { files, reload: property("NeedDaemonReload") === "yes" };
 }
 
 /** Start an installed daemon that is not running, as after cns stop; runTask starts a scheduled task's. */
