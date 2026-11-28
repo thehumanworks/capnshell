@@ -187,13 +187,14 @@ function rejectRepeatedOptions(command: Command) {
 }
 
 function resolveOptions(role: PeerRole, command: Command, device: string): PeerConfig {
-  const expect = resolvePeer(device);
   const { cwd, timeout, cols, rows, term, screen, history, name, attach, detached, session, secret, key, kittyKeys, literal, until, json, stdin, whenOnline, at } = peerOptionsSchema.parse({ ...command.opts() });
   const queued = whenOnline || at !== undefined;
-  // A queued command waits on this device's disk, where no secret's value goes.
+  // A queued command waits on this device's disk, where no secret's value goes. Refused before
+  // anything else, so that nothing about the device changes the answer.
   if (queued && secret?.length) {
     throw new Error(`--secret does not go with --when-online or --at: a queued command is kept on this device's disk until it runs, and cns never writes a secret's value there. Run it with --secret once ${device} is online (cns peers shows it).`);
   }
+  const expect = resolvePeer(device);
   const given = (options: string[]) => options.filter((option) => command.getOptionValueSource(option) === "cli");
   // The key cns ui switches with is the key cns shell detaches with; only cns shell can do without one.
   const detach = role === "shell" ? key ?? process.env.CNS_KEY : undefined;

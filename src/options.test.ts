@@ -365,6 +365,15 @@ test("run forwards stdin unless --no-stdin says otherwise", { skip: !posix }, ()
   assert.equal(parseOptions(["shell", "studio"]).stdin, undefined);
 });
 
+test("--secret does not go with --when-online or --at, on every platform, before the device is looked up", () => {
+  // nas is not paired here: the refusal comes first, as no secret's value may reach the queue's disk.
+  for (const queue of [["--when-online"], ["--at", "18:30"], ["--when-online", "--at", "2099-01-01T00:00"]]) {
+    assert.throws(() => parseOptions(["run", "nas", "-n", ...queue, "--secret", "API_KEY", "--", "deploy"]), {
+      message: "--secret does not go with --when-online or --at: a queued command is kept on this device's disk until it runs, and cns never writes a secret's value there. Run it with --secret once nas is online (cns peers shows it).",
+    }, queue.join(" "));
+  }
+});
+
 test("cp takes a local path and a DEVICE:PATH, or two DEVICE:PATHs, scp style", { skip: !posix }, () => {
   const upload = parseOptions(["cp", "./a.txt", "studio:/tmp/"]);
   assert.deepEqual(upload.copy, { source: { path: "./a.txt" }, destination: { device: "studio", path: "/tmp/" }, recursive: false });
