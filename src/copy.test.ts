@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -295,6 +296,37 @@ test("a copy here replaces the destination whole, keeping its permission bits, a
     assert.equal(await readFile(path.join(here, "real.sh"), "utf8"), "new\n");
     assert.deepEqual((await readdir(here)).sort(), ["fresh.sh", "kept.sh", "link.sh", "real.sh"]);
   } finally { from.close(); }
+});
+
+test("a pipe is written in place, never replaced, and a directory is refused before anything is copied", { skip: !posix }, async () => {
+  const here = await folder();
+  const home = await folder();
+  const bytes = randomBytes(5 * MiB + 1);
+  await writeFile(path.join(home, "big.bin"), bytes);
+  const device = studio(home);
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  const fifo = path.join(here, "pipe");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const reader = spawn("cat", [fifo], { stdio: ["ignore", "pipe", "ignore"] });
+  const received: Buffer[] = [];
+  reader.stdout.on("data", (chunk: Buffer) => received.push(chunk));
+  const ended = new Promise((resolve) => reader.on("close", resolve));
+  try {
+    await copy(from, "big.bin", localSide(), fifo);
+    await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    assert.ok((await lstat(fifo)).isFIFO(), "still a pipe");
+    assert.deepEqual(Buffer.concat(received), bytes);
+    // A device node is not a regular file either, but no test renames over one should this break.
+    await mkdir(path.join(here, "into", "big.bin"), { recursive: true });
+    const reads = device.calls.filter((call) => call.call === "readFile").length;
+    await assert.rejects(copy(from, "big.bin", localSide(), path.join(here, "into")), { message: `Cannot copy a file over the directory ${path.join(here, "into", "big.bin")}; move it away or name another destination.` });
+    assert.equal(device.calls.filter((call) => call.call === "readFile").length, reads, "refused before any of it was read");
+    assert.deepEqual(await readdir(path.join(here, "into")), ["big.bin"]);
+  } finally {
+    reader.kill();
+    from.close();
+  }
+  assert.deepEqual((await readdir(here)).sort(), ["into", "pipe"]);
 });
 
 test("a partial file that is a link, or not this user's, is never written through", { skip: !posix }, async () => {

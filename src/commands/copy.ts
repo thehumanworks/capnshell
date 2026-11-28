@@ -159,10 +159,12 @@ export function localSide(): Side {
       // An existing file written in place keeps its own permission bits, as with scp.
       const handle = part ? await openPart(file, mode) : await open(file, at ? "r+" : "w", mode);
       if (part && !at) await handle.truncate(0).catch(async (error: unknown) => { await handle.close(); throw error; });
+      // A pipe, such as /dev/stdout into another program, takes its bytes in order, without seeking.
+      const seeks = part || (await handle.stat()).isFile();
       return {
         async write(data, offset) {
           for (let written = 0; written < data.byteLength;) {
-            const { bytesWritten } = await handle.write(data, written, data.byteLength - written, offset + written);
+            const { bytesWritten } = await handle.write(data, written, data.byteLength - written, seeks ? offset + written : null);
             written += bytesWritten;
           }
         },
@@ -170,9 +172,11 @@ export function localSide(): Side {
       };
     },
     async partFor(file) {
-      // A link is written in place, as before: renaming over it would replace the link, not its file.
       const found = await lstat(file).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
-      return found?.isSymbolicLink() ? undefined : path.join(path.dirname(file), partName(path.basename(file)));
+      if (found?.isDirectory()) throw new Error(`Cannot copy a file over the directory ${file}; move it away or name another destination.`);
+      // Only a regular file is replaced. A link, a pipe or a device is written in place, as before:
+      // renaming over a link would replace the link, not its file, and over a device the device.
+      return !found || found.isFile() ? path.join(path.dirname(file), partName(path.basename(file))) : undefined;
     },
     async finish(part, file, mode) {
       const handle = await open(part, "r+");
