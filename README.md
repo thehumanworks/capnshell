@@ -39,6 +39,7 @@ laptop $ cns shell studio
 | `wake DEVICE [--via PEER]` | Wake a sleeping device with a Wake-on-LAN packet sent from a device on its network (see [Waking a sleeping device](#waking-a-sleeping-device)). |
 | `audit` | Show what paired devices did on this device: commands, terminals, sessions, files and skills. |
 | `run DEVICE -- '<command>'` | Execute one shell command and exit with its status; piped stdin is forwarded. `--secret NAME` gives it mesh secrets as variables. |
+| `run DEVICE,DEVICE -- '<command>'`, `run --all -- '<command>'` | Run it on several paired devices at once, each line of output prefixed with its device (see [Several devices at once](#several-devices-at-once)). |
 | `cp SOURCE DEST` | Copy one file to or from a paired device, with the remote side written `DEVICE:PATH`. |
 | `forward DEVICE PORT [--local LOCALPORT]` | Reach a port on localhost on a paired device, such as a database or a dev server: listen on 127.0.0.1 here and carry each connection there (see [Forwarding ports](#forwarding-ports)). |
 | `shell DEVICE [-- '<command>']` | Open an interactive terminal (PTY): a login shell in a session of its own (`shell-1`, `shell-2`, ...), or one command. |
@@ -224,6 +225,30 @@ A command that never reads its input still ends normally. With an open stdin tha
 `run` keeps no output in memory, so it has no output limit. The interactive console's commands still buffer until completion, with a combined 1 MiB capture limit; excess output is drained and discarded, and truncation adds a diagnostic. Commands have no deadline by default; the maximum optional timeout is 2147483647 ms. Stopping a peer or disconnecting its session attempts to kill that session's process trees; deliberately detached processes can escape cleanup.
 
 The daemon allows up to 32 connections and four concurrent commands per connection. Incomplete RPC handshakes expire after five seconds.
+
+### Several devices at once
+
+Name several paired devices, separated by commas, or give `--all` for every one, to run the same command on each at once:
+
+```sh
+cns run studio,nas,pi -- 'uname -sr'
+cns run --all --timeout 60000 -- 'cns --version'
+cns run --all -- 'df -h /' | grep -v Filesystem
+```
+
+```
+studio: Linux 6.8.0-49-generic
+nas: Linux 6.1.0-28-amd64
+cns: studio: exited 0
+cns: nas: exited 0
+cns: pi: unreachable: Timed out connecting to ws://192.168.1.30:47381. Run cns doctor pi to see why.
+```
+
+- **Output.** Each line starts with its device's name and goes to the stream it came from, stdout or stderr; the command's own bytes are left as they are. A last line without a newline is printed with one. Lines from different devices interleave as they arrive, but a line is never split, except one that grows past 64 KiB without a newline, which is printed in parts.
+- **How each ended.** Once every device is done, stderr gets one line per device, in the order named: `exited N`, `timed out` or `killed by SIGNAL`; `refused` with the reason and, for a missing grant, the `cns peer grant` to run there; `unreachable` with why and `cns doctor DEVICE` to look further; or `failed`, as when the link ended during the command.
+- **Exit status.** 0 when the command exited 0 on every device, else 1. 141 when the local reader goes away, as with `| head`, and 130 or 143 when cns is interrupted or terminated; the command then ends on every device, and no summary is printed.
+- **Which devices.** Each device's own grants apply, as for one device, and a device that refuses or cannot be reached holds up none of the others: up to 8 run at once, and a device that does not answer is given up on within the usual connect timeouts; give `--timeout` to a command that may hang. A name that is not a paired device, or one removed here with `cns peer remove`, stops the command before it runs anywhere. `--all` is every paired device, the members of a mesh this device is in among them, in name order, but for devices removed here and the cns gateway, which is never dialed. `--secret` goes only with named devices, so that its values reach the devices you name.
+- **Input.** stdin is not forwarded: each device's command sees closed input, as with `-n`. To give each the same file, copy it first with `cns cp`.
 
 ## Copying files
 
