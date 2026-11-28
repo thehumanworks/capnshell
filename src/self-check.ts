@@ -23,7 +23,14 @@ export interface SelfFacts {
   relay?: string;
   /** How many paired devices are saved. */
   paired: number;
+  /** For a systemd user service cns or Home Manager installed: whether systemd keeps it running after this user logs out; undefined when loginctl cannot say. */
+  lingering?: boolean | undefined;
+  /** Each cns a shell here finds on PATH, in order, one path per file. */
+  onPath?: string[];
 }
+
+/** The cns in a nix profile's bin directory, as nix profile install puts it there. */
+const NIX_PROFILE_CNS = /(?:\/\.nix-profile|\/\.local\/state\/nix\/profile|^\/nix\/var\/nix\/profiles\/(?:default|per-user\/[^/]+\/profile))\/bin\/cns$/;
 
 export interface AddressCheck { address: string; relay: boolean; private: boolean; host: string }
 
@@ -120,6 +127,15 @@ export function selfCheck(facts: SelfFacts): { report: SelfReport; lines: string
       : "Every address here is private and the relay is off, so only devices on this network can reach this one. Unset CNS_RELAY and run cns daemon restart.");
   }
   lines.push(`Paired:    ${facts.paired} device${facts.paired === 1 ? "" : "s"}`);
+
+  if (facts.lingering === false) {
+    warnings.push("systemd stops user services when you log out, so the daemon stops with your last session. To keep it running without a login, run: loginctl enable-linger");
+  }
+  // A nix profile install left ahead of a newer cns: the shell, and cns daemon restart typed there, run the old one.
+  const [first, next] = facts.onPath ?? [];
+  if (first && next && NIX_PROFILE_CNS.test(first)) {
+    warnings.push(`A shell here runs ${first}, a nix profile install, before ${next} on PATH. If that install is left over, remove it: nix profile remove capnshell (nix profile list shows the name it has there).`);
+  }
 
   if (problems.length || warnings.length) lines.push("");
   for (const problem of problems) lines.push(`Problem: ${problem}`);
