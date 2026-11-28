@@ -81,9 +81,10 @@ export function audit(options: AuditOptions): void | Promise<void> {
 
 /**
  * `cns audit --follow`: the entries cns audit shows, but oldest first, then each new one that
- * matches as the daemon writes it, for good. A signal such as Ctrl-C's ends it as it ends any
- * program, holding nothing to undo; so does its output closing, as under `| head`, with 141, the
- * status SIGPIPE gives. A cancelled `cns run` does both: it kills the command, and closes its output.
+ * matches as the daemon writes it. A signal such as Ctrl-C's ends it as it ends any program, with
+ * nothing to undo; its output closing, as under `| head`, ends it at the next entry with 141, the
+ * status SIGPIPE gives. A cancelled `cns run` ends it with the rest of the command: the daemon there
+ * kills the command's process group, or its process tree on Windows.
  */
 async function follow(json: boolean, matches: (entry: AuditEntry) => boolean, limit: number): Promise<void> {
   const closed = new AbortController();
