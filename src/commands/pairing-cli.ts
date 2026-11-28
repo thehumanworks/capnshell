@@ -247,7 +247,7 @@ export async function restart(options: RestartOptions): Promise<void> {
   const installed = installedService(state);
   const plan = restartPlan(status.service, installed?.kind);
   // A drop-in that pins another cns comes back with every restart; say so before the device is cut off.
-  const overrides = installed ? serviceOverrides(installed.kind, selfPath()).map(printable) : [];
+  const overrides = installed ? serviceOverrides(installed.kind, selfPath()).map(strictlyPrintable) : [];
   const facts = sessionFacts(status, state, installed);
   if (overrides.length) console.error(`Warning: ${restartAdvice({ ...facts, installed: { kind: installed!.kind, ...installedServiceRuns(installed!, selfPath()), overrides } })}`);
   const hint = sessionsHint(facts);
@@ -398,7 +398,8 @@ function restartFacts(status: DaemonStatus, state: string, installed = installed
   const self = selfPath();
   return {
     ...sessionFacts(status, state, installed),
-    ...installed ? { installed: { kind: installed.kind, ...installedServiceRuns(installed, self), overrides: serviceOverrides(installed.kind, self).map(printable) } } : {},
+    // Each one goes on the rm line the advice gives, so nothing in it may read as something else.
+    ...installed ? { installed: { kind: installed.kind, ...installedServiceRuns(installed, self), overrides: serviceOverrides(installed.kind, self).map(strictlyPrintable) } } : {},
   };
 }
 
