@@ -254,7 +254,8 @@ test("quoting for bash and PowerShell reads back as the name it quotes", () => {
     assert.equal(unquote("bash", quote("bash", name)), name, `bash ${name}`);
     assert.equal(unquote("pwsh", quote("pwsh", name)), name, `pwsh ${name}`);
   }
-  const bash = spawnSync("bash", ["-c", `printf '%s\\n' ${names.map((name) => quote("bash", name)).join(" ")}`], { encoding: "utf8" });
+  // On stdin: an argument to bash on Windows goes through the command line's own quoting, which loses backslashes.
+  const bash = spawnSync("bash", ["-s"], { input: `printf '%s\\n' ${names.map((name) => quote("bash", name)).join(" ")}\n`, encoding: "utf8" });
   if (!bash.error) assert.deepEqual(bash.stdout.split("\n").slice(0, -1), names);
   assert.equal(quote("bash", "studio:~/notes.txt"), "studio:~/notes.txt");
   assert.equal(quote("pwsh", "studio:~/notes.txt"), "studio:~/notes.txt");

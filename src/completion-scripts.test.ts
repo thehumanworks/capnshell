@@ -38,7 +38,8 @@ if (args[0] === "__complete") {
     reply: (lines: string[]) => writeFileSync(path.join(dir, "reply"), lines.map((line) => `${line}\n`).join("")),
     asked: () => log("complete.log"),
     ran: () => log("ran.log"),
-    file: (shell: Shell) => { const file = path.join(dir, `cns.${shell === "pwsh" ? "ps1" : shell}`); writeFileSync(file, completionScript(shell)); return file; },
+    // Not cns.ps1: on Windows, PowerShell runs a cns.ps1 on PATH for cns before cns.cmd, so the script would call itself.
+    file: (shell: Shell) => { const file = path.join(dir, `completion.${shell === "pwsh" ? "ps1" : shell}`); writeFileSync(file, completionScript(shell)); return file; },
   };
 }
 
