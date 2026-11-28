@@ -42,6 +42,7 @@ laptop $ cns shell studio
 | `run DEVICE,DEVICE -- '<command>'`, `run --all -- '<command>'` | Run it on several paired devices at once, each line of output prefixed with its device (see [Several devices at once](#several-devices-at-once)). |
 | `cp SOURCE DEST` | Copy one file to or from a paired device, with the remote side written `DEVICE:PATH`. |
 | `open DEVICE:PATH` | Open a file on a paired device with this device's default app, from a private copy here (see [Opening a file](#opening-a-file)). |
+| `find PATTERN [DEVICE...]` | Find files by name on every paired device that grants files, at once, listed as `DEVICE:PATH` newest first (see [Finding a file](#finding-a-file)). |
 | `forward DEVICE PORT [--local LOCALPORT]` | Reach a port on localhost on a paired device, such as a database or a dev server: listen on 127.0.0.1 here and carry each connection there (see [Forwarding ports](#forwarding-ports)). |
 | `shell DEVICE [-- '<command>']` | Open an interactive terminal (PTY): a login shell in a session of its own (`shell-1`, `shell-2`, ...), or one command. |
 | `shell DEVICE --name NAME [-- '<command>']` | Start a named PTY session in the background. |
@@ -296,6 +297,24 @@ Copied studio:/home/me/report.pdf to /tmp/cns-open-a1B2c3/report.pdf; the first 
 
 - **Types.** Only PDFs, images, audio, video and plain text open: `.pdf .txt .md .log .json .png .jpg .jpeg .gif .webp .bmp .tif .tiff .heic .heif .avif .mp3 .m4a .aac .wav .flac .ogg .opus .mp4 .m4v .mov .mkv .webm .avi`, in any case. Opening any other file can run it as a program, as a `.exe`, `.bat`, `.vbs` or `.lnk` does on Windows, a `.app`, `.command` or `.jar` on macOS, or a `.desktop` file on Linux, so it is refused before anything is copied, and the message gives the `cns cp` that copies it for you to open yourself.
 - **Errors.** A missing file, a directory and a refused type say what to run instead; a device that does not grant `files` refuses, with exit status 4 and the `cns peer grant` to run there. When nothing here opens files, or the opener fails, the message gives the copy's path to open yourself. `cns open` returns when the opener does; `xdg-open` outside a desktop environment waits for the app, which runs in a process group of its own, so Ctrl-C leaves it open.
+
+### Finding a file
+
+```sh
+laptop $ cns find report
+MODIFIED (UTC)    SIZE  FILE
+2026-11-27 14:03  4.2M  studio:/home/me/Documents/Report\ 2026.pdf
+2026-11-15 10:00   18K  nas:/srv/share/q3-report.txt
+cns: pi: unreachable: no answer within 10 seconds. Run cns doctor pi to see why.
+laptop $ cns open studio:/home/me/Documents/Report\ 2026.pdf
+```
+
+`cns find PATTERN` searches the file names on every paired device that grants this one `files`, or on the devices named after it (`cns find '*.pdf' studio nas`), up to 8 at once, and lists each match as `DEVICE:PATH` with its size and when it was last modified, newest first, to give to `cns cp` or `cns open`. Each device searches its own files with the `glob` and `stat` calls of the `files` grant, as `cns cp` uses it, so nothing new is granted, and a device that grants `files` but not `shell` answers too. This device is not searched.
+
+- **What matches.** PATTERN is a file's name, not a path: `*`, `?`, `[...]` and `{a,b}` work as in a glob, and letters match in either case, but inside `[...]`. A PATTERN without any of `* ? [ {` matches every name that holds it, as `locate` does, so `cns find report` finds `Q3-Report.pdf`. A `/` or `\` in it is refused: name the folder with `--in`.
+- **Where.** The device's home, or the folder `--in PATH` names there (a relative path starts at the home, as in `--in Documents`), and every folder below it but hidden ones, such as `.git` and `.cache`, `node_modules` and a Windows home's `AppData`, which `--in` can name. Only files are listed. Links are neither entered nor listed, so nothing outside the folder is reached through one.
+- **Limits.** Each device has 10 seconds to answer (`--timeout MS` changes it). One that does not, cannot be reached or refuses gets a line on stderr with what to run, as with `cns run` on several devices: `cns doctor DEVICE`, the `cns peer grant` to run there, or a smaller folder with `--in`; a device paired here that does not grant `files` is named as not searched. A device that answers late still ends its search on its own, and nothing it finds is shown. At most 200 files are taken from a device, the first it finds, and 1000 are listed, the newest; stderr says when there were more.
+- **Output.** Paths are the device's own, with each character shown as itself (control and format characters as `?`), and quoted for this device's shell, bash or PowerShell on Windows, only where a character needs it, so a line's `DEVICE:PATH` can be pasted after `cns cp` or `cns open`. `--json` prints one `{ device, path, size, mtime }` object per line, escaped as `cns audit --json` escapes them. The exit status is 0 when every device searched answered, found or not, else 1.
 
 ## Forwarding ports
 
