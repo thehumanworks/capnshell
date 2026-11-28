@@ -45,6 +45,8 @@ test("a copy's name keeps letters, digits, spaces and . _ - ( ), and nothing a p
     ["../x.pdf", "_x.pdf"], ["a\nb\u0007.pdf", "a_b_.pdf"], ["report\u202Efdp.exe", "report_fdp.exe"], ["zero\u200Bwidth.png", "zero_width.png"],
     ["x.pdf. . ", "x.pdf"], [" .hidden.txt", "hidden.txt"], ["CON.pdf", "_CON.pdf"], ["lpt1", "_lpt1"], ["console.pdf", "console.pdf"],
     ["", "file"], ["...", "file"],
+    // Modifier letters that Windows' best-fit code pages read as quotes (WorstFit), and device names with superscript digits.
+    ["aʺ&calcʺ.pdf", "a__calc_.pdf"], ["itʹs.pdf", "it_s.pdf"], ["COM¹.pdf", "_COM¹.pdf"], ["lpt³", "_lpt³"], ["com¹0.pdf", "com¹0.pdf"],
   ]) assert.equal(copyName(name!), expected, JSON.stringify(name));
 });
 

@@ -31,13 +31,14 @@ export const KEEP_MS = 24 * 60 * 60 * 1000;
 /**
  * The name to save a file from another device as: letters, marks, digits, spaces and . _ - ( )
  * only, so no separator, control or formatting character, and nothing a shell, cmd or
- * PowerShell reads, such as & % ^ " ' $ or `, reaches the opener in a name. Leading and
+ * PowerShell reads, such as & % ^ " ' $ or `, reaches the opener in a name. Modifier letters
+ * go too: Windows' best-fit code pages turn some into quotes, as U+02BA into ". Leading and
  * trailing dots and spaces go, as Windows drops the trailing ones, and a Windows device name
- * such as CON gets a _ before it.
+ * such as CON or COM¹ gets a _ before it.
  */
 export function copyName(name: string): string {
-  const safe = name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._()-]/gu, "_").replace(/^[. ]+|[. ]+$/g, "");
-  return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(safe) ? `_${safe}` : safe || "file";
+  const safe = name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._()-]|\p{Lm}/gu, "_").replace(/^[. ]+|[. ]+$/g, "");
+  return /^(con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³])(\.|$)/i.test(safe) ? `_${safe}` : safe || "file";
 }
 
 /** Remove the folders of copies in `root` at least KEEP_MS old that this user made; one an app holds open is left for next time. */
