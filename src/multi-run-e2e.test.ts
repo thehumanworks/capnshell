@@ -16,6 +16,8 @@ test("cns run on several devices runs on each at once, and one that refuses or c
   };
   const [laptop, studio, nas, phone, gone] = await Promise.all(["laptop", "studio", "nas", "phone", "gone"].map(device));
   for (const each of [laptop, studio, nas, phone, gone]) await devices.up(each!);
+  const alone = await devices.cli(laptop!, ["run", "--all", "--", "true"]);
+  assert.deepEqual([alone.code, alone.stderr], [1, "No paired devices to run on. Pair with one first: cns pair.\n"]);
   // laptop may run commands on studio, nas and gone; phone lets it copy files only. gone then goes offline.
   await devices.pair(studio!, laptop!);
   await devices.pair(nas!, laptop!);

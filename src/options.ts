@@ -244,7 +244,7 @@ export function addPeerCommands(
 ): void {
   program.enablePositionalOptions();
   const descriptions: Record<PeerRole, string> = {
-    run: "Execute one shell command on a paired device and exit with its status",
+    run: "Execute one shell command on a paired device, or on several at once, and exit with its status",
     shell: "Open an interactive terminal (PTY) on a paired device, or start a named session",
     cp: "Copy files or directories between this device and a paired device, or between two paired devices",
     sessions: "List a paired device's named PTY sessions, or without a device, every paired device's",
