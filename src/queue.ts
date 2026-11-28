@@ -2,9 +2,9 @@ import { randomBytes } from "node:crypto";
 import { RpcTarget } from "capnweb";
 import { z } from "zod";
 import { commandExitCode } from "./commands/one-shot.js";
-import { errorMessage, printable } from "./errors.js";
-import { queueFiles } from "./peer-files.js";
-import { publicKeySchema } from "./peers.js";
+import { errorMessage, printable, strictlyPrintable } from "./errors.js";
+import { peerNamePattern, queueFiles } from "./peer-files.js";
+import { explainDenial, publicKeySchema } from "./peers.js";
 import { commandSchema, MAX_TIMEOUT_MS } from "./platform.js";
 import type { ExecResult, ExecSink, RunOptions } from "./shell.js";
 
@@ -29,7 +29,7 @@ const states = ["waiting", "running", "exited", "failed", "interrupted", "cancel
 const queuedSchema = z.object({
   id: idSchema,
   /** The device's name here when it was queued. */
-  device: z.string(),
+  device: z.string().regex(peerNamePattern),
   /** The key it was queued for: only a link that authenticated as this key gets it. */
   publicKey: publicKeySchema,
   command: commandSchema,
@@ -105,6 +105,9 @@ class TailSink extends RpcTarget implements ExecSink {
     return { stdout: text("stdout"), stderr: text("stderr"), ...this.#dropped.stdout || this.#dropped.stderr ? { dropped: { ...this.#dropped } } : {} };
   }
 }
+
+/** Why the device refused or failed a command, safe to keep and show, with what to do about a missing grant. */
+const refusal = (error: unknown, device: string) => explainDenial(strictlyPrintable(errorMessage(error)).slice(0, 1024), device);
 
 const finished = (entry: QueuedCommand) => entry.state !== "waiting" && entry.state !== "running";
 const STOPPED = "The daemon here stopped while it ran. A queued command runs at most once, so it was not run again.";
@@ -265,7 +268,7 @@ export class CommandQueue {
     catch (error) {
       // Nothing was sent. A device that does not let this one run commands says so here.
       if (!this.#online(entry.publicKey)) return false;
-      this.#end(entry, "failed", { note: printable(errorMessage(error)) });
+      this.#end(entry, "failed", { note: refusal(error, entry.device) });
       return entry.state !== "waiting";
     }
     if (!shell) return false;
@@ -293,7 +296,7 @@ export class CommandQueue {
       const state = cancelled ? "cancelled" : !this.#stopped && this.#online(entry.publicKey) ? "failed" : "interrupted";
       this.#end(entry, state, {
         note: cancelled ? CANCELLED
-          : state === "failed" ? printable(errorMessage(error))
+          : state === "failed" ? refusal(error, entry.device)
           : this.#stopped ? STOPPED
           : `The link to ${entry.device} ended while it ran. A queued command runs at most once, so it was not run again.`,
         ...sink.result(),

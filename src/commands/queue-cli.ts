@@ -1,5 +1,5 @@
 import { fstatSync } from "node:fs";
-import { errorMessage, printable } from "../errors.js";
+import { errorMessage, printable, strictlyPrintable } from "../errors.js";
 import { localDay, localTime, type PeerConfig } from "../options.js";
 import { MAX_OUTPUT_BYTES, outcome, type QueuedCommand, type QueueRequest } from "../queue.js";
 import { connectControl, type ControlConnection } from "./daemon.js";
@@ -73,7 +73,7 @@ export async function queueList(id: string | undefined, options: { state?: strin
   finally { control.close(); }
   if (id !== undefined) { process.stdout.write(details(entries[0]!)); return; }
   if (!entries.length) { console.error("Nothing is queued. cns run DEVICE --when-online -- COMMAND queues a command for a device that is offline."); return; }
-  const table = [["ID", "STATUS", "DEVICE", "WHEN", "COMMAND"], ...entries.map((entry) => [entry.id, outcome(entry), entry.device, timing(entry), shown(entry.command)])];
+  const table = [["ID", "STATUS", "DEVICE", "WHEN", "COMMAND"], ...entries.map((entry) => [entry.id, outcome(entry), strictlyPrintable(entry.device), timing(entry), shown(entry.command)])];
   const widths = table.reduce((max, row) => row.map((cell, index) => Math.max(cell.length, max[index] ?? 0)), [] as number[]);
   console.log(table.map((row) => row.map((cell, index) => index === row.length - 1 ? cell : cell.padEnd(widths[index]!)).join("  ")).join("\n"));
 }
@@ -83,12 +83,12 @@ export function details(entry: QueuedCommand): string {
   const stamp = (time: number) => `${localDay(new Date(time))} ${localTime(new Date(time), true)}`;
   const lines = [
     `${entry.id}: ${printable(entry.command)}`,
-    `Device:  ${entry.device}${entry.cwd === undefined ? "" : `, in ${printable(entry.cwd)}`}${entry.timeoutMs ? `, timeout ${entry.timeoutMs} ms` : ""}`,
+    `Device:  ${strictlyPrintable(entry.device)}${entry.cwd === undefined ? "" : `, in ${printable(entry.cwd)}`}${entry.timeoutMs ? `, timeout ${entry.timeoutMs} ms` : ""}`,
     `Status:  ${outcome(entry)}`,
     `Queued:  ${stamp(entry.queuedAt)}, to run ${entry.at === undefined ? "once the device is online" : `at ${stamp(entry.at)}, or once the device is online after that`}`,
     ...entry.startedAt === undefined ? [] : [`Ran:     ${stamp(entry.startedAt)}${entry.endedAt === undefined ? ", still running" : ` to ${stamp(entry.endedAt)}`}`],
     ...entry.startedAt === undefined && entry.endedAt !== undefined ? [`Ended:   ${stamp(entry.endedAt)}`] : [],
-    ...entry.note ? [`Note:    ${printable(entry.note)}`] : [],
+    ...entry.note ? [`Note:    ${strictlyPrintable(entry.note)}`] : [],
   ];
   for (const stream of ["stdout", "stderr"] as const) {
     const text = entry[stream];
@@ -105,6 +105,6 @@ export async function queueCancel(id: string, options: { state?: string }): Prom
   const control = await daemon(options.state);
   try {
     const entry = await ask(() => control.remote.queueCancel(id));
-    console.log(entry.startedAt === undefined ? `Cancelled ${entry.id}; it did not run.` : `Cancelled ${entry.id}, which was running: cns ended it on ${entry.device}.`);
+    console.log(entry.startedAt === undefined ? `Cancelled ${entry.id}; it did not run.` : `Cancelled ${entry.id}, which was running: cns ended it on ${strictlyPrintable(entry.device)}.`);
   } finally { control.close(); }
 }

@@ -7,7 +7,8 @@ import { makePrivateDirectory } from "./config.js";
 import { generateIdentity } from "./identity.js";
 import { parseAt } from "./options.js";
 import { queueFiles } from "./peer-files.js";
-import { CommandQueue, MAX_QUEUED, type QueuedShell, type QueueHost } from "./queue.js";
+import { details } from "./commands/queue-cli.js";
+import { CommandQueue, MAX_QUEUED, type QueuedCommand, type QueuedShell, type QueueHost } from "./queue.js";
 import type { ExecResult, ExecSink, RunOptions } from "./shell.js";
 
 const encoder = new TextEncoder();
@@ -278,11 +279,29 @@ test("a command is bound to its device's key: removed or paired again as another
   assert.throws(() => queue.add({ publicKey: generateIdentity().publicKey, command: "true" }), /has no pairing with that device/);
   assert.throws(() => queue.add({ publicKey: other, command: "true", env: { API_KEY: "sk-value" } }), /env/);
 
-  // A device that does not let this one run commands refuses it, and it is not tried again.
+  // A device that does not let this one run commands refuses it, and it is not tried again. The
+  // note says what to run there, and shows the device's text only as plain characters.
   daemon.refusal = "Permission denied: shell not granted to laptop.";
   const refused = queue.add({ publicKey: other, command: "true" });
   await eventually(() => stateOf(queue, refused.id) === "failed", "refused");
-  assert.equal(queue.list(refused.id)[0]!.note, "Permission denied: shell not granted to laptop.");
+  assert.equal(queue.list(refused.id)[0]!.note, "Permission denied: shell not granted to laptop. To allow it, run on studio: cns peer grant laptop shell");
+  daemon.refusal = "Refused‮\u001b[2J by studio";
+  const garbled = queue.add({ publicKey: other, command: "true" });
+  await eventually(() => stateOf(queue, garbled.id) === "failed", "refused");
+  assert.equal(queue.list(garbled.id)[0]!.note, "Refused??[2J by studio");
+});
+
+test("what cns queue shows of a saved command is plain characters, and a file with a device name that cannot be one is not loaded", (t) => {
+  const { daemon, start } = setup(t);
+  const studio = daemon.device("studio");
+  const saved = { id: "0123abcd", device: "studio", publicKey: studio, command: "true", queuedAt: Date.now(), state: "waiting" };
+  queueFiles.create("0123abcd", JSON.stringify({ ...saved, device: "stu‮dio" }));
+  const queue = start();
+  assert.deepEqual(queue.list(), []);
+  assert.ok(daemon.said.some((line) => line.startsWith("Queued command 0123abcd cannot be read, so it is left as it is:")), daemon.said.join("\n"));
+  const shown = details({ ...saved, device: "stu‮dio", state: "failed", endedAt: Date.now(), note: "no⁦te\u0007" } as QueuedCommand);
+  assert.match(shown, /^Device: {2}stu\?dio$/m);
+  assert.match(shown, /^Note: {4}no\?te\?$/m);
 });
 
 test("the queue keeps the last 64 KiB of each stream, at most 100 waiting, and finished commands for a week, 100 at most", async (t) => {
