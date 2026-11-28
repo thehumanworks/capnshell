@@ -165,6 +165,34 @@ test("a download whose link drops continues from the last read written here, and
   assert.equal(reads.find((call) => call.link === 2)?.offset, 3 * MiB);
 });
 
+test("a directory whose link drops partway continues file by file, each from its own last confirmed part", async () => {
+  const here = await folder();
+  const home = await folder();
+  const tree = path.join(home, "tree");
+  await mkdir(path.join(tree, "sub"), { recursive: true });
+  const written: Record<string, Buffer> = {};
+  for (const name of ["a.bin", "b.bin", "c.bin", path.join("sub", "d.bin"), path.join("sub", "e.bin")]) {
+    written[name] = randomBytes(2 * MiB + name.length);
+    await writeFile(path.join(tree, name), written[name]!);
+  }
+  // Files are copied a few at a time, so the drop catches several in flight.
+  const device = studio(home, { dropAt: [6] });
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  try { assert.equal(await copy(from, "tree", localSide(), path.join(here, "copy"), { recursive: true }), 0); } finally { from.close(); }
+  for (const [name, bytes] of Object.entries(written)) assert.deepEqual(await readFile(path.join(here, "copy", name)), bytes, name);
+  assert.deepEqual((await readdir(path.join(here, "copy"), { recursive: true })).filter((name) => name.endsWith(".cns-part")), []);
+  assert.equal(device.links(), 2);
+  // A file read at 2 MiB before the drop had its first MiB written here, so it continues from there.
+  const reads = device.calls.filter((call) => call.call === "readFile");
+  const resumed = Object.keys(written).map((name) => path.join(tree, name)).map((file) => ({
+    file,
+    written: reads.some((call) => call.link === 1 && call.file === file && call.offset! >= 2 * MiB),
+    from: reads.find((call) => call.link === 2 && call.file === file)?.offset,
+  }));
+  for (const { file, written: before, from: offset } of resumed) if (before && offset !== undefined) assert.ok(offset >= MiB, `${file} continues from ${offset}`);
+  assert.ok(resumed.some(({ from: offset }) => offset !== undefined && offset > 0), "some file continued partway");
+});
+
 test("a source that changed while the link was down is copied again from the start", async () => {
   const here = await folder();
   const home = await folder();

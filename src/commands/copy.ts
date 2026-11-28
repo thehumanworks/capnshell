@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import type { RemoteFiles } from "../console.js";
-import { errorMessage, printable } from "../errors.js";
+import { errorMessage, strictlyPrintable } from "../errors.js";
 import { MAX_DIRECTORY_ENTRIES, type FileKind, type ReadFileOptions, type WriteAtOptions } from "../files.js";
 import { explainDenial } from "../peers.js";
 import { MAX_WRITE_BYTES, type ShellInfo } from "../shell.js";
@@ -328,7 +328,7 @@ export async function relinkingSide(device: string, connect: (signal: AbortSigna
       } catch (error) {
         if (options.final(error) || closing.signal.aborted) throw error;
         if (Date.now() + wait > deadline) {
-          throw new Error(`The link to ${device} did not come back within ${duration(options.retryMs)} (${printable(errorMessage(error))}). ${options.hint}`, { cause: error });
+          throw new Error(`The link to ${device} did not come back within ${duration(options.retryMs)} (${strictlyPrintable(errorMessage(error))}). ${options.hint}`, { cause: error });
         }
         await sleep(wait, closing.signal);
       }
@@ -528,8 +528,8 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
   }
   let skips = 0;
   const skip = (entry: string, reason: string) => { skips++; options.skipped?.(`${from.prefix}${entry}`, reason); };
-  // A name from a listing is one entry's, never a path: on either side's separators.
-  const separators = from.paths.sep === "\\" || to.paths.sep === "\\" ? /[\\/\0]/ : /[/\0]/;
+  // A name from a listing is one entry's, never a path: on either side's separators, nor on Windows a stream's name.
+  const separators = from.paths.sep === "\\" || to.paths.sep === "\\" ? /[\\/:\0]/ : /[/\0]/;
   const files = pool(PARALLEL_FILES);
   // Directories are walked in order and created before their entries; their files are copied a few at a time.
   const walk = async (directory: string, into: string): Promise<void> => {
