@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { auditLog, readAuditLog, type AuditEntry } from "./audit.js";
+import { auditLog, followAuditLog, readAuditLog, type AuditEntry } from "./audit.js";
 import { audit, formatAudit, sinceTime } from "./commands/audit-cli.js";
+import { launchCli } from "./test-support.js";
 
 const posix = process.platform !== "win32";
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Wait for `ready`, checking every few milliseconds, for at most 10 seconds. */
+async function until(ready: () => boolean, what: string): Promise<void> {
+  for (const deadline = Date.now() + 10_000; !ready(); await pause(5)) {
+    if (Date.now() > deadline) assert.fail(`Timed out waiting for ${what}.`);
+  }
+}
 
 function directory(t: TestContext): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), "cns-audit-"));
@@ -147,4 +156,114 @@ test("--since takes a time ago or a date", () => {
   assert.equal(sinceTime("2026-11-28T09:00Z", now), Date.parse("2026-11-28T09:00Z"));
   assert.throws(() => sinceTime("1w", now), /--since takes/);
   assert.equal(formatAudit([]).split("\n").length, 1);
+});
+
+test("following the audit log gives each new entry once, holds a line back until it ends, and goes on across rotation, removal and a log cut short", async (t) => {
+  const file = path.join(directory(t), "audit.log");
+  const write = auditLog({ file, maxBytes: 1000, report: (message) => assert.fail(message) });
+  write(entry({ target: "before" }));
+  const batches: string[][] = [];
+  const seen = () => batches.flat();
+  const stop = new AbortController();
+  t.after(() => stop.abort());
+  const following = followAuditLog(file, (entries) => { batches.push(entries.map((logged) => logged.target)); }, { intervalMs: 10, signal: stop.signal });
+  following.catch(() => {});
+  await until(() => batches.length > 0, "the entries already there");
+  assert.deepEqual(batches, [["before"]]);
+  write(entry({ target: "new" }));
+  await until(() => seen().includes("new"), "a new entry");
+
+  // A line is held back until its newline is written.
+  const slow = JSON.stringify(entry({ target: "slow" }));
+  appendFileSync(file, slow.slice(0, 20));
+  await pause(50);
+  appendFileSync(file, slow.slice(20));
+  await pause(50);
+  assert.deepEqual(seen(), ["before", "new"]);
+  appendFileSync(file, "\n");
+  await until(() => seen().includes("slow"), "the line once it ends");
+
+  // Past its size cap the log moves to audit.log.1 between two looks: what went to it after the first comes first.
+  const rotated: string[] = [];
+  while (!existsSync(`${file}.1`)) {
+    rotated.push(`rotated ${rotated.length}`);
+    write(entry({ target: rotated.at(-1) }));
+  }
+  write(entry({ target: "after the move" }));
+  await until(() => seen().includes("after the move"), "the entries across the move");
+
+  // Removed and written again, replaced by another file, and cut short in place: each read from its start.
+  rmSync(file);
+  write(entry({ target: "recreated" }));
+  await until(() => seen().includes("recreated"), "a log created again");
+  writeFileSync(`${file}.new`, `${JSON.stringify(entry({ target: "replaced" }))}\n${JSON.stringify(entry({ target: "replaced too" }))}\n`, { mode: 0o600 });
+  renameSync(`${file}.new`, file);
+  await until(() => seen().includes("replaced too"), "a log replaced by another file");
+  writeFileSync(file, "");
+  write(entry({ target: "cut" }));
+  await until(() => seen().includes("cut"), "a log cut short");
+  assert.deepEqual(seen(), ["before", "new", "slow", ...rotated, "after the move", "recreated", "replaced", "replaced too", "cut"]);
+  stop.abort();
+  await following;
+
+  if (!posix) return;
+  // A log that others can read is not followed: the error says how to make it private.
+  chmodSync(file, 0o644);
+  await assert.rejects(followAuditLog(file, () => {}, { intervalMs: 10 }), new RegExp(`must be a private file owned by your user: ${file}\\. To make it one, run: chmod 600 ${file}$`));
+});
+
+test("cns audit --follow prints the entries that match, oldest first, then each new one as it is written: a table, or one JSON object a line", async (t) => {
+  const dir = directory(t);
+  const write = auditLog({ file: path.join(dir, "audit.log") });
+  write(entry({ start: "2026-11-28T09:00:00.000Z", target: "older" }));
+  write(entry({ peer: "studio", fingerprint: "zzzz", target: "elsewhere" }));
+  write(entry({ target: "newest", end: "2026-11-28T10:00:02.000Z", exitCode: 0 }));
+  const table = launchCli(t, ["audit", "--follow", "--peer", "laptop"], { env: { CNS_CONFIG_DIR: dir } });
+  const json = launchCli(t, ["audit", "--follow", "--json", "--limit", "1"], { env: { CNS_CONFIG_DIR: dir } });
+  await table.waitFor("newest\n");
+  await json.waitFor("\n");
+
+  // A command's line as it starts and its line as it ends, around another device's; a device chose the text.
+  const running = { id: "live", target: "sleep 1\u001b]0;pwned\u0007" };
+  write(entry({ ...running, phase: "start" }));
+  write(entry({ peer: "studio", fingerprint: "zzzz", target: "not laptop" }));
+  write(entry({ ...running, end: "2026-11-28T10:00:01.000Z", exitCode: 0 }));
+  await table.waitFor("exited 0 after 1s");
+  await until(() => json.stdout.split("\n").length === 5, "four JSON lines");
+
+  const rows = table.stdout.split("\n");
+  assert.match(rows[0]!, /^STARTED \(UTC\) +PEER +ACTION +RESULT +TARGET$/);
+  assert.match(rows[1]!, /^2026-11-28 09:00:00 +laptop +run +ok +older$/);
+  assert.match(rows[2]!, /^2026-11-28 10:00:00 +laptop +run +exited 0 after 2s +newest$/);
+  assert.match(rows[3]!, /^2026-11-28 10:00:00 +laptop +run +started +sleep 1/);
+  assert.match(rows[4]!, /^2026-11-28 10:00:00 +laptop +run +exited 0 after 1s +sleep 1/);
+  // Rows printed later line up with the first ones.
+  const column = rows[0]!.indexOf("TARGET");
+  assert.deepEqual(rows.map((row) => row.slice(column)), ["TARGET", "older", "newest", "sleep 1?]0;pwned?", "sleep 1?]0;pwned?", ""]);
+  // As cns audit --json prints them, but one a line.
+  const objects = json.stdout.trim().split("\n").map((line) => JSON.parse(line) as AuditEntry);
+  assert.deepEqual(objects.map((logged) => [logged.target, logged.phase]), [["newest", undefined], [running.target, "start"], ["not laptop", undefined], [running.target, undefined]]);
+
+  table.child.kill();
+  json.child.kill();
+  await Promise.all([table.exited, json.exited]);
+});
+
+test("cns audit --follow ends on SIGINT, SIGTERM and SIGHUP, and once what reads its output has gone", async (t) => {
+  const dir = directory(t);
+  const env = { CNS_CONFIG_DIR: dir };
+  // Windows sends none of these to a program; Ctrl-C ends it there as it ends any, and a closed pipe as below.
+  for (const signal of posix ? ["SIGINT", "SIGTERM", "SIGHUP"] as const : []) {
+    const follow = launchCli(t, ["audit", "--follow"], { env });
+    await follow.waitFor("TARGET\n");
+    follow.child.kill(signal);
+    await follow.exited;
+    assert.equal(follow.child.signalCode, signal);
+  }
+  // As under | head, or a cns run that was cancelled: the next entry finds its output closed, and it ends as SIGPIPE would.
+  const follow = launchCli(t, ["audit", "--follow"], { env });
+  await follow.waitFor("TARGET\n");
+  follow.child.stdout.destroy();
+  auditLog({ file: path.join(dir, "audit.log") })(entry());
+  assert.equal(await follow.exited, 141);
 });
