@@ -58,6 +58,14 @@ test("peer and gateway commands take the device as their argument or with --devi
   await assert.rejects(parse(["doctor", "studio", "--device", "studio"]), /Name the device once: cns doctor studio, or cns doctor --device studio/);
 });
 
+test("cns find takes its devices as arguments or with --device, once", async () => {
+  const parse = (argv: string[]) => createCli().configureOutput({ writeOut: () => {}, writeErr: () => {} }).parseAsync(argv, { from: "user" });
+  await assert.rejects(parse(["find", "report", "studio", "-D", "nas"]), /^Error: Name the devices once: cns find PATTERN studio nas, or cns find PATTERN --device studio,nas\.$/);
+  await assert.rejects(parse(["find", "report", "studio,", "nas"]), /^Error: Separate the devices' names with spaces or commas: cns find PATTERN studio nas\.$/);
+  // The pattern is checked before any device is reached.
+  await assert.rejects(parse(["find", "docs/report", "studio"]), /PATTERN matches a file's name, without a folder/);
+});
+
 test("cns doctor --fix fixes this device only, as text, and --dry-run goes with it", async () => {
   const parse = (argv: string[]) => createCli().configureOutput({ writeOut: () => {}, writeErr: () => {} }).parseAsync(argv, { from: "user" });
   // Another device runs it there, through the shell grant, as any command: no new grant or call.
