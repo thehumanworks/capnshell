@@ -311,7 +311,8 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
   /** Absolute paths of the files under `cwd` that match a glob pattern. */
   async glob(pattern: string, cwd: string, options: GlobOptions = {}) {
     if (this.#closed) throw new Error("This shell session is closed.");
-    return globFiles(pattern, cwd, options);
+    // A walk nobody waits for ends: the connection, or the borrower of this fork, went.
+    return globFiles(pattern, cwd, options, { stopped: () => this.#closed });
   }
 
   /** Up to MAX_FILE_CHUNK_BYTES of a file from `offset`; read a larger file in several calls. */
