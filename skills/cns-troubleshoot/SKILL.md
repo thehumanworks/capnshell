@@ -61,7 +61,8 @@ they print; where it is `cns daemon restart` and no named session would end,
   drop-in or another `ExecStart` that overrides the service, such as
   `/run/user/1000/systemd/user/cns.service.d/90-recover-daemon.conf`; `cns doctor` names it
   and the `rm`, `systemctl --user daemon-reload` and `cns daemon restart` to run. Ask the
-  user before removing it.
+  user before removing it. Without the `daemon-reload`, systemd keeps restarting the old
+  command; `cns doctor` says so, and `--fix` does not restart it then.
 - `cns peers` and `cns doctor NAME` show which other devices run an older cns.
   `cns upgrade NAME --dry-run` shows how cns would upgrade one from here; with the user's
   go-ahead, `cns upgrade NAME` (or `--all`) does it. A daemon whose named sessions outlive
