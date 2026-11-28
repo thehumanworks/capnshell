@@ -451,7 +451,8 @@ export function createCli(): Command {
     ].join("\n"))
     .action(async (options) => { const { audit } = await import("./commands/audit-cli.js"); audit(options); });
   const queue = program.command("queue")
-    .description("List the commands cns run --when-online and --at queued on this device's daemon, and how each ended; or cancel one");
+    .description("List the commands cns run --when-online and --at queued on this device's daemon, and how each ended; or cancel one")
+    .addHelpText("after", "\ncns queue lists them, and cns queue ID shows one with its output, as cns queue list does (see its --help).");
   queue.command("list", { isDefault: true })
     .description("List queued commands, waiting and finished; with an ID, show that one with its output")
     .argument("[id]", "A queued command's ID, as cns run printed it")
