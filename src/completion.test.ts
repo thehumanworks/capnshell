@@ -94,6 +94,9 @@ test("paired devices complete wherever a command names one", async () => {
   assert.deepEqual(await at(["forward", "studio", ""]), []);
   assert.deepEqual(await at(["forward", "-D", "studio", ""]), []);
   assert.deepEqual(await at(["pair", ""]), []);
+  // cns find PATTERN DEVICE...: every operand after the pattern.
+  assert.deepEqual(await at(["find", ""]), []);
+  for (const words of [["find", "report", ""], ["find", "report", "nas", ""], ["find", "-D", ""]]) assert.deepEqual(await at(words), ["nas", "stash", "studio"], words.join(" "));
   // Grant words, port:N among them, are not completed, for a device or a mesh.
   for (const words of [["peer", "grant", "studio", ""], ["peer", "grant", "studio", "po"], ["mesh", "join", "--allow", ""], ["mesh", "join", "--allow", "po"]]) assert.deepEqual(await at(words), [], words.join(" "));
   // A mesh's members, and the devices at a gateway, are not the devices paired here.
