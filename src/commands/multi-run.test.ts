@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fleetExitCode, PrefixedLines, summaryLine, type Outcome } from "./multi-run.js";
+import { AuthError } from "../auth.js";
+import { failure, fleetExitCode, PrefixedLines, summaryLine, type Outcome } from "./multi-run.js";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const text = (data: Uint8Array) => Buffer.from(data).toString("latin1");
@@ -56,4 +57,19 @@ test("the summary says how the command ended on each device, and the status is 0
   assert.equal(fleetExitCode(outcomes), 1);
   assert.equal(fleetExitCode([exited("studio", 0), exited("nas", 0)]), 0);
   for (const one of outcomes.slice(1)) assert.equal(fleetExitCode([exited("studio", 0), one]), 1, summaryLine(one));
+});
+
+test("only a device that turned this one away, or a missing grant, refused; a connection that closed or stalled is unreachable", () => {
+  const closed = new AuthError("closed", "The other side closed the connection: The device did not answer through the relay.");
+  assert.equal(summaryLine(failure("sleepy", closed, "unreachable")),
+    "cns: sleepy: unreachable: The other side closed the connection: The device did not answer through the relay. Run cns doctor sleepy to see why.");
+  for (const code of ["closed", "protocol", "refused"] as const) {
+    assert.equal(failure("sleepy", new AuthError(code, "No."), "unreachable").state, "unreachable", code);
+    assert.equal(failure("sleepy", new AuthError(code, "No."), "failed").state, "failed", code);
+  }
+  for (const code of ["not-paired", "identity-changed", "invalid-proof"] as const) {
+    assert.equal(failure("studio", new AuthError(code, "No."), "unreachable").state, "refused", code);
+  }
+  assert.deepEqual(failure("phone", new Error("Permission denied: shell not granted to laptop."), "failed"),
+    { device: "phone", state: "refused", reason: "Permission denied: shell not granted to laptop. To allow it, run on phone: cns peer grant laptop shell" });
 });

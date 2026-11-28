@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { errorMessage } from "./errors.js";
 import { publicKeyBytes, verify, type Identity, type PublicKey } from "./identity.js";
 
 /**
@@ -45,6 +46,17 @@ export class AuthError extends Error {
     super(message);
     this.name = "AuthError";
   }
+}
+
+/**
+ * CLI exit statuses for failures, as docs/paired-peers.md lists them: 3 unpaired or changed device,
+ * 4 permission denied, else 1. Other than 1, the device refused this one; 1 includes a connection
+ * that closed or a handshake that timed out, which say nothing of what the device would allow.
+ */
+export function authExitCode(error: unknown): number {
+  if (error instanceof AuthError && (error.code === "not-paired" || error.code === "identity-changed" || error.code === "invalid-proof")) return 3;
+  if (/^Permission denied/.test(errorMessage(error))) return 4;
+  return 1;
 }
 
 /** Why a device is not accepted: a plain reason, or one with a stable code such as "not-paired". */

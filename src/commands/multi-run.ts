@@ -1,5 +1,5 @@
 import { RpcTarget } from "capnweb";
-import { AuthError } from "../auth.js";
+import { authExitCode } from "../auth.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { ensureIdentity, type Identity } from "../identity.js";
@@ -77,10 +77,10 @@ class DeviceSink extends RpcTarget implements ExecSink {
   }
 }
 
-/** A refusal, with the command that allows it, or else `otherwise`. */
-function failure(device: string, error: unknown, otherwise: "unreachable" | "failed"): Outcome {
+/** A refusal, with the command that allows it, or else `otherwise`: a closed connection is no refusal. */
+export function failure(device: string, error: unknown, otherwise: "unreachable" | "failed"): Outcome {
   const message = errorMessage(error);
-  if (error instanceof AuthError || /^Permission denied/.test(message)) return { device, state: "refused", reason: explainDenial(message, device) };
+  if (authExitCode(error) !== 1) return { device, state: "refused", reason: explainDenial(message, device) };
   return { device, state: otherwise, reason: message };
 }
 
