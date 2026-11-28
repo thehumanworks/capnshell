@@ -1,7 +1,7 @@
 import { fstatSync } from "node:fs";
 import { errorMessage, printable, strictlyPrintable } from "../errors.js";
 import { localDay, localTime, type PeerConfig } from "../options.js";
-import { MAX_OUTPUT_BYTES, outcome, type QueuedCommand, type QueueRequest } from "../queue.js";
+import { lateBy, MAX_OUTPUT_BYTES, outcome, type QueuedCommand, type QueueRequest } from "../queue.js";
 import { connectControl, type ControlConnection } from "./daemon.js";
 
 /** The local daemon, which keeps the queue and runs it, or an error that says to start it. */
@@ -86,7 +86,7 @@ export function details(entry: QueuedCommand): string {
     `Device:  ${strictlyPrintable(entry.device)}${entry.cwd === undefined ? "" : `, in ${printable(entry.cwd)}`}${entry.timeoutMs ? `, timeout ${entry.timeoutMs} ms` : ""}`,
     `Status:  ${outcome(entry)}`,
     `Queued:  ${stamp(entry.queuedAt)}, to run ${entry.at === undefined ? "once the device is online" : `at ${stamp(entry.at)}, or once the device is online after that`}`,
-    ...entry.startedAt === undefined ? [] : [`Ran:     ${stamp(entry.startedAt)}${entry.endedAt === undefined ? ", still running" : ` to ${stamp(entry.endedAt)}`}`],
+    ...entry.startedAt === undefined ? [] : [`Ran:     ${stamp(entry.startedAt)}${entry.endedAt === undefined ? ", still running" : ` to ${stamp(entry.endedAt)}`}${lateBy(entry) ? `, ${lateBy(entry)} after its --at time` : ""}`],
     ...entry.startedAt === undefined && entry.endedAt !== undefined ? [`Ended:   ${stamp(entry.endedAt)}`] : [],
     ...entry.note ? [`Note:    ${strictlyPrintable(entry.note)}`] : [],
   ];

@@ -121,6 +121,18 @@ export function outcome(entry: Pick<QueuedCommand, "state" | "exitCode" | "timed
   return entry.timedOut ? "timed out" : `exit ${entry.exitCode}`;
 }
 
+/**
+ * How long after its --at time a command started, such as "12 min", when that was a minute or
+ * more, as when the device was offline then; undefined otherwise. Worked out from the saved times,
+ * so that it is shown beside whatever else the note says.
+ */
+export function lateBy(entry: Pick<QueuedCommand, "at" | "startedAt">): string | undefined {
+  if (entry.at === undefined || entry.startedAt === undefined) return undefined;
+  const minutes = Math.floor((entry.startedAt - entry.at) / 60_000);
+  if (minutes < 1) return undefined;
+  return minutes < 120 ? `${minutes} min` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / (24 * 60))} days`;
+}
+
 /** The queue a daemon keeps, loaded with start() and fed the daemon's link events. */
 export class CommandQueue {
   #host: QueueHost;
@@ -288,7 +300,8 @@ export class CommandQueue {
     // At most once: it is on disk as running before the command is sent.
     try { this.#save(entry, { state: "running", startedAt: Date.now() }); }
     catch (error) { forked[Symbol.dispose](); throw error; }
-    this.#host.say(`Running queued command ${entry.id} on ${entry.device}.`);
+    const late = lateBy(entry);
+    this.#host.say(`Running queued command ${entry.id} on ${entry.device}${late ? `, ${late} after its --at time` : ""}.`);
     const sink = new TailSink();
     let cancelled = false;
     let settle!: () => void;

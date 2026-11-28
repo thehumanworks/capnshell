@@ -8,7 +8,7 @@ import { generateIdentity } from "./identity.js";
 import { parseAt } from "./options.js";
 import { queueFiles } from "./peer-files.js";
 import { details } from "./commands/queue-cli.js";
-import { CommandQueue, MAX_QUEUED, type QueuedCommand, type QueuedShell, type QueueHost } from "./queue.js";
+import { CommandQueue, lateBy, MAX_QUEUED, type QueuedCommand, type QueuedShell, type QueueHost } from "./queue.js";
 import type { ExecResult, ExecSink, RunOptions } from "./shell.js";
 
 const encoder = new TextEncoder();
@@ -186,6 +186,17 @@ test("--at waits for its time, and then for the device if it is offline", async 
   daemon.linked.add(nas);
   queue.linked(nas);
   await eventually(() => stateOf(queue, offline.id) === "exited", "it runs once the device is online");
+  queue.stop();
+
+  // Late by a minute or more, as when the device was offline then: the log and cns queue say how late.
+  const minute = 60 * 1000;
+  queueFiles.create("0123abcd", JSON.stringify({ id: "0123abcd", device: "nas", publicKey: nas, command: "true", at: Date.now() - 12 * minute - 5000, queuedAt: Date.now() - 20 * minute, state: "waiting" }));
+  const restarted = start();
+  await eventually(() => stateOf(restarted, "0123abcd") === "exited", "it runs");
+  assert.ok(daemon.said.includes("Running queued command 0123abcd on nas, 12 min after its --at time."), daemon.said.join("\n"));
+  assert.match(details(restarted.list("0123abcd")[0]!), /^Ran: {5}.* to .*, 12 min after its --at time$/m);
+  assert.doesNotMatch(details(restarted.list(soon.id)[0]!), /after its --at time/);
+  assert.deepEqual([lateBy({ at: 0, startedAt: 59_999 }), lateBy({ at: 0, startedAt: 150 * minute }), lateBy({ at: 0, startedAt: 3 * 24 * 60 * minute }), lateBy({ startedAt: 5 * minute })], [undefined, "2 h", "3 days", undefined]);
 });
 
 test("cancel cancels a waiting command and ends a running one; a finished or unknown one is refused", async (t) => {
