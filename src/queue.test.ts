@@ -26,6 +26,8 @@ class Daemon implements QueueHost {
   running = 0;
   mostAtOnce = 0;
   refusal: string | undefined;
+  /** Called while a shell is forked, before it is handed over. */
+  forking: ((publicKey: string) => void) | undefined;
   /** What ends each shell's hanging command: a lost link fails it, a release kills it. */
   #releases = new Map<string, Array<(how: "lost" | "released") => void>>();
   device(name: string): string {
@@ -45,6 +47,7 @@ class Daemon implements QueueHost {
   async fork(publicKey: string): Promise<QueuedShell | undefined> {
     if (!this.linked.has(publicKey)) return undefined;
     if (this.refusal) throw new Error(this.refusal);
+    this.forking?.(publicKey);
     let release!: (how: "lost" | "released") => void;
     // As a real fork does: released, its command is killed and reports so; a lost link fails the call.
     const released = new Promise<ExecResult>((resolve, reject) => {
@@ -259,14 +262,17 @@ test("a command is bound to its device's key: removed or paired again as another
   assert.equal(entry.note, "studio was removed here, or paired again as another device, since this was queued, so it was not sent.");
   assert.ok(daemon.said.includes(`Queued command ${queued.id} for studio: cancelled. ${entry.note}`), daemon.said.join("\n"));
 
-  // Checked again just before it runs, also when nothing said the pairing changed.
+  // Checked again last, once its shell is forked: a pairing that ends meanwhile, with nothing to
+  // say so, still stops it. Only the log and the file are read, as cns queue could check again.
   const nas = daemon.device("nas");
   const unsent = queue.add({ publicKey: nas, command: "backup" });
-  daemon.pairs.delete(nas);
+  daemon.forking = (publicKey) => daemon.pairs.delete(publicKey);
   daemon.linked.add(nas);
   queue.linked(nas);
-  await eventually(() => stateOf(queue, unsent.id) === "cancelled", "cancelled before it is sent");
+  await eventually(() => daemon.said.some((line) => line.startsWith(`Queued command ${unsent.id} for nas: cancelled.`)), "cancelled before it is sent");
+  assert.equal(JSON.parse(queueFiles.read(unsent.id)!).state, "cancelled");
   assert.deepEqual(daemon.ran, []);
+  daemon.forking = undefined;
 
   // Only a paired key, and no variables: a secret's value never reaches the disk.
   assert.throws(() => queue.add({ publicKey: generateIdentity().publicKey, command: "true" }), /has no pairing with that device/);

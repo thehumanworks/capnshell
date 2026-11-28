@@ -260,8 +260,6 @@ export class CommandQueue {
    * went away, or how this one ended could not be saved, which would otherwise have it tried again at once.
    */
   async #run(entry: QueuedCommand): Promise<boolean> {
-    // Bound to its key: a device removed, or paired again as another device, never gets it.
-    if (this.#host.paired(entry.publicKey) === undefined) { this.changed(); return entry.state !== "waiting"; }
     let shell: QueuedShell | undefined;
     try { shell = await this.#host.fork(entry.publicKey); }
     catch (error) {
@@ -273,6 +271,9 @@ export class CommandQueue {
     if (!shell) return false;
     const forked = shell;
     if (entry.state !== "waiting" || this.#stopped) { forked[Symbol.dispose](); return true; }
+    // Bound to its key, checked last before it is sent: a device removed, or paired again as
+    // another device, also while the shell was forked, never gets it.
+    if (this.#host.paired(entry.publicKey) === undefined) { forked[Symbol.dispose](); this.changed(); return entry.state !== "waiting"; }
     // At most once: it is on disk as running before the command is sent.
     try { this.#save(entry, { state: "running", startedAt: Date.now() }); }
     catch (error) { forked[Symbol.dispose](); throw error; }
