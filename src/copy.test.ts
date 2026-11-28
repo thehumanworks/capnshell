@@ -1,0 +1,284 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { AuthError } from "./auth.js";
+import { clock, Meter, meterFor, REDRAW_MS, size } from "./commands/copy-cli.js";
+import { copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions } from "./commands/copy.js";
+import type { RemoteFiles } from "./console.js";
+import { makeDirectory, readDirectory, readFileChunk, statPath, writeFileAt, type WriteAtOptions } from "./files.js";
+
+const posix = process.platform !== "win32";
+const MiB = 1024 * 1024;
+let dir: string;
+const previous = process.env.CNS_CONFIG_DIR;
+before(async () => {
+  dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "cns-copy-test-")));
+  // A refusal's hint looks the device up in the records here: none, in a directory of the test's own.
+  process.env.CNS_CONFIG_DIR = path.join(dir, "config");
+});
+after(async () => {
+  if (previous === undefined) delete process.env.CNS_CONFIG_DIR; else process.env.CNS_CONFIG_DIR = previous;
+  await rm(dir, { recursive: true, force: true });
+});
+
+let count = 0;
+const folder = async () => {
+  const made = path.join(dir, `case-${++count}`);
+  await mkdir(made);
+  return made;
+};
+
+type Call = { link: number; call: string; file: string; offset?: number; truncate?: boolean };
+
+/**
+ * "studio", whose file calls this process answers from `home`, over links that `drop` ends at a
+ * chosen read or write, as a dropped link fails the call in flight. `refusals` connects that fail
+ * before one succeeds again; `onConnect` runs before each reconnect.
+ */
+function studio(home: string, options: { dropAt?: number[]; refusals?: number; onConnect?: () => Promise<void>; readdir?: (directory: string) => unknown } = {}) {
+  const calls: Call[] = [];
+  const said: string[] = [];
+  const drops = new Set(options.dropAt ?? []);
+  let data = 0;
+  let links = 0;
+  let refusals = options.refusals ?? 0;
+  const connect = async (): Promise<Linked> => {
+    if (links) await options.onConnect?.();
+    if (links && refusals-- > 0) throw new Error("Cannot connect to studio: connection refused");
+    const link = ++links;
+    let open = true;
+    const guard = async <T>(call: string, file: string, run: () => Promise<T>, extra: Partial<Call> = {}): Promise<T> => {
+      if (!open) throw new Error("The connection closed.");
+      if ((call === "readFile" || call === "writeFileAt") && drops.has(data++)) {
+        open = false;
+        throw new Error("The connection closed.");
+      }
+      calls.push({ link, call, file, ...extra });
+      return await run();
+    };
+    const files = {
+      stat: (file: string) => guard("stat", file, () => statPath(file)),
+      readdir: (directory: string) => guard("readdir", directory, async () => options.readdir?.(directory) ?? readDirectory(directory)),
+      mkdir: (directory: string) => guard("mkdir", directory, () => makeDirectory(directory)),
+      readFile: (file: string, read: { offset: number }) => guard("readFile", file, () => readFileChunk(file, read), { offset: read.offset }),
+      writeFileAt: (file: string, bytes: Uint8Array, write: WriteAtOptions) => guard("writeFileAt", file, () => writeFileAt(file, bytes, write), { offset: write.offset, truncate: write.truncate }),
+    } as unknown as RemoteFiles;
+    return { files, info: { platform: process.platform, cwd: home }, lost: () => !open, close: () => { open = false; } };
+  };
+  const relink: RelinkOptions = { retryMs: 60_000, say: (message) => said.push(message), final: (error) => error instanceof AuthError, hint: "Run it again.", sleep: async () => {} };
+  return { calls, said, connect, relink, links: () => links };
+}
+
+/** What a copy reported, added up. */
+function recorder() {
+  const seen = { total: undefined as number | undefined, moved: 0, kept: [] as number[] };
+  const progress: CopyProgress = { total: (bytes) => { seen.total = bytes; }, moved: (bytes) => { seen.moved += bytes; }, kept: (bytes) => { if (bytes) seen.kept.push(bytes); } };
+  return { seen, progress };
+}
+
+test("the progress line shows what is in place, the rate and the time left, at most every 250 ms", () => {
+  let now = 1000;
+  const written: string[] = [];
+  const meter = new Meter((text) => written.push(text), () => now);
+  meter.total(100 * MiB);
+  meter.moved(10 * MiB);
+  // Nothing within the first REDRAW_MS, so a quick copy shows nothing at all.
+  assert.deepEqual(written, []);
+  now += REDRAW_MS;
+  meter.moved(10 * MiB);
+  assert.deepEqual(written, ["\rcns: 20.0 MiB of 100.0 MiB  20%\x1b[K"]);
+  now += 100;
+  meter.moved(MiB);
+  assert.equal(written.length, 1, "redrawn at most every REDRAW_MS");
+  now += 900;
+  meter.moved(9 * MiB);
+  // 30 MiB in 1.25 s is 24 MiB/s, and 70 MiB are left.
+  assert.equal(written.at(-1), "\rcns: 30.0 MiB of 100.0 MiB  30%  24.0 MiB/s  0:03 left\x1b[K");
+  // A part kept from an earlier copy counts as in place, not as crossing now.
+  now += 250;
+  meter.kept(50 * MiB);
+  assert.equal(written.at(-1), "\rcns: 80.0 MiB of 100.0 MiB  80%  20.0 MiB/s  0:01 left\x1b[K");
+  meter.note("cns: the link to studio was lost");
+  assert.equal(written.at(-2), "\r\x1b[Kcns: the link to studio was lost\n");
+  assert.match(written.at(-1)!, /^\rcns: 80\.0 MiB of 100\.0 MiB/);
+  now += 1000;
+  meter.end();
+  assert.equal(written.at(-1), "\r\x1b[Kcns: copied 80.0 MiB in 0:03\n");
+  assert.equal(size(512), "512 B");
+  assert.equal(size(1536), "1.5 KiB");
+  assert.equal(clock(3_725_000), "1:02:05");
+});
+
+test("the progress line is drawn only on a terminal", () => {
+  const written: string[] = [];
+  assert.equal(meterFor({ isTTY: false, write: (text: string) => written.push(text) }), undefined);
+  assert.equal(meterFor({ write: (text: string) => written.push(text) }), undefined);
+  assert.ok(meterFor({ isTTY: true, write: (text: string) => written.push(text) }) instanceof Meter);
+  // A directory's copy has no total, so it shows what is in place and the rate.
+  let now = 0;
+  const meter = new Meter((text) => written.push(text), () => now);
+  now = 2000;
+  meter.moved(4 * MiB);
+  assert.equal(written.at(-1), "\rcns: 4.0 MiB  2.0 MiB/s\x1b[K");
+});
+
+test("an upload whose link drops continues from the last write the device confirmed", async () => {
+  const here = await folder();
+  const home = await folder();
+  const source = path.join(here, "big.bin");
+  const bytes = randomBytes(10 * MiB + 5);
+  await writeFile(source, bytes);
+  // Writes are 4 MiB: the second fails as its link drops, and the first try to reconnect is refused.
+  const device = studio(home, { dropAt: [1], refusals: 1 });
+  const to = await relinkingSide("studio", device.connect, device.relink);
+  const { seen, progress } = recorder();
+  try { await copy(localSide(), source, to, "big.bin", { progress }); } finally { to.close(); }
+  assert.deepEqual(await readFile(path.join(home, "big.bin")), bytes);
+  const writes = device.calls.filter((call) => call.call === "writeFileAt").map(({ link, offset, truncate }) => ({ link, offset, truncate }));
+  assert.deepEqual(writes, [
+    { link: 1, offset: 0, truncate: true },
+    { link: 2, offset: 4 * MiB, truncate: undefined },
+    { link: 2, offset: 8 * MiB, truncate: undefined },
+  ]);
+  assert.equal(device.links(), 2);
+  assert.deepEqual(device.said, ["the link to studio was lost; trying to reach it again for up to 1 minute (Ctrl-C stops)", "reconnected to studio; continuing"]);
+  assert.equal(seen.total, bytes.length);
+  assert.equal(seen.moved, bytes.length);
+});
+
+test("a download whose link drops continues from the last read written here, and leaves no partial file", async () => {
+  const here = await folder();
+  const home = await folder();
+  const bytes = randomBytes(6 * MiB + 3);
+  await writeFile(path.join(home, "big.bin"), bytes);
+  // Reads are 1 MiB, and the next is asked for while the last is written: the fourth fails.
+  const device = studio(home, { dropAt: [3] });
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  try { await copy(from, "big.bin", localSide(), `${here}${path.sep}`); } finally { from.close(); }
+  assert.deepEqual(await readFile(path.join(here, "big.bin")), bytes);
+  assert.deepEqual(await readdir(here), ["big.bin"]);
+  const reads = device.calls.filter((call) => call.call === "readFile");
+  assert.deepEqual(reads.filter((call) => call.link === 1).map((call) => call.offset), [0, MiB, 2 * MiB]);
+  assert.equal(reads.find((call) => call.link === 2)?.offset, 3 * MiB);
+});
+
+test("a source that changed while the link was down is copied again from the start", async () => {
+  const here = await folder();
+  const home = await folder();
+  const source = path.join(here, "big.bin");
+  const bytes = randomBytes(9 * MiB);
+  await writeFile(source, bytes);
+  const device = studio(home, { dropAt: [1], onConnect: () => utimes(source, new Date(), new Date(Date.now() + 60_000)) });
+  const to = await relinkingSide("studio", device.connect, device.relink);
+  const { seen, progress } = recorder();
+  try { await copy(localSide(), source, to, "big.bin", { progress }); } finally { to.close(); }
+  assert.deepEqual(await readFile(path.join(home, "big.bin")), bytes);
+  assert.deepEqual(device.calls.filter((call) => call.call === "writeFileAt" && call.link === 2)[0], { link: 2, call: "writeFileAt", file: path.join(home, "big.bin"), offset: 0, truncate: true });
+  assert.deepEqual(seen.kept, [-4 * MiB]);
+});
+
+test("a link that does not come back fails the copy with what to run, and one that no longer accepts this device at once", async () => {
+  const here = await folder();
+  const home = await folder();
+  await writeFile(path.join(home, "big.bin"), randomBytes(3 * MiB));
+  const device = studio(home, { dropAt: [1], refusals: Infinity });
+  const from = await relinkingSide("studio", device.connect, { ...device.relink, retryMs: 50 });
+  try {
+    await assert.rejects(copy(from, "big.bin", localSide(), here),
+      { message: "The link to studio did not come back within 1 second (Cannot connect to studio: connection refused). Run it again." });
+  } finally { from.close(); }
+  // What arrived stays under its hidden name, for the next copy to continue.
+  assert.deepEqual(await readdir(here), [partName("big.bin")]);
+  const refused = studio(home, { dropAt: [1], onConnect: async () => { throw new AuthError("not-paired", "Not paired with this device."); } });
+  const again = await relinkingSide("studio", refused.connect, refused.relink);
+  try { await assert.rejects(copy(again, "big.bin", localSide(), path.join(here, "other.bin")), AuthError); } finally { again.close(); }
+});
+
+test("an earlier copy's partial file is continued when it hashes as the source's start does, and replaced when it does not", async () => {
+  const here = await folder();
+  const home = await folder();
+  const bytes = randomBytes(5 * MiB + 11);
+  await writeFile(path.join(home, "big.bin"), bytes);
+  const part = path.join(here, partName("big.bin"));
+  const device = studio(home);
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  try {
+    // A partial file whose bytes are not the source's is not trusted, even at a size that fits.
+    await writeFile(part, Buffer.alloc(2 * MiB, 7));
+    const mismatched = recorder();
+    await copy(from, "big.bin", localSide(), here, { progress: mismatched.progress });
+    assert.deepEqual(await readFile(path.join(here, "big.bin")), bytes);
+    assert.deepEqual(await readdir(here), ["big.bin"]);
+    assert.deepEqual(mismatched.seen.kept, []);
+    assert.equal(mismatched.seen.moved, bytes.length);
+    // One longer than the source is not either.
+    await writeFile(path.join(here, partName("long.bin")), Buffer.concat([bytes, Buffer.from("more")]));
+    await copy(from, "big.bin", localSide(), path.join(here, "long.bin"));
+    assert.deepEqual(await readFile(path.join(here, "long.bin")), bytes);
+    // One that matches is kept, and only the rest crosses.
+    await writeFile(path.join(here, partName("again.bin")), bytes.subarray(0, 3 * MiB));
+    const matched = recorder();
+    await copy(from, "big.bin", localSide(), path.join(here, "again.bin"), { progress: matched.progress });
+    assert.deepEqual(await readFile(path.join(here, "again.bin")), bytes);
+    assert.deepEqual(matched.seen.kept, [3 * MiB]);
+    assert.equal(matched.seen.moved, bytes.length - 3 * MiB);
+    assert.deepEqual((await readdir(here)).sort(), ["again.bin", "big.bin", "long.bin"]);
+  } finally { from.close(); }
+});
+
+test("a copy here replaces the destination whole, keeping its permission bits, and writes a link's file in place", { skip: !posix }, async () => {
+  const here = await folder();
+  const home = await folder();
+  await writeFile(path.join(home, "run.sh"), "new\n", { mode: 0o755 });
+  const device = studio(home);
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  try {
+    await writeFile(path.join(here, "kept.sh"), "old\n", { mode: 0o600 });
+    await copy(from, "run.sh", localSide(), path.join(here, "kept.sh"));
+    assert.equal(await readFile(path.join(here, "kept.sh"), "utf8"), "new\n");
+    assert.equal((await stat(path.join(here, "kept.sh"))).mode & 0o777, 0o600);
+    await copy(from, "run.sh", localSide(), path.join(here, "fresh.sh"));
+    assert.equal((await stat(path.join(here, "fresh.sh"))).mode & 0o111, 0o111);
+    await writeFile(path.join(here, "real.sh"), "old\n");
+    await symlink("real.sh", path.join(here, "link.sh"));
+    await copy(from, "run.sh", localSide(), path.join(here, "link.sh"));
+    assert.equal(await readFile(path.join(here, "real.sh"), "utf8"), "new\n");
+    assert.deepEqual((await readdir(here)).sort(), ["fresh.sh", "kept.sh", "link.sh", "real.sh"]);
+  } finally { from.close(); }
+});
+
+test("a partial file that is a link, or not this user's, is never written through", { skip: !posix }, async () => {
+  const here = await folder();
+  const home = await folder();
+  await writeFile(path.join(home, "big.bin"), randomBytes(MiB));
+  await writeFile(path.join(here, "victim"), "precious");
+  await symlink("victim", path.join(here, partName("big.bin")));
+  const device = studio(home);
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  try {
+    await assert.rejects(copy(from, "big.bin", localSide(), here), /is in the way of the partial copy: it is not a file of this user's\. Remove it and run the same cns cp again\./);
+  } finally { from.close(); }
+  assert.equal(await readFile(path.join(here, "victim"), "utf8"), "precious");
+});
+
+test("a directory listing's name that is not one entry's is skipped, so nothing is written outside the copy", async () => {
+  const here = await folder();
+  const home = await folder();
+  await mkdir(path.join(home, "tree"));
+  await writeFile(path.join(home, "tree", "ok.txt"), "ok");
+  await writeFile(path.join(home, "escape"), "outside");
+  const device = studio(home, {
+    readdir: (directory) => directory.endsWith("tree") ? [{ name: "../escape", kind: "file" }, { name: "..", kind: "directory" }, { name: "ok.txt", kind: "file" }] : undefined,
+  });
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  const skipped: string[] = [];
+  try {
+    assert.equal(await copy(from, "tree", localSide(), path.join(here, "copy"), { recursive: true, skipped: (entry, reason) => skipped.push(`${entry}: ${reason}`) }), 2);
+  } finally { from.close(); }
+  assert.deepEqual(await readdir(here), ["copy"]);
+  assert.deepEqual(await readdir(path.join(here, "copy")), ["ok.txt"]);
+  assert.deepEqual(skipped, [`studio:${path.join(home, "tree")}${path.sep}..: not the name of one entry`, `studio:${path.join(home, "tree")}${path.sep}../escape: not the name of one entry`]);
+});

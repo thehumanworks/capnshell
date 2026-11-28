@@ -89,11 +89,10 @@ export class Meter implements CopyProgress {
     if (this.#shown) this.#write("\r\x1b[K");
     this.#shown = false;
   }
-  /** The copy is done: a line that was shown becomes the total, the time it took and the rate. */
+  /** The copy is done: a line that was shown becomes how much was copied and how long it took. */
   end() {
     if (!this.#shown) return;
-    const elapsed = this.#now() - this.#started;
-    this.#write(`\r\x1b[Kcns: copied ${size(this.#done)} in ${clock(elapsed)}${elapsed >= 1000 ? `, ${size(this.#done / (elapsed / 1000))}/s` : ""}\n`);
+    this.#write(`\r\x1b[Kcns: copied ${size(this.#done)} in ${clock(this.#now() - this.#started)}\n`);
     this.#shown = false;
   }
 }
