@@ -1,10 +1,13 @@
-import { mkdir, open, readdir, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { chmod, lstat, mkdir, open, readdir, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import type { RemoteFiles } from "../console.js";
-import { errorMessage } from "../errors.js";
-import { MAX_DIRECTORY_ENTRIES, type FileKind } from "../files.js";
+import { errorMessage, printable } from "../errors.js";
+import { MAX_DIRECTORY_ENTRIES, type FileKind, type ReadFileOptions, type WriteAtOptions } from "../files.js";
 import { explainDenial } from "../peers.js";
 import { MAX_WRITE_BYTES, type ShellInfo } from "../shell.js";
+import { RETRY_MAX_MS, RETRY_MIN_MS } from "../shell-recovery.js";
 import { plain } from "../terminal.js";
 
 /** One end of a copy: a path on this device, or on the paired device `device` names. */
@@ -50,6 +53,9 @@ interface Writer {
   close(): Promise<void>;
 }
 
+/** What a path is, following links. */
+export interface Described { kind: FileKind; mode: number; size: number; mtimeMs: number }
+
 /** The file operations a copy uses on one device. */
 export interface Side {
   /** For messages: `studio:` for a paired device, nothing for this one. */
@@ -62,22 +68,63 @@ export interface Side {
   /** `value` as typed names a directory to copy into, as `dir/` and an empty remote path do. */
   directoryIntent(value: string): boolean;
   /** What the path is, following links, with its permission bits; undefined when nothing is there. */
-  stat(target: string): Promise<{ kind: FileKind; mode: number } | undefined>;
+  stat(target: string): Promise<Described | undefined>;
   /** A directory's entries; a link is reported as a link. */
   list(directory: string): Promise<Array<{ name: string; kind: FileKind }>>;
   /** Create a directory and its missing parents. */
   mkdir(directory: string): Promise<void>;
   openRead(file: string): Promise<Reader>;
-  /** Create or truncate `file`; a new file gets `mode`, less the umask. */
-  openWrite(file: string, mode: number): Promise<Writer>;
+  /**
+   * Write `file` from `at`. From 0 it is created or emptied, and a new file gets `mode`, less the
+   * umask; from further on it must exist. `part`: a partial copy from partFor.
+   */
+  openWrite(file: string, mode: number, options?: { at?: number; part?: boolean }): Promise<Writer>;
+  /**
+   * Where a copy to `file` is written until it is whole, a hidden name beside it that `finish`
+   * renames over it; undefined to write `file` in place. A paired device is written in place
+   * until it can rename and hash a file itself (docs/adr/0013-resumable-copies.md).
+   */
+  partFor?(file: string): Promise<string | undefined>;
+  /** Make the whole `part` durable, give it the permission bits `file` has, or for a new file `mode`'s, and rename it over `file`. */
+  finish?(part: string, file: string, mode: number): Promise<void>;
+  /** The SHA-256 of `file`'s first `length` bytes, worked out where it is; undefined when it is shorter. Without it, the bytes are read and hashed here. */
+  hash?(file: string, length: number): Promise<string | undefined>;
 }
 
 const kindOf = (stats: { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }): FileKind =>
   stats.isFile() ? "file" : stats.isDirectory() ? "directory" : stats.isSymbolicLink() ? "symlink" : "other";
 
+/** The name a copy to a file named `name` has until it is whole: hidden, and short enough for any file system. */
+export function partName(name: string): string {
+  return `.${Buffer.byteLength(name) <= 200 ? name : createHash("sha256").update(name).digest("hex").slice(0, 40)}.cns-part`;
+}
+
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
+const inTheWay = (file: string) => new Error(`${file} is in the way of the partial copy: it is not a file of this user's. Remove it and run the same cns cp again.`);
+
+/**
+ * Open a partial copy, creating it if needed: never through a link, and only a file this user owns
+ * and that has no other name, so a file someone else put there in a shared folder is not written to.
+ */
+async function openPart(file: string, mode: number) {
+  let handle;
+  try { handle = await open(file, constants.O_RDWR | constants.O_CREAT | NO_FOLLOW, (mode | 0o200) & 0o777); }
+  catch (error) { throw /^(ELOOP|EMLINK)\b/.test(errorMessage(error)) ? inTheWay(file) : error; }
+  const found = await handle.stat();
+  const uid = process.getuid?.();
+  if (!found.isFile() || found.nlink > 1 || (uid !== undefined && found.uid !== uid)) {
+    await handle.close();
+    throw inTheWay(file);
+  }
+  return handle;
+}
+
 /** This device's files, as this process sees them. */
 export function localSide(): Side {
   const windows = process.platform === "win32";
+  const described = async (target: string) => {
+    try { return await stat(target); } catch (error) { if (missing(error)) return undefined; throw error; }
+  };
   return {
     prefix: "",
     paths: path,
@@ -85,10 +132,8 @@ export function localSide(): Side {
     resolve: (value) => path.resolve(value),
     directoryIntent: (value) => (windows ? /[\\/]$/ : /\/$/).test(value),
     async stat(target) {
-      try {
-        const described = await stat(target);
-        return { kind: kindOf(described), mode: described.mode & 0o7777 };
-      } catch (error) { if (missing(error)) return undefined; throw error; }
+      const found = await described(target);
+      return found && { kind: kindOf(found), mode: found.mode & 0o7777, size: found.size, mtimeMs: found.mtimeMs };
     },
     async list(directory) {
       return (await readdir(directory, { withFileTypes: true })).map((entry) => ({ name: entry.name, kind: kindOf(entry) }));
@@ -110,9 +155,10 @@ export function localSide(): Side {
         close: () => handle.close(),
       };
     },
-    async openWrite(file, mode) {
-      // An existing file keeps its own permission bits, as with scp.
-      const handle = await open(file, "w", mode);
+    async openWrite(file, mode, { at = 0, part = false } = {}) {
+      // An existing file written in place keeps its own permission bits, as with scp.
+      const handle = part ? await openPart(file, mode) : await open(file, at ? "r+" : "w", mode);
+      if (part && !at) await handle.truncate(0).catch(async (error: unknown) => { await handle.close(); throw error; });
       return {
         async write(data, offset) {
           for (let written = 0; written < data.byteLength;) {
@@ -122,6 +168,23 @@ export function localSide(): Side {
         },
         close: () => handle.close(),
       };
+    },
+    async partFor(file) {
+      // A link is written in place, as before: renaming over it would replace the link, not its file.
+      const found = await lstat(file).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
+      return found?.isSymbolicLink() ? undefined : path.join(path.dirname(file), partName(path.basename(file)));
+    },
+    async finish(part, file, mode) {
+      const handle = await open(part, "r+");
+      try { await handle.sync(); } finally { await handle.close(); }
+      // The file it replaces keeps its permission bits; a new one gets the source's, less the umask.
+      const existing = await described(file);
+      if (existing?.isFile()) await chmod(part, existing.mode & 0o777);
+      else if (!(mode & 0o200)) await chmod(part, (await stat(part)).mode & 0o777 & ~0o200);
+      try { await rename(part, file); }
+      catch (error) {
+        throw new Error(`Cannot put the copy in place at ${file} (${errorMessage(error)}); it is whole in ${part}. Run the same cns cp again once ${file} can be replaced${windows ? ", such as after closing the program that has it open" : ""}.`, { cause: error });
+      }
     },
   };
 }
@@ -149,7 +212,7 @@ export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellI
     async stat(target) {
       try {
         const described = await call(() => plain(files.stat(target)));
-        return { kind: described.kind, mode: described.mode };
+        return { kind: described.kind, mode: described.mode, size: described.size, mtimeMs: described.mtimeMs };
       } catch (error) { if (missing(error)) return undefined; throw error; }
     },
     list: (directory) => call(() => plain(files.readdir(directory))),
@@ -160,29 +223,197 @@ export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellI
         async close() {},
       };
     },
-    async openWrite(file, mode) {
-      // The first write creates or truncates the file; an empty file is created on close.
+    async openWrite(file, mode, { at = 0 } = {}) {
+      // From 0, the first write creates or empties the file; an empty file is created on close.
       let started = false;
       const write = (data: Uint8Array, offset: number) => {
-        const first = !started;
+        const first = !started && !at;
         started = true;
         return call(async () => { await files.writeFileAt(file, data, first ? { offset: 0, truncate: true, mode } : { offset }); });
       };
       return {
         write,
-        async close() { if (!started) await write(new Uint8Array(0), 0); },
+        async close() { if (!started && !at) await write(new Uint8Array(0), 0); },
       };
     },
   };
 }
 
-/** Copy one file's bytes, asking for the next part while the last one is written. */
-async function copyFile(from: Side, source: string, to: Side, target: string, mode: number) {
+/** A call's link to its device ended. `again` resolves once a new link is up, and rejects when none came in time. */
+export class LinkLost extends Error {
+  constructor(message: string, readonly again: () => Promise<void>) {
+    super(message);
+    this.name = "LinkLost";
+  }
+}
+
+/** Run `operation`, and once its link is back, again each time the link dropped under it. */
+export async function relinked<T>(operation: () => Promise<T>): Promise<T> {
+  for (;;) {
+    try { return await operation(); }
+    catch (error) {
+      if (!(error instanceof LinkLost)) throw error;
+      await error.again();
+    }
+  }
+}
+
+/** One link to a paired device, as cns cp opens it (connectDevice). */
+export interface Linked {
+  files: RemoteFiles;
+  info: Pick<ShellInfo, "platform" | "cwd">;
+  /** The link has ended. */
+  lost(): boolean;
+  close(): void;
+}
+
+export interface RelinkOptions {
+  /** How long to keep trying after a link drops. */
+  retryMs: number;
+  say(message: string): void;
+  /** A failure to connect that trying again cannot mend, such as a device that no longer accepts this one. */
+  final(error: unknown): boolean;
+  /** Said after the reason when the link did not come back: what to run then. */
+  hint: string;
+  /** How a wait between tries is made, for tests. */
+  sleep?(ms: number, signal: AbortSignal): Promise<void>;
+}
+
+/** A wait that ends early, without failing, when `signal` aborts. */
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+  const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
+  const timer = setTimeout(done, ms);
+  signal.addEventListener("abort", done, { once: true });
+});
+
+/** A duration in whole minutes from one minute, else seconds. */
+const duration = (ms: number) => {
+  const [count, unit] = ms >= 60_000 ? [Math.round(ms / 60_000), "minute"] : [Math.max(1, Math.round(ms / 1000)), "second"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+};
+
+/**
+ * Whether `error` came from `at` ending rather than from the call itself: a file system's or a
+ * grant's refusal never does, and otherwise the link may report that it ended a moment later.
+ */
+async function dropped(at: Linked, error: unknown): Promise<boolean> {
+  if (at.lost()) return true;
+  if (/^(E[A-Z]{2,}\b|Permission denied)/.test(errorMessage(error))) return false;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  return at.lost();
+}
+
+/**
+ * Paired device `device`'s files over a link from `connect`, and over a new one each time it
+ * drops. A call on a link that dropped fails with LinkLost, whose `again` reconnects once for
+ * every caller: it waits RETRY_MIN_MS after a failed try, doubling up to RETRY_MAX_MS, for up to
+ * `retryMs`. After that, or a final failure, every call fails with it. The device's grants apply
+ * to each call on each link, as on any.
+ */
+export async function relinkingSide(device: string, connect: (signal: AbortSignal) => Promise<Linked>, options: RelinkOptions): Promise<Side & { close(): void }> {
+  const closing = new AbortController();
+  const sleep = options.sleep ?? pause;
+  let current: Linked | undefined = await connect(closing.signal);
+  let reopening: Promise<void> | undefined;
+  let failure: { error: unknown } | undefined;
+  const reconnect = async () => {
+    options.say(`the link to ${device} was lost; trying to reach it again for up to ${duration(options.retryMs)} (Ctrl-C stops)`);
+    const deadline = Date.now() + options.retryMs;
+    for (let wait = RETRY_MIN_MS; ; wait = Math.min(RETRY_MAX_MS, wait * 2)) {
+      try {
+        const link = await connect(closing.signal);
+        if (closing.signal.aborted) { link.close(); throw new Error("The copy ended."); }
+        current = link;
+        break;
+      } catch (error) {
+        if (options.final(error) || closing.signal.aborted) throw error;
+        if (Date.now() + wait > deadline) {
+          throw new Error(`The link to ${device} did not come back within ${duration(options.retryMs)} (${printable(errorMessage(error))}). ${options.hint}`, { cause: error });
+        }
+        await sleep(wait, closing.signal);
+      }
+    }
+    options.say(`reconnected to ${device}; continuing`);
+  };
+  /** Wait for a link in place of `at`, which dropped: open one unless that has started. */
+  const again = (at: Linked | undefined): Promise<void> => {
+    if (failure) return Promise.reject(failure.error);
+    if (current && current !== at) return Promise.resolve();
+    if (current) {
+      current = undefined;
+      at?.close();
+      reopening = reconnect().catch((error: unknown) => { failure = { error }; throw error; }).finally(() => { reopening = undefined; });
+    }
+    return reopening!;
+  };
+  const use = async <T>(operation: (files: RemoteFiles) => PromiseLike<T>): Promise<T> => {
+    if (failure) throw failure.error;
+    const at = current;
+    if (!at) throw new LinkLost(`The link to ${device} is being opened again.`, () => again(undefined));
+    try { return await operation(at.files); }
+    catch (error) {
+      if (await dropped(at, error)) throw new LinkLost(`The link to ${device} was lost.`, () => again(at));
+      throw error;
+    }
+  };
+  const files = {
+    stat: (target: string) => use((link) => link.stat(target)),
+    readdir: (directory: string) => use((link) => link.readdir(directory)),
+    mkdir: (directory: string) => use((link) => link.mkdir(directory)),
+    readFile: (file: string, read: ReadFileOptions) => use((link) => link.readFile(file, read)),
+    writeFileAt: (file: string, data: Uint8Array, write: WriteAtOptions) => use((link) => link.writeFileAt(file, data, write)),
+  } as unknown as RemoteFiles;
+  return {
+    ...remoteSide(device, files, current.info),
+    close() { closing.abort(); current?.close(); },
+  };
+}
+
+/** What copy reports as it goes, for its progress line (copy-cli.ts). */
+export interface CopyProgress {
+  /** The copy is one file of `bytes`. */
+  total(bytes: number): void;
+  /** `bytes` more crossed and are in place. */
+  moved(bytes: number): void;
+  /** `bytes` were in place already, from an earlier copy; negative when bytes in place are copied again. */
+  kept(bytes: number): void;
+}
+
+/** The SHA-256 of the first `length` bytes of `file` on `side`, or undefined when it is shorter. */
+async function hashOf(side: Side, file: string, length: number): Promise<string | undefined> {
+  if (side.hash) return await side.hash(file, length);
+  const hasher = createHash("sha256");
+  const reader = await side.openRead(file);
+  let offset = 0;
+  try {
+    while (offset < length) {
+      const { data, eof } = await reader.read(offset);
+      const wanted = data.subarray(0, length - offset);
+      hasher.update(wanted);
+      offset += wanted.byteLength;
+      if (eof || !data.byteLength) break;
+    }
+  } finally {
+    await reader.close();
+  }
+  return offset === length ? hasher.digest("hex") : undefined;
+}
+
+/** How much of an earlier copy's partial file to keep: all of it when it hashes as the source's start does, else none. */
+async function continuable(from: Side, source: string, size: number, to: Side, part: string): Promise<number> {
+  const held = await to.stat(part);
+  if (held?.kind !== "file" || !held.size || held.size > size) return 0;
+  const [kept, original] = await Promise.all([hashOf(to, part, held.size), hashOf(from, source, held.size)]);
+  return kept !== undefined && kept === original ? held.size : 0;
+}
+
+/** Copy a file's bytes from `at` on, asking for the next part while the last one is written; `confirmed` hears where each write the destination confirmed ends. */
+async function transfer(from: Side, source: string, to: Side, file: string, mode: number, at: number, part: boolean, confirmed: (end: number) => void) {
   const reader = await from.openRead(source);
   try {
-    const writer = await to.openWrite(target, mode & 0o777);
+    const writer = await to.openWrite(file, mode & 0o777, { at, part });
     try {
-      let offset = 0;
+      let offset = at;
       let next = reader.read(offset);
       for (;;) {
         const { data, eof } = await next;
@@ -190,8 +421,10 @@ async function copyFile(from: Side, source: string, to: Side, target: string, mo
           next = reader.read(offset + data.byteLength);
           next.catch(() => {});
         }
-        for (let part = 0; part < data.byteLength; part += to.writeLimit) {
-          await writer.write(data.subarray(part, part + to.writeLimit), offset + part);
+        for (let start = 0; start < data.byteLength; start += to.writeLimit) {
+          const chunk = data.subarray(start, start + to.writeLimit);
+          await writer.write(chunk, offset + start);
+          confirmed(offset + start + chunk.byteLength);
         }
         offset += data.byteLength;
         if (eof || !data.byteLength) break;
@@ -202,6 +435,36 @@ async function copyFile(from: Side, source: string, to: Side, target: string, mo
   } finally {
     await reader.close();
   }
+}
+
+/**
+ * Copy one file, `described` as its source was found. A destination that renames (partFor)
+ * gets the bytes under a hidden name first, continuing an earlier copy's partial file when it
+ * hashes as the source's start does, and has the whole copy renamed into place. When a link
+ * drops, the copy waits for it to come back, then continues from the last part the destination
+ * confirmed if the source's size and modification time are unchanged and the destination still
+ * holds that part; otherwise the file starts over.
+ */
+async function copyFile(from: Side, source: string, described: Described, to: Side, target: string, progress?: CopyProgress) {
+  const part = to.partFor ? await relinked(() => to.partFor!(target)) : undefined;
+  const into = part ?? target;
+  let done = part ? await relinked(() => continuable(from, source, described.size, to, part)) : 0;
+  progress?.kept(done);
+  for (;;) {
+    try {
+      await transfer(from, source, to, into, described.mode, done, part !== undefined, (end) => { progress?.moved(end - done); done = end; });
+      break;
+    } catch (error) {
+      if (!(error instanceof LinkLost)) throw error;
+      await error.again();
+      const [now, held] = await relinked(() => Promise.all([from.stat(source), to.stat(into)]));
+      if (now?.size !== described.size || now.mtimeMs !== described.mtimeMs || !held || held.size < done) {
+        progress?.kept(-done);
+        done = 0;
+      }
+    }
+  }
+  if (part) await relinked(() => to.finish!(part, target, described.mode));
 }
 
 /** Run at most `limit` tasks at once; `drain` waits for the rest and throws the first failure. */
@@ -228,22 +491,24 @@ export interface CopyOptions {
   recursive?: boolean;
   /** Told about each entry of a directory that is not copied. */
   skipped?: (path: string, reason: string) => void;
+  progress?: CopyProgress;
 }
 
 /**
  * Copy `sourceValue` on `from` to `targetValue` on `to`, with scp's rules: a destination that
  * is a directory, or ends with /, receives the source under its own name; a directory needs
  * `recursive`. Returns how many entries were skipped: links to directories, broken links and
- * special files, which a directory copy does not follow or recreate.
+ * special files, which a directory copy does not follow or recreate, and names that are not
+ * one entry's, which a device could send.
  */
 export async function copy(from: Side, sourceValue: string, to: Side, targetValue: string, options: CopyOptions = {}): Promise<number> {
   const source = from.resolve(sourceValue);
-  const described = await from.stat(source);
+  const described = await relinked(() => from.stat(source));
   if (!described) throw new Error(`${from.prefix}${source}: No such file or directory.`);
   if (described.kind === "directory" && !options.recursive) throw new Error(`${from.prefix}${source} is a directory; copy it with cns cp -r.`);
   if (described.kind !== "file" && described.kind !== "directory") throw new Error(`${from.prefix}${source} is not a regular file.`);
   let target = to.resolve(targetValue);
-  const existing = await to.stat(target);
+  const existing = await relinked(() => to.stat(target));
   if (to.directoryIntent(targetValue) || existing?.kind === "directory") {
     target = to.paths.join(target, from.paths.basename(source));
   } else if (existing && described.kind === "directory") {
@@ -257,28 +522,35 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
     }
   }
   if (described.kind === "file") {
-    await copyFile(from, source, to, target, described.mode);
+    options.progress?.total(described.size);
+    await copyFile(from, source, described, to, target, options.progress);
     return 0;
   }
   let skips = 0;
   const skip = (entry: string, reason: string) => { skips++; options.skipped?.(`${from.prefix}${entry}`, reason); };
+  // A name from a listing is one entry's, never a path: on either side's separators.
+  const separators = from.paths.sep === "\\" || to.paths.sep === "\\" ? /[\\/\0]/ : /[/\0]/;
   const files = pool(PARALLEL_FILES);
   // Directories are walked in order and created before their entries; their files are copied a few at a time.
   const walk = async (directory: string, into: string): Promise<void> => {
-    await to.mkdir(into);
-    const entries = await from.list(directory);
+    await relinked(() => to.mkdir(into));
+    const entries = await relinked(() => from.list(directory));
     if (entries.length >= MAX_DIRECTORY_ENTRIES) {
       throw new Error(`${from.prefix}${directory} has ${MAX_DIRECTORY_ENTRIES} entries or more; cns cp -r copies directories with fewer.`);
     }
     for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const child = from.paths.join(directory, entry.name);
+      if (entry.name === "" || entry.name === "." || entry.name === ".." || separators.test(entry.name)) {
+        skip(`${directory}${from.paths.sep}${entry.name}`, "not the name of one entry");
+        continue;
+      }
       const copyTo = to.paths.join(into, entry.name);
       if (entry.kind === "directory") { await walk(child, copyTo); continue; }
       if (entry.kind === "file" || entry.kind === "symlink") {
         await files.add(async () => {
           // A link to a file is copied as the file; the mode is the target's.
-          const current = await from.stat(child);
-          if (current?.kind === "file") return copyFile(from, child, to, copyTo, current.mode);
+          const current = await relinked(() => from.stat(child));
+          if (current?.kind === "file") return copyFile(from, child, current, to, copyTo, options.progress);
           if (!current) skip(child, entry.kind === "symlink" ? "a broken link" : "removed during the copy");
           else skip(child, current.kind === "directory" ? "a link to a directory, which is not followed" : "not a regular file");
         });

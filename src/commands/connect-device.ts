@@ -21,6 +21,8 @@ export const infoSchema = z.object({
 export interface DeviceConnection {
   remote: RpcStub<ShellApi>;
   info: ShellInfo;
+  /** The link has ended. */
+  lost(): boolean;
   close(): void;
 }
 
@@ -45,7 +47,7 @@ export async function connectDevice(expect: ExpectedPeer, signal: AbortSignal): 
     const reported = await remote.info();
     let info: ShellInfo;
     try { info = infoSchema.parse(reported); } finally { reported[Symbol.dispose]?.(); }
-    return { remote, info, close };
+    return { remote, info, lost: () => !link.open, close };
   } catch (error) {
     close();
     throw error;

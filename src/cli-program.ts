@@ -60,6 +60,11 @@ export function createCli(): Command {
       // The device does not let this one start sessions: a terminal that ends with the connection is what remains.
       process.stderr.write(`[cns: ${config.expect.name} does not let this device start sessions; opening a terminal that ends with the connection]\n`);
     }
+    if (config.role === "cp") {
+      const { runCopy } = await import("./commands/copy-cli.js");
+      process.exitCode = await runCopy(config);
+      return;
+    }
     const { startPeer } = await import("./commands/peer.js");
     await startPeer(config);
   }, async (config) => {
