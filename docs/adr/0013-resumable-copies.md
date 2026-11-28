@@ -1,6 +1,8 @@
 # ADR 0013: Copies that survive a dropped link
 
 - Status: proposed. The owner must choose between A and B below, because B adds two files calls.
+  The parts the two options share are built (`src/commands/copy.ts`, `copy-cli.ts`). Remote
+  destinations are still written in place, which is option A, until the choice is made.
 - Date: 2026-11-28
 
 ## Context
@@ -18,7 +20,9 @@ syncs or hashes a file on the device. An older peer answers a method it lacks wi
   `openDeviceLink`: the daemon's lent link, or a dialed one. When a call fails because its link
   ended, cp opens the link again. It waits 0.5 s at first, doubles the wait up to 15 s, and stops
   after 2 minutes with this message: `the link to studio did not come back within 2 minutes; run the
-  same cns cp again`. Each call is still checked against the device's files grant.
+  same cns cp again`, followed by what that does. Each call is still checked against the device's
+  files grant. The command no longer goes through `startPeer`. `cns open` still does, so it gains
+  only the part file below.
 - **Resume within one run.** cp continues each file from the last `writeFileAt` the destination
   confirmed. Before that, it checks two things with `stat`: the source's size and mtime are
   unchanged, and the destination is at least as long as the confirmed part. If either check fails,
@@ -28,7 +32,10 @@ syncs or hashes a file on the device. An older peer answers a method it lacks wi
 - **Local destination.** cp writes to `.NAME.cns-part` in the destination folder, fsyncs it and
   renames it over NAME. `NAME` is the basename cp already writes, so the part file never leaves that
   folder. A part file left by an earlier run is kept only if it hashes the same as the source's
-  matching range. Otherwise it is truncated.
+  matching range. Otherwise it is truncated. The part file is opened without following links, and
+  only if this user owns it and it has no other name, so a file someone else planted in a shared
+  folder such as /tmp is refused. An existing destination keeps its permission bits. A
+  destination that is a link is written in place.
 
 ## What existing calls cannot do
 

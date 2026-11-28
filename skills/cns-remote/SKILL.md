@@ -63,6 +63,15 @@ cns cp -r studio:~/photos nas:~/backup/   # device to device, through this one
 `cp` needs the `files` grant on each device it uses. A destination that is a directory, or
 ends in `/`, gets the source under its own name. Existing files are overwritten.
 
+- When a link drops, for example because a device sleeps or changes network, `cp` retries for up
+  to 2 minutes and continues where it stopped. Its stderr then says `the link to DEVICE was lost`
+  and `reconnected to DEVICE; continuing`.
+- If the link does not come back, `cp` exits 1 with `The link to DEVICE did not come back ...`.
+  Run the same `cns cp` again. A copy to this device continues from its hidden
+  `.NAME.cns-part`, which is renamed to NAME once the copy is whole; a copy to a device starts
+  over.
+- Progress shows only when stderr is a terminal, so piped output holds no progress lines.
+
 To show the user a file from another device on this device's screen, when they ask for that:
 
 ```sh
