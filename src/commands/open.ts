@@ -144,13 +144,15 @@ export async function openWithDefaultApp(file: string, at: Here = here()): Promi
   const how = opener(file, at);
   if (!how) throw new Error(`Nothing here opens files: install ${at.wsl ? "wslu, for wslview" : "xdg-utils, for xdg-open"}, or open the copy yourself: ${file}`);
   const program = path.basename(how.command);
+  const child = spawn(how.command, how.args, {
+    env: { ...process.env, ...how.env }, stdio: ["ignore", "inherit", "inherit"], windowsHide: true,
+    // xdg-open outside a desktop waits for the app. In a process group of its own, and not keeping
+    // cns running, the app stays open when Ctrl-C ends cns.
+    detached: at.platform !== "win32",
+  });
+  child.unref();
   const status = await new Promise<number | null>((resolve, reject) => {
-    spawn(how.command, how.args, {
-      env: { ...process.env, ...how.env }, stdio: ["ignore", "inherit", "inherit"], windowsHide: true,
-      // A process group of its own, so Ctrl-C here leaves the app alone: xdg-open outside a desktop waits for it.
-      detached: at.platform !== "win32",
-    }).once("error", (error) => reject(new Error(`${program} did not start (${error.message}); open the copy yourself: ${file}`)))
-      .once("exit", resolve);
+    child.once("error", (error) => reject(new Error(`${program} did not start (${error.message}); open the copy yourself: ${file}`))).once("exit", resolve);
   });
   if (status !== 0) throw new Error(`${program} could not open the copy (${status === null ? "stopped by a signal" : `exit status ${status}`}); open it yourself: ${file}`);
 }
