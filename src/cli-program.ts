@@ -44,6 +44,11 @@ export function createCli(): Command {
       const { secretEnv } = await import("./commands/secret-cli.js");
       config = { ...config, env: await secretEnv(config.secrets) };
     }
+    if (config.fleet) {
+      const { runOnDevices } = await import("./commands/multi-run.js");
+      process.exitCode = await runOnDevices(config);
+      return;
+    }
     // At a terminal, each cns shell DEVICE starts a named session of its own, which survives
     // connection loss; --attach NAME joins one. Piped input gets an unnamed terminal.
     const interactive = !!(process.stdin.isTTY && process.stdout.isTTY);

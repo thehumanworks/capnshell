@@ -20,7 +20,7 @@ function printScreen(screen: PtyScreen) {
 }
 
 /** Writes a command's output to this process's stdout and stderr; each chunk is acknowledged once written. */
-class StdioSink extends RpcTarget implements ExecSink {
+export class StdioSink extends RpcTarget implements ExecSink {
   /** A local stream closed, as stdout does under `| head`: the peer then ends the command, as SIGPIPE would. */
   broken = false;
   constructor() {
@@ -170,6 +170,11 @@ async function oneShot(config: PeerConfig, controller: ConnectionController, id:
       } finally {
         other?.close();
       }
+    }
+    case "open": {
+      const [{ remoteSide }, { openCopy }] = await Promise.all([import("./copy.js"), import("./open.js")]);
+      await openCopy(remoteSide(config.expect.name, controller.files(id), await controller.info(id)), config.open!);
+      return 0;
     }
     case "sessions": {
       const sessions = await controller.ptySessions(id);

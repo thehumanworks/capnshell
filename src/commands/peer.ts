@@ -14,7 +14,7 @@ import type { DaemonConfig, PeerConfig } from "../options.js";
 import { RefusingShell } from "../refusing-shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
 import { closeSocket, forkShell, openSocket } from "../connect.js";
-import { AuthError, type Refusal } from "../auth.js";
+import { AuthError, authExitCode, type Refusal } from "../auth.js";
 import { ensureIdentity, fingerprint, type Identity, type PublicKey } from "../identity.js";
 import { GrantedShell, type GrantHolder } from "../granted-shell.js";
 import { createInvite, decisionSchema, PairingApi, suggestedName } from "../pairing.js";
@@ -35,12 +35,7 @@ import { secretsFor, takeSecrets, type SecretCopy } from "../secrets.js";
 import { secretsHere } from "./secret-cli.js";
 import { auditLog } from "../audit.js";
 
-/** CLI exit statuses for failures, as docs/paired-peers.md lists them: 3 unpaired or changed device, 4 permission denied, else 1. */
-export function authExitCode(error: unknown): number {
-  if (error instanceof AuthError && (error.code === "not-paired" || error.code === "identity-changed" || error.code === "invalid-proof")) return 3;
-  if (/^Permission denied/.test(errorMessage(error))) return 4;
-  return 1;
-}
+export { authExitCode } from "../auth.js";
 
 export { commandExitCode } from "./one-shot.js";
 

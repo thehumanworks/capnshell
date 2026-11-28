@@ -39,7 +39,9 @@ laptop $ cns shell studio
 | `wake DEVICE [--via PEER]` | Wake a sleeping device with a Wake-on-LAN packet sent from a device on its network (see [Waking a sleeping device](#waking-a-sleeping-device)). |
 | `audit` | Show what paired devices did on this device: commands, terminals, sessions, files and skills; `--follow` as they do it. |
 | `run DEVICE -- '<command>'` | Execute one shell command and exit with its status; piped stdin is forwarded. `--secret NAME` gives it mesh secrets as variables. |
+| `run DEVICE,DEVICE -- '<command>'`, `run --all -- '<command>'` | Run it on several paired devices at once, each line of output prefixed with its device (see [Several devices at once](#several-devices-at-once)). |
 | `cp SOURCE DEST` | Copy one file to or from a paired device, with the remote side written `DEVICE:PATH`. |
+| `open DEVICE:PATH` | Open a file on a paired device with this device's default app, from a private copy here (see [Opening a file](#opening-a-file)). |
 | `forward DEVICE PORT [--local LOCALPORT]` | Reach a port on localhost on a paired device, such as a database or a dev server: listen on 127.0.0.1 here and carry each connection there (see [Forwarding ports](#forwarding-ports)). |
 | `shell DEVICE [-- '<command>']` | Open an interactive terminal (PTY): a login shell in a session of its own (`shell-1`, `shell-2`, ...), or one command. |
 | `shell DEVICE --name NAME [-- '<command>']` | Start a named PTY session in the background. |
@@ -239,6 +241,30 @@ A command that never reads its input still ends normally. With an open stdin tha
 
 The daemon allows up to 32 connections and four concurrent commands per connection. Incomplete RPC handshakes expire after five seconds.
 
+### Several devices at once
+
+Name several paired devices, separated by commas, or give `--all` for every one, to run the same command on each at once:
+
+```sh
+cns run studio,nas,pi -- 'uname -sr'
+cns run --all --timeout 60000 -- 'cns --version'
+cns run --all -- 'df -h /' | grep -v Filesystem
+```
+
+```
+studio: Linux 6.8.0-49-generic
+nas: Linux 6.1.0-28-amd64
+cns: studio: exited 0
+cns: nas: exited 0
+cns: pi: unreachable: Timed out connecting to ws://192.168.1.30:47381. Run cns doctor pi to see why.
+```
+
+- **Output.** Each line starts with its device's name and goes to the stream it came from, stdout or stderr; the command's own bytes are left as they are. A last line without a newline is printed with one. The `DEVICE: ` in front is cns's own, with the name made printable; what follows it is the device's output as it is, which can still hold terminal escape sequences, as with one device. Lines from different devices interleave as they arrive, but a line is never split, except one that grows past 64 KiB without a newline, which is printed in parts.
+- **How each ended.** Once every device is done, stderr gets one line per device, in the order named: `exited N`, `timed out` or `killed by SIGNAL`; `refused` with the reason and, for a missing grant, the `cns peer grant` to run there; `unreachable` with why and `cns doctor DEVICE` to look further; or `failed`, as when the link ended during the command.
+- **Exit status.** 0 when the command exited 0 on every device, else 1. 141 when the local reader goes away, as with `| head`, and 130 or 143 when cns is interrupted or terminated; the command then ends on every device, and no summary is printed.
+- **Which devices.** Each device's own grants apply, as for one device, and a device that refuses or cannot be reached holds up none of the others: up to 8 run at once, and a device that does not answer is given up on within the usual connect timeouts; give `--timeout` to a command that may hang. A name that is not a paired device, or one removed here with `cns peer remove`, stops the command before it runs anywhere. `--all` is every paired device, the members of a mesh this device is in among them, in name order, but for devices removed here and the cns gateway, which is never dialed. `--secret` goes only with named devices, so that its values reach the devices you name.
+- **Input.** stdin is not forwarded: each device's command sees closed input, as with `-n`. To give each the same file, copy it first with `cns cp`.
+
 ## Copying files
 
 `cp` copies a file, or with `-r` a directory, between this device and a paired device, or between two paired devices. It uses the devices' `stat`, `readdir`, `mkdir`, `readFile` and `writeFileAt` methods, in parts of up to 1 MiB and 4 MiB, so files of any size work. A remote path is written `DEVICE:PATH` as with `scp`, where `DEVICE` is a paired device's name:
@@ -258,6 +284,18 @@ Without `-r`, a directory is refused. With it, directories are created as needed
 Between two paired devices, `cns` connects to both and the data passes through this device, as `scp -3` does, so this device must be paired with both and the two need not be paired with each other. Within one device (`cns cp -r studio:a studio:b`), one connection serves both ends.
 
 A local path with a colon before any slash would read as remote: write it as `./name:with:colons`. On Windows, a drive letter such as `C:\` is local.
+
+### Opening a file
+
+```sh
+laptop $ cns open studio:~/report.pdf
+Copied studio:/home/me/report.pdf to /tmp/cns-open-a1B2c3/report.pdf; the first cns open a day from now removes it.
+```
+
+`cns open DEVICE:PATH` copies one file with the code `cns cp` uses, so it needs the `files` grant on the device and nothing new there, into a new folder in this device's temporary directory (`$TMPDIR`, else `/tmp`) that only your user can open (`0700`); on Windows, into one in `%TEMP%`, in your profile, which only you, SYSTEM and Administrators can open. The copy is not executable, whatever the source's permissions. cns prints where it is, then opens it with the app this device opens such files with: `open` on macOS, `xdg-open` on Linux (or `gio open` without it), `wslview` in WSL, or else Windows PowerShell's `Invoke-Item` there on the Windows path `wslpath -w` gives, and `Invoke-Item` on Windows. Each `cns open` first removes the folders of copies it made more than a day before; one an app still holds open goes on a later run.
+
+- **Types.** Only PDFs, images, audio, video and plain text open: `.pdf .txt .md .log .json .png .jpg .jpeg .gif .webp .bmp .tif .tiff .heic .heif .avif .mp3 .m4a .aac .wav .flac .ogg .opus .mp4 .m4v .mov .mkv .webm .avi`, in any case. Opening any other file can run it as a program, as a `.exe`, `.bat`, `.vbs` or `.lnk` does on Windows, a `.app`, `.command` or `.jar` on macOS, or a `.desktop` file on Linux, so it is refused before anything is copied, and the message gives the `cns cp` that copies it for you to open yourself.
+- **Errors.** A missing file, a directory and a refused type say what to run instead; a device that does not grant `files` refuses, with exit status 4 and the `cns peer grant` to run there. When nothing here opens files, or the opener fails, the message gives the copy's path to open yourself. `cns open` returns when the opener does; `xdg-open` outside a desktop environment waits for the app, which runs in a process group of its own, so Ctrl-C leaves it open.
 
 ## Forwarding ports
 
