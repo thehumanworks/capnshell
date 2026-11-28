@@ -17,6 +17,15 @@ cns doctor              # this device: identity, daemon, relay registration, add
 
 Follow what they print: when something is wrong they name the command that fixes it.
 
+`cns doctor --fix` makes the safe fixes itself and says each one: it restarts a daemon on an
+older cns as `cns daemon restart` does, only where that starts this cns and ends no named
+session, and removes the state file a crashed daemon left. It prints everything else (a
+systemd drop-in that pins another cns, a service manager cns did not install, a `nix profile`
+install ahead on `PATH`, lingering off) with the command to run, and leaves it alone. Run
+`cns doctor --fix --dry-run` first to see what it would change. On another device, through
+its shell grant: `cns run studio -- cns doctor --fix --dry-run`, then without `--dry-run`;
+it returns before the daemon restarts, and the link comes back within seconds.
+
 ## Symptoms
 
 | Symptom | Cause and next step |
@@ -39,7 +48,8 @@ A running daemon keeps the executable it started with. After installing a new cn
 `cns status`, `cns up` and `cns doctor` say when the daemon runs another version, and print
 the restart command that fits how it was started: usually `cns daemon restart`, or
 `cns up --install` again for a service that points at another executable. Use the command
-they print.
+they print; where it is `cns daemon restart` and no named session would end,
+`cns doctor --fix` runs it.
 
 - Named sessions keep running when the daemon restarts if `cns status --json` shows
   `daemon.keepsSessions: true`. Otherwise restarting ends them: check `cns sessions` first and
@@ -48,7 +58,10 @@ they print.
 - `cns --version` older than `cns status`'s daemon: an older cns comes first on `PATH`
   (`command -v cns`, or `Get-Command cns` in PowerShell).
 - A daemon that stays old after a restart on Linux: `systemctl --user cat cns` shows a
-  drop-in or another `ExecStart` that overrides the service.
+  drop-in or another `ExecStart` that overrides the service, such as
+  `/run/user/1000/systemd/user/cns.service.d/90-recover-daemon.conf`; `cns doctor` names it
+  and the `rm`, `systemctl --user daemon-reload` and `cns daemon restart` to run. Ask the
+  user before removing it.
 - `cns peers` and `cns doctor NAME` show which other devices run an older cns.
   `cns upgrade NAME --dry-run` shows how cns would upgrade one from here; with the user's
   go-ahead, `cns upgrade NAME` (or `--all`) does it. A daemon whose named sessions outlive
