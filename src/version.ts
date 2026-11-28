@@ -95,6 +95,8 @@ export interface RestartFacts {
     runsThis: boolean;
     /** systemd drop-ins whose ExecStart runs another cns, whatever the unit file says; see serviceOverrides. */
     overrides?: string[];
+    /** systemd has not loaded its files as they are now, so a restart runs what it loaded before; see serviceOverrides. */
+    reload?: boolean;
   };
   /** The daemon's named sessions outlive a restart (DaemonStatus.keepsSessions). */
   keepsSessions?: boolean;
@@ -131,8 +133,10 @@ export function restartAdvice(facts: RestartFacts): string {
     // Checked first: neither a restart nor a new unit file gets past a drop-in that replaces the command.
     const [these, replace, its] = overrides.length === 1 ? ["The drop-in", "replaces", "it sets"] : ["The drop-ins", "replace", "they set"];
     return `${these} ${overrides.join(", ")} ${replace} the service's command with another cns, so every restart brings that one back. ` +
-      `Run: rm ${overrides.join(" ")} && systemctl --user daemon-reload && cns daemon restart (if ${its} more than ExecStart, delete only the ExecStart lines instead of rm).${ends}`;
+      `Run: rm ${overrides.map(shellQuote).join(" ")} && systemctl --user daemon-reload && cns daemon restart (if ${its} more than ExecStart, delete only the ExecStart lines instead of rm).${ends}`;
   }
+  // A drop-in deleted, or a unit edited, since systemd loaded them: its restart runs the old command until it loads them again.
+  if (installed?.reload) return `systemd has not loaded the service's files as they are now, so a restart runs the command it loaded before. Run: systemctl --user daemon-reload && cns daemon restart.${ends}`;
   if (installed?.managedByNix) {
     const check = installed.kind === "systemd" ? " If it still runs the old one afterwards, systemctl --user cat cns shows what overrides it." : "";
     return installed.runsThis
@@ -152,16 +156,30 @@ export function restartAdvice(facts: RestartFacts): string {
   return `Restart it: cns daemon restart.${ends}`;
 }
 
+/** One word for a POSIX shell, single-quoted, so that pasting it runs nothing and expands nothing. */
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+/** What the running daemon says of itself, and what a daemon started here now would have, for restartFixes. */
+export interface RestartSides {
+  daemon: { version?: string; sessions?: string[]; key?: string; relay?: string };
+  /** The identity file's key, the relay CNS_RELAY gives now and this cns's version. */
+  here: { key?: string; relay?: string; version?: string };
+}
+
 /**
- * Whether cns doctor --fix may run cns daemon restart: the daemon runs an older cns, the restart
- * starts this one (detached, or through a service that runs this cns with no drop-in in the way),
- * and it ends no named session. Anything else restartAdvice leaves to a person.
+ * Whether cns doctor --fix may run cns daemon restart: the daemon runs an older cns, with the
+ * identity and relay a daemon started here now would have, so that the restart changes only its
+ * cns; the restart starts this one (detached, or through a service that runs this cns, with no
+ * drop-in in the way and its files loaded as they are); and it ends no named session. Anything
+ * else restartAdvice leaves to a person.
  */
-export function restartFixes(facts: RestartFacts & { version?: string; sessions?: string[] }, own = CNS_VERSION): boolean {
-  if (versionOrder(facts.version, own) !== "older" || facts.service === undefined) return false;
-  if (!facts.keepsSessions && facts.sessions?.length !== 0) return false;
+export function restartFixes(facts: RestartFacts, { daemon, here }: RestartSides): boolean {
+  if (versionOrder(daemon.version, here.version ?? CNS_VERSION) !== "older" || facts.service === undefined) return false;
+  // A restart loads the identity file and this command's CNS_RELAY: never a new identity, another one or another relay.
+  if (daemon.key === undefined || daemon.key !== here.key || daemon.relay !== here.relay) return false;
+  if (!facts.keepsSessions && daemon.sessions?.length !== 0) return false;
   const { installed } = facts;
-  return installed ? installed.runsThis && !installed.overrides?.length : !facts.service;
+  return installed ? installed.runsThis && !installed.overrides?.length && !installed.reload : !facts.service;
 }
 
 /**

@@ -69,12 +69,13 @@ test("a daemon on another version is a warning that says what to run, not a prob
 });
 
 test("lingering off for its systemd user service is a warning that names the command, not a problem", () => {
-  const off = selfCheck({ ...base, daemon: daemon(), linger: { user: "alice", enabled: false } });
+  const off = selfCheck({ ...base, daemon: daemon(), lingering: false });
   assert.equal(off.exitCode, 0);
   assert.deepEqual(off.report.problems, []);
-  assert.ok(off.lines.includes("Warning: systemd stops user services when you log out, so the daemon stops with your last session. To keep it running without a login, run: loginctl enable-linger alice"), off.lines.join("\n"));
-  for (const linger of [{ user: "alice", enabled: true }, undefined]) {
-    assert.ok(!selfCheck({ ...base, daemon: daemon(), ...linger ? { linger } : {} }).report.warnings.some((warning) => /enable-linger/.test(warning)));
+  // Without a name, loginctl enable-linger applies to the user who runs it.
+  assert.ok(off.lines.includes("Warning: systemd stops user services when you log out, so the daemon stops with your last session. To keep it running without a login, run: loginctl enable-linger"), off.lines.join("\n"));
+  for (const lingering of [true, undefined]) {
+    assert.ok(!selfCheck({ ...base, daemon: daemon(), lingering }).report.warnings.some((warning) => /enable-linger/.test(warning)));
   }
 });
 

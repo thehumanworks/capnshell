@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile, stat, writeFile } from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
 import test from "node:test";
 import { connectControl } from "./commands/daemon.js";
@@ -40,7 +41,7 @@ test("cns doctor --fix, run from a paired device, restarts a daemon on an older 
   // It returns first, then the restart's own process stops the daemon and starts this cns in its place.
   const fixed = await doctor([]);
   assert.equal(fixed.code, 0, fixed.output);
-  assert.ok(fixed.stdout.includes(`\nRestarting ${restart.slice("restart ".length)}.\nRestarting the daemon in a moment.`), fixed.stdout);
+  assert.ok(fixed.stdout.includes(`\nFixing: ${restart}.\nRestarting the daemon in a moment.`), fixed.stdout);
   const deadline = Date.now() + 20000;
   for (;;) {
     try { if ((await daemonAt(studio.state)).version === CNS_VERSION) break; } catch { /* Between the two daemons. */ }
@@ -74,7 +75,7 @@ test("cns doctor --fix removes the state file a crashed daemon left, and only th
 
   const fixed = await doctor([]);
   assert.equal(fixed.code, 5, fixed.output);
-  assert.ok(fixed.stdout.includes(`\nRemoving ${removal}.\nRemoved it. cns up starts a daemon.\n`), fixed.stdout);
+  assert.ok(fixed.stdout.includes(`\nFixing: remove ${removal}.\nRemoved it. cns up starts a daemon.\n`), fixed.stdout);
   await assert.rejects(() => stat(studio.state), { code: "ENOENT" });
 
   const again = await doctor([]);
@@ -85,4 +86,23 @@ test("cns doctor --fix removes the state file a crashed daemon left, and only th
   const running = await doctor([]);
   assert.ok(running.stdout.includes("\nNothing for cns doctor --fix to change here.\n"), running.stdout);
   assert.ok(await stat(studio.state));
+});
+
+test("cns doctor --fix checks the state file again before it removes it, and leaves another daemon's", { skip: process.platform === "win32", timeout: 30000 }, async (t) => {
+  const devices = await testDevices(t, "cns-doctor-recheck-");
+  const studio = await devices.device("studio");
+  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await once(child, "exit");
+  // cns doctor dials the crashed daemon's port to see whether it answers, then once more to tell that it is stale. Right
+  // after, another daemon starts and writes its state, which the fix must find there and leave alone.
+  const started = JSON.stringify({ version: 1, pid: process.pid, port: 1, token: "b".repeat(64) });
+  let dials = 0;
+  const port = net.createServer((socket) => { void (++dials === 2 ? writeFile(studio.state, started, { mode: 0o600 }) : Promise.resolve()).then(() => socket.destroy()); });
+  port.listen(0, "127.0.0.1");
+  await once(port, "listening");
+  t.after(() => new Promise<void>((resolve) => port.close(() => resolve())));
+  await writeFile(studio.state, JSON.stringify({ version: 1, pid: child.pid!, port: (port.address() as net.AddressInfo).port, token: "a".repeat(64) }), { mode: 0o600 });
+  const fixed = await devices.cli(studio, ["doctor", "--fix", "--state", studio.state]);
+  assert.ok(fixed.stdout.includes(`\nFixing: remove the state file ${studio.state}, left by a daemon (pid ${child.pid}) that no longer runs.\nLeft it: it is no longer a stale daemon's.\n`), fixed.stdout);
+  assert.equal(await readFile(studio.state, "utf8"), started);
 });

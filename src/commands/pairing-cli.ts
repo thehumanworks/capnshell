@@ -246,10 +246,9 @@ export async function restart(options: RestartOptions): Promise<void> {
   try { status = await control.remote.status(); } finally { control.close(); }
   const installed = installedService(state);
   const plan = restartPlan(status.service, installed?.kind);
-  // A drop-in that pins another cns comes back with every restart; say so before the device is cut off.
-  const overrides = installed ? serviceOverrides(installed.kind, selfPath()).map(strictlyPrintable) : [];
-  const facts = sessionFacts(status, state, installed);
-  if (overrides.length) console.error(`Warning: ${restartAdvice({ ...facts, installed: { kind: installed!.kind, ...installedServiceRuns(installed!, selfPath()), overrides } })}`);
+  // A drop-in that pins another cns, or one systemd has not loaded as it is, comes back with every restart; say so before the device is cut off.
+  const facts = restartFacts(status, state, installed);
+  if (facts.installed?.overrides?.length || facts.installed?.reload) console.error(`Warning: ${restartAdvice(facts)}`);
   const hint = sessionsHint(facts);
   const inside = runsUnder(status.pid);
   const log = path.join(path.dirname(state), "restart.log");
@@ -393,14 +392,13 @@ function driftWarning(status: DaemonStatus, state?: string, facts?: RestartFacts
   });
 }
 
-/** How the daemon at `state` runs, for restartAdvice: sessionFacts, and the systemd drop-ins that run another cns. */
+/** How the daemon at `state` runs, for restartAdvice: sessionFacts, the systemd drop-ins that run another cns, and whether systemd has loaded them. */
 function restartFacts(status: DaemonStatus, state: string, installed = installedService(state)): RestartFacts {
+  if (!installed) return sessionFacts(status, state, installed);
   const self = selfPath();
-  return {
-    ...sessionFacts(status, state, installed),
-    // Each one goes on the rm line the advice gives, so nothing in it may read as something else.
-    ...installed ? { installed: { kind: installed.kind, ...installedServiceRuns(installed, self), overrides: serviceOverrides(installed.kind, self).map(strictlyPrintable) } } : {},
-  };
+  const { files, reload } = serviceOverrides(installed.kind, self);
+  // Each file goes on the rm line the advice gives, so nothing in it may read as something else.
+  return { ...sessionFacts(status, state, installed), installed: { kind: installed.kind, ...installedServiceRuns(installed, self), overrides: files.map(strictlyPrintable), reload } };
 }
 
 function requireServiceKind() {
@@ -777,10 +775,10 @@ export async function status(options: StatusOptions): Promise<void> {
 
 /**
  * What cns doctor --fix may change here, from a short list of steps that are harmless to repeat and
- * touch nothing else: restart a daemon on an older cns as cns daemon restart does, when that ends
- * no named session, or remove the state file a crashed daemon left. `does` is said as it is done.
+ * touch nothing else: restart a daemon on an older cns as cns daemon restart does (restartFixes),
+ * or remove the state file a crashed daemon left. `what` it does is said before it does it.
  */
-interface Fix { would: string; does: string; apply(): Promise<void> }
+interface Fix { what: string; apply(): Promise<void> }
 
 /** Each cns on PATH, in order, one path per file: a shell runs the first. Windows has no nix profile to look for. */
 function cnsOnPath(): string[] {
@@ -815,15 +813,15 @@ async function doctorSelf(options: DoctorOptions): Promise<void> {
     if (!missing) daemon = { running: false, error: `its state file is there but it does not answer: ${printable(errorMessage(error))}` };
     const stale = !missing && options.fix ? await staleState(state) : undefined;
     if (stale) {
-      const what = `the state file ${strictlyPrintable(state)}, left by a daemon (pid ${stale.pid}) that no longer runs`;
       fix = {
-        would: `remove ${what}`, does: `Removing ${what}.`,
+        what: `remove the state file ${strictlyPrintable(state)}, left by a daemon (pid ${stale.pid}) that no longer runs`,
         // Checked again, and removed only while it holds the same daemon's token.
         async apply() { console.log(await removeStaleState(state) ? "Removed it. cns up starts a daemon." : "Left it: it is no longer a stale daemon's."); },
       };
     }
   }
   const installed = installedService(state);
+  const relay = builtInRelay();
   if (control) {
     try {
       const info = await control.remote.status();
@@ -834,31 +832,33 @@ async function doctorSelf(options: DoctorOptions): Promise<void> {
         running: true, pid: info.pid, url: info.url, addresses: info.addresses ?? [], ...info.identity ? { identity: info.identity } : {}, ...info.relay ? { relay: info.relay } : {},
         ...info.relayRegistered !== undefined ? { relayRegistered: info.relayRegistered } : {}, ...version ? { version } : {}, ...drift ? { drift } : {},
       };
-      // A restart loads the identity file, so only with one that is the daemon's own: never a new or another identity.
-      const ownIdentity = "publicKey" in identity && info.identity?.publicKey === identity.publicKey;
-      if (facts && ownIdentity && restartFixes({ ...facts, ...version ? { version } : {}, ...Array.isArray(info.sessions) ? { sessions: info.sessions } : {} })) {
-        const what = `the daemon, which runs cns ${version}, so that it runs this cns ${CNS_VERSION}, as cns daemon restart does (${info.keepsSessions ? "named sessions keep running" : "it has no named sessions"})`;
-        // restart hands the work to a process of its own, so cns run DEVICE -- cns doctor --fix ends before the daemon does.
-        fix = { would: `restart ${what}`, does: `Restarting ${what}.`, apply: () => restart({ state }) };
+      const sides = {
+        daemon: { version, sessions: Array.isArray(info.sessions) ? info.sessions : undefined, key: info.identity?.publicKey, relay: info.relay },
+        here: { key: "publicKey" in identity ? identity.publicKey : undefined, relay },
+      };
+      if (facts && restartFixes(facts, sides)) {
+        fix = {
+          what: `restart the daemon, which runs cns ${version}, so that it runs this cns ${CNS_VERSION}, as cns daemon restart does (${info.keepsSessions ? "named sessions keep running" : "it has no named sessions"})`,
+          // restart hands the work to a process of its own, so cns run DEVICE -- cns doctor --fix ends before the daemon does.
+          apply: () => restart({ state }),
+        };
       }
     } catch (error) {
       daemon = { running: false, error: `it does not answer: ${printable(errorMessage(error))}` };
     } finally { control.close(); }
   }
-  const relay = builtInRelay();
-  const linger = installed?.kind === "systemd" ? lingering() : undefined;
   const { report, lines, exitCode } = selfCheck({
     identity, identityPath: identityPath(), self: { version: CNS_VERSION, executable: selfPath() }, daemon, paired: listPeers().length, ...relay ? { relay } : {},
-    ...linger !== undefined ? { linger: { user: strictlyPrintable(os.userInfo().username), enabled: linger } } : {}, onPath: cnsOnPath(),
+    ...installed?.kind === "systemd" ? { lingering: lingering() } : {}, onPath: cnsOnPath(),
   });
   if (options.json) console.log(JSON.stringify(report, null, 2));
   else console.log(lines.join("\n"));
   if (exitCode) process.exitCode = exitCode;
   if (!options.fix) return;
   if (!fix) console.log("\nNothing for cns doctor --fix to change here.");
-  else if (options.dryRun) console.log(`\ncns doctor --fix would ${fix.would}.`);
+  else if (options.dryRun) console.log(`\ncns doctor --fix would ${fix.what}.`);
   else {
-    console.log(`\n${fix.does}`);
+    console.log(`\nFixing: ${fix.what}.`);
     await fix.apply();
   }
   // A restart stands for the warning about an older daemon; removing a stale state file leaves the problem that no daemon runs.
