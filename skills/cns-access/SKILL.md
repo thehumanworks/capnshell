@@ -47,6 +47,8 @@ cns mesh list           # meshes, members and limits
 cns audit                            # commands, terminals, sessions, files and skills, newest first
 cns audit --peer laptop --since 1h   # one device, the last hour
 cns run studio -- cns audit --json   # what devices did on studio
+cns audit --follow                   # oldest first, then each new entry as it is written
+cns run studio -- cns audit --follow --json   # studio's as they happen, one JSON object a line
 ```
 
 Each entry names the device, the command line, path, session or forwarded port
@@ -54,6 +56,10 @@ Each entry names the device, the command line, path, session or forwarded port
 still running, or cut off by a daemon that stopped, shows as `no end recorded`. A program's
 entry names the mesh secrets it got there (`secrets`) and the variables the device gave it, such
 as a `--secret` (`variables`), but never their values; file contents and typed keys never appear.
+`--follow` shows a command as `started`, then its end when it ends, and never returns by itself:
+run it in the background and stop it when done (on studio it ends with the `cns run`); for what
+already happened, `--since` returns at once. Piped into `head` or `grep -m1`, it ends only when the
+next entry is written, not when they exit.
 
 ## Permission denied
 
