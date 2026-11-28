@@ -426,7 +426,7 @@ export function createCli(): Command {
     .option("-t, --since <time>", "Only what happened since then: a time ago such as 30m, 2h or 7d, or a date such as 2026-11-28")
     .option("-l, --limit <n>", "How many entries, newest first (default: 50)")
     .option("-f, --follow", "Print the entries oldest first, then each new one as the daemon writes it, until Ctrl-C")
-    .option("-j, --json", "Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, cwd, command, secrets, variables, exitCode, signal, timedOut, error } per entry, each field only when it applies; with --follow, one entry per line")
+    .option("-j, --json", "Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, cwd, command, secrets, variables, exitCode, signal, timedOut, error } per entry, each field only when it applies; with --follow, one entry per line, oldest first")
     .addHelpText("after", [
       "",
       "The daemon appends a line to audit.log in ~/.cns (or CNS_CONFIG_DIR) for each command and terminal a",
