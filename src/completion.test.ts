@@ -142,6 +142,12 @@ test("cns cp completes DEVICE: and then the device's paths, one directory at a t
   assert.deepEqual(await at(["cp", "studio:/nowhere/"]), []);
 });
 
+test("cns open completes one DEVICE:PATH, as cns cp does", async () => {
+  assert.deepEqual(await at(["open", "st"]), ["stash:", "studio:"]);
+  assert.deepEqual(await at(["open", "studio:My Docs/"]), ["studio:My Docs/report.txt"]);
+  assert.deepEqual(await at(["open", "studio:notes.txt", ""]), []);
+});
+
 test("paths on a Windows device keep the separator typed, and its drive letters", async () => {
   const windows: FakeDevice = {
     platform: "win32", cwd: "C:\\Users\\me",

@@ -63,11 +63,12 @@ const expected = { name: "studio", publicKey: studio.publicKey, outgoing: expand
 test("every command names a paired device, which it must reach as that device", { skip: !posix }, () => {
   for (const args of [
     ["run", "studio", "--", "pwd"], ["shell", "studio"], ["sessions", "studio"], ["keys", "studio", "build", "Enter"],
-    ["screen", "studio", "build"], ["kill", "studio", "build"], ["cp", "a", "studio:/b"],
+    ["screen", "studio", "build"], ["kill", "studio", "build"], ["cp", "a", "studio:/b"], ["open", "studio:report.pdf"],
   ]) assert.deepEqual(parseOptions(args).expect, expected, args.join(" "));
   for (const args of [
     ["run", "missing", "--", "pwd"], ["shell", "ws://localhost:47381"], ["shell"], ["run", "--", "pwd"],
     ["keys", "build", "Enter"], ["screen", "build"], ["kill", "build"], ["cp", "a", ":/b"], ["cp", "a", "missing:/b"],
+    ["open", "missing:report.pdf"], ["open", ":report.pdf"], ["open"],
   ]) assert.throws(() => parseOptions(args), `Expected rejection: ${args.join(" ")}`);
   assert.throws(() => parseOptions(["run", "missing", "--", "pwd"]), /No paired device is saved as missing/);
   assert.throws(() => parseOptions(["run", "--", "pwd"]), /requires a paired device's name/);
@@ -359,6 +360,14 @@ test("cp between two paired devices connects to the source and names the destina
   assert.equal(config.expect.name, "studio");
   assert.deepEqual([config.copyTo?.name, config.copyTo?.publicKey], ["nas", other.publicKey]);
   assert.deepEqual(config.copy, { source: { device: "studio", path: "~/photos" }, destination: { device: "nas", path: "backup/" }, recursive: true });
+});
+
+test("open takes one DEVICE:PATH, and says how to write one for a path here", { skip: !posix }, () => {
+  const config = parseOptions(["open", "studio:~/My Docs/report.pdf"]);
+  assert.deepEqual([config.role, config.open, config.expect.name], ["open", "~/My Docs/report.pdf", "studio"]);
+  assert.equal(parseOptions(["open", "studio:"]).open, "");
+  assert.throws(() => parseOptions(["open", "./report.pdf"]), /^Error: open opens a file on a paired device: cns open DEVICE:PATH, such as cns open studio:~\/report\.pdf\.$/);
+  for (const argv of [["open", "studio:a.pdf", "studio:b.pdf"], ["open", "-D", "studio", "a.pdf"], ["open", "-r", "studio:a.pdf"]]) assert.throws(() => parseOptions(argv), argv.join(" "));
 });
 
 test("DEVICE:PATH is told from local paths", () => {
