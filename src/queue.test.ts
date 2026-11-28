@@ -105,7 +105,7 @@ test("a command queued for an offline device waits on disk, privately, and runs 
   assert.deepEqual([queued.device, queued.online], ["studio", false]);
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(queue.list().map((entry) => [entry.id, entry.state]), [[queued.id, "waiting"]]);
-  assert.deepEqual(daemon.ran, []);
+  assert.equal(daemon.ran.length, 0);
   if (process.platform !== "win32") {
     assert.equal(statSync(path.join(dir, "queue")).mode & 0o777, 0o700);
     assert.equal(statSync(path.join(dir, "queue", queued.id)).mode & 0o777, 0o600);
