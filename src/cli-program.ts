@@ -66,6 +66,35 @@ export function createCli(): Command {
     const { sessionsEverywhere } = await import("./commands/sessions-everywhere.js");
     process.exitCode = await sessionsEverywhere(config);
   });
+  program.command("find")
+    .description("Find files by name on every paired device that grants files, or on those named, at once")
+    .usage("[options] <pattern> [device...]")
+    .argument("<pattern>", "Part of the file's name, or a glob such as '*.pdf' or 'report-202?.*'")
+    .argument("[device...]", "Paired devices to search, separated by spaces or commas (default: each that grants this one files)")
+    .addOption(deviceOption("The devices to search, separated by commas, in place of the DEVICE arguments"))
+    .option("-i, --in <path>", "Search this folder and the folders in it, on each device; a relative or ~/ path starts at the home there (default: the home)")
+    .option("-t, --timeout <ms>", "How long each device has to answer (default: 10000)")
+    .option("-j, --json", "Print one { device, path, size, mtime } object per line, newest first")
+    .addHelpText("after", [
+      "",
+      "Each device searches its own files, through the files grant it gives this one, 8 at a time: only",
+      "files, in the folder and the folders below it but hidden ones and node_modules (name one with --in to",
+      "search it). Links are neither entered nor listed. Letters match in either case, but inside [...];",
+      "a PATTERN without * ? [ or { matches any name that contains it. Each file is listed as DEVICE:PATH,",
+      "newest first, quoted for this shell only where it must be, to give to cns cp or cns open. At most",
+      "200 are taken from a device and 1000 listed; stderr says when there were more, and has a line for",
+      "each device that refused, could not be reached or did not answer in time, with what to run.",
+      "Exit 0 when every device searched answered, else 1.",
+      "Examples: cns find report    cns find '*.pdf' studio nas    cns find invoice --in ~/Downloads",
+      "          cns cp studio:/home/me/Documents/report.pdf .    cns open studio:/home/me/Documents/report.pdf",
+    ].join("\n"))
+    .action(async (pattern: string, words: string[], { device, ...options }: { device?: string; in?: string; timeout?: string; json?: boolean }) => {
+      if (device !== undefined && words.length) throw new Error("Name the devices once: cns find PATTERN studio nas, or cns find PATTERN --device studio,nas.");
+      const names = (device === undefined ? words : [device]).flatMap((word) => word.split(","));
+      if (names.includes("")) throw new Error("Separate the devices' names with spaces or commas: cns find PATTERN studio nas.");
+      const { find } = await import("./commands/find.js");
+      process.exitCode = await find(pattern, names, options);
+    });
   const daemon = addDaemonCommand(program, async (config) => {
     if (config.supervise) {
       // The Windows scheduled task's command: Task Scheduler restarts only a task it cannot start.
