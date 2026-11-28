@@ -438,6 +438,7 @@ export function createCli(): Command {
       "never their values. File contents and typed keys never appear either.",
       "Past 10 MB the log moves to audit.log.1, so the two hold at most 20 MB. Only your user can read them.",
       "With --follow, a command's line as it starts says started, and its line as it ends follows later.",
+      "Piped into head or grep -m1, --follow ends only when the next entry is written, not when they exit.",
       "Another device's log: cns run studio -- cns audit --since 1d",
       "Or as it is written there, until Ctrl-C: cns run studio -- cns audit --follow",
     ].join("\n"))

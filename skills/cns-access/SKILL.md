@@ -58,7 +58,8 @@ entry names the mesh secrets it got there (`secrets`) and the variables the devi
 as a `--secret` (`variables`), but never their values; file contents and typed keys never appear.
 `--follow` shows a command as `started`, then its end when it ends, and never returns by itself:
 run it in the background and stop it when done (on studio it ends with the `cns run`); for what
-already happened, `--since` returns at once.
+already happened, `--since` returns at once. Piped into `head` or `grep -m1`, it ends only when the
+next entry is written, not when they exit.
 
 ## Permission denied
 
