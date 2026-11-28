@@ -154,7 +154,7 @@ function processListing(): string | undefined {
 }
 
 /**
- * The pid in the state file of a daemon that crashed: its control endpoint does not answer and
+ * The pid and token in the state file of a daemon that crashed: its control endpoint does not answer and
  * its process no longer exists. A daemon writes its state only once it answers, so one that is
  * starting is never mistaken for a crashed one; a file that cannot be parsed yet may be one being
  * written, and is not stale. Undefined when the file is not a crashed daemon's.
