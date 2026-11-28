@@ -94,6 +94,19 @@ export function summaryLine(outcome: Outcome): string {
   return strictlyPrintable(`cns: ${device}: ${said}`);
 }
 
+/** `work` on each of `devices`, AT_ONCE at a time, until `signal` aborts; each result where its device was. */
+export async function atOnce<T, R>(devices: readonly T[], work: (device: T) => Promise<R>, signal?: AbortSignal): Promise<R[]> {
+  const results: R[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, devices.length) }, async () => {
+    while (next < devices.length && !signal?.aborted) {
+      const at = next++;
+      results[at] = await work(devices[at]!);
+    }
+  }));
+  return results;
+}
+
 /** 0 when the command exited 0 on every device, else 1. */
 export const fleetExitCode = (outcomes: readonly Outcome[]) =>
   outcomes.every((outcome) => outcome.state === "exited" && commandExitCode(outcome.exit) === 0) ? 0 : 1;
@@ -147,17 +160,14 @@ export async function runOnDevices(config: PeerConfig): Promise<number> {
   const terminate = () => { stopped ??= 143; stop.abort(); };
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", terminate);
-  const outcomes: Outcome[] = [];
-  let next = 0;
+  let outcomes: Outcome[];
   try {
-    await Promise.all(Array.from({ length: Math.min(AT_ONCE, devices.length) }, async () => {
-      while (next < devices.length && !stop.signal.aborted) {
-        const at = next++;
-        outcomes[at] = await runOn(devices[at]!, config, identity, stdio, stop.signal);
-        // Nobody reads the output any more: end the command everywhere, as SIGPIPE would.
-        if (stdio.broken) stop.abort();
-      }
-    }));
+    outcomes = await atOnce(devices, async (device) => {
+      const outcome = await runOn(device, config, identity, stdio, stop.signal);
+      // Nobody reads the output any more: end the command everywhere, as SIGPIPE would.
+      if (stdio.broken) stop.abort();
+      return outcome;
+    }, stop.signal);
   } finally {
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", terminate);
