@@ -15,6 +15,17 @@ const namePattern = peerNamePattern;
  */
 const NO_WAIT = process.platform === "win32" ? 0 : constants.O_NONBLOCK ?? 0;
 
+/**
+ * Make a rename in a directory last through a crash or power loss: on POSIX the name is the
+ * directory's to keep, so the directory is synced too. Windows cannot open a directory for that,
+ * and NTFS logs the rename itself.
+ */
+function syncDirectory(directory: string): void {
+  if (process.platform === "win32") return;
+  const fd = openSync(directory, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
 /** A private directory under the configuration directory, holding one private file per name. */
 function privateFiles(directory: () => string, what: string) {
   /** The configuration directory and this one are private and on a trusted path. */
@@ -81,6 +92,7 @@ function privateFiles(directory: () => string, what: string) {
           fsyncSync(fd);
         } finally { closeSync(fd); }
         renameSync(temporary, target);
+        syncDirectory(directory());
       } catch (error) {
         rmSync(temporary, { force: true });
         throw error;

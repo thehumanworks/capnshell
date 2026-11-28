@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { mkdtempSync, rmSync, chmodSync, symlinkSync, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { generateIdentity } from "./identity.js";
-import { peerNames, removePeerFile } from "./peer-files.js";
+import { peerNames, queueFiles, removePeerFile } from "./peer-files.js";
 import { getPeer, listPeers, savePairedPeer } from "./peers.js";
 
 let dir: string;
@@ -20,6 +21,16 @@ test.skipIf(process.platform === "win32")("a paired device is one private file u
   removePeerFile("studio");
   expect(getPeer("studio")).toBeUndefined();
   expect(listPeers()).toEqual([]);
+});
+
+test.skipIf(process.platform === "win32")("a rewrite syncs the new file, then its directory, so that a crash leaves the new contents", () => {
+  queueFiles.create("0123abcd", "old\n");
+  const synced: string[] = [];
+  const sync = fs.fsyncSync;
+  const spy = spyOn(fs, "fsyncSync").mockImplementation((fd) => { synced.push(fs.fstatSync(fd).isDirectory() ? "directory" : "file"); sync(fd); });
+  try { queueFiles.rewrite("0123abcd", "new\n"); } finally { spy.mockRestore(); }
+  expect(synced).toEqual(["file", "directory"]);
+  expect(queueFiles.read("0123abcd")).toBe("new\n");
 });
 
 test.skipIf(process.platform === "win32")("names are validated, and a saved name is never replaced", () => {
