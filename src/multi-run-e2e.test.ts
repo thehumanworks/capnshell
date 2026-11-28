@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import test from "node:test";
+import { stopDaemon } from "./commands/daemon.js";
+import { makePrivateDirectory } from "./config.js";
+import { testDevices } from "./test-support.js";
+
+test("cns run on several devices runs on each at once, and one that refuses or cannot be reached stops none of the others", { skip: process.platform === "win32", timeout: 180000 }, async (t) => {
+  const devices = await testDevices(t, "cns-multi-run-");
+  const device = async (name: string) => {
+    const made = await devices.device(name);
+    // The daemon at the default state path, whose links cns run borrows, as on a real device.
+    makePrivateDirectory(path.join(made.dir, ".cns"));
+    made.state = path.join(made.dir, ".cns", "daemon.json");
+    return made;
+  };
+  const [laptop, studio, nas, phone, gone] = await Promise.all(["laptop", "studio", "nas", "phone", "gone"].map(device));
+  for (const each of [laptop, studio, nas, phone, gone]) await devices.up(each!);
+  // laptop may run commands on studio, nas and gone; phone lets it copy files only. gone then goes offline.
+  await devices.pair(studio!, laptop!);
+  await devices.pair(nas!, laptop!);
+  await devices.pair(gone!, laptop!);
+  await devices.pair(phone!, laptop!, { hostGrants: "files" });
+  await stopDaemon(gone!.state);
+  const run = (args: string[], input = "") => devices.cli(laptop!, ["run", ...args], input);
+
+  // Each line is printed with its device's name on the stream it came from, a last line without a
+  // newline too; then how it ended on each device, in the order named. Piped input reaches none of them.
+  const command = 'case "$HOME" in */nas) echo "nas err" >&2; exit 3;; esac; read -r line && echo "read $line"; printf "one\\ntwo"';
+  const mixed = await run(["studio,nas,phone,gone", "--", command], "piped\n");
+  assert.equal(mixed.code, 1, mixed.output);
+  assert.equal(mixed.stdout, "studio: one\nstudio: two\n");
+  assert.match(mixed.stderr, new RegExp([
+    "^nas: nas err",
+    "cns: studio: exited 0",
+    "cns: nas: exited 3",
+    "cns: phone: refused: Permission denied: shell not granted to laptop\\. To allow it, run on phone: cns peer grant laptop shell",
+    "cns: gone: unreachable: .+\\. Run cns doctor gone to see why\\.\n$",
+  ].join("\n")));
+
+  // --all is every paired device, in name order.
+  const all = await run(["--all", "--", "echo hi"]);
+  assert.equal(all.code, 1, all.output);
+  assert.deepEqual(all.stdout.split("\n").sort(), ["", "nas: hi", "studio: hi"]);
+  assert.match(all.stderr, /^cns: gone: unreachable: .+\ncns: nas: exited 0\ncns: phone: refused: .+\ncns: studio: exited 0\n$/);
+
+  // Once the command exits 0 everywhere, so does cns run.
+  const fine = await run(["studio,nas", "--", "true"]);
+  assert.deepEqual([fine.code, fine.stdout, fine.stderr], [0, "", "cns: studio: exited 0\ncns: nas: exited 0\n"]);
+  // One device runs as before: no names, no summary, and the command's status.
+  const one = await run(["studio", "--", "printf one; exit 5"]);
+  assert.deepEqual([one.code, one.stdout, one.stderr], [5, "one", ""]);
+
+  // A device removed here is left out of --all, and naming it runs nothing anywhere.
+  assert.equal((await devices.cli(laptop!, ["peer", "remove", "gone", "--state", laptop!.state])).code, 0);
+  const rest = await run(["--all", "--", "echo hi"]);
+  assert.match(rest.stderr, /^cns: nas: exited 0\ncns: phone: refused: .+\ncns: studio: exited 0\n$/);
+  const named = await run(["studio,gone", "--", "echo hi"]);
+  assert.deepEqual([named.code, named.stdout], [1, ""]);
+  assert.match(named.stderr, /No paired device is saved as gone/);
+});
