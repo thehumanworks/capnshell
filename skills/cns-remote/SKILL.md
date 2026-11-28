@@ -64,8 +64,8 @@ cns queue list 3f9a0c1d                                         # one, with its 
 cns queue cancel 3f9a0c1d
 ```
 
-- The daemon here (`cns up`) runs it once its link to the device has been up 5 seconds (50
-  through the relay), as `cns run` would, with the device's grants as they are then; one at a
+- The daemon here (`cns up`) runs it once its link to the device has been up 20 seconds (a
+  minute through the relay), as `cns run` would, with the device's grants as they are then; one at a
   time per device. A device that is only busy is asked again 15 seconds later. The ID is on stdout. It
   takes one device: queue once per device rather than `studio,nas` or `--all`.
 - `--at` takes `HH:MM` (the next one) or `YYYY-MM-DDTHH:MM`, this device's local time, or that

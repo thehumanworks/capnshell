@@ -1,6 +1,7 @@
 import type { AuthCode } from "./auth.js";
 import { CONNECT_MS } from "./connect.js";
 import { dialAddresses, isRelayAddress } from "./relay-hub.js";
+import { HANDSHAKE_MS, RELAY_HEAD_START_MS } from "./secure.js";
 
 /**
  * The rules by which two daemons keep exactly one standing link between them.
@@ -50,14 +51,22 @@ export interface HeldLink {
 }
 
 /**
+ * The longest a dial (connectFirst) takes to open a link: its last address is dialed at most
+ * RELAY_HEAD_START_MS after the first, then has CONNECT_MS to open and HANDSHAKE_MS to authenticate.
+ */
+export const DIAL_MAX_MS = RELAY_HEAD_START_MS + CONNECT_MS + HANDSHAKE_MS;
+
+/**
  * When work that a replaced link would cut short, such as a queued command (queue.ts), may start
- * on a standing link. A direct link is replaced after the dial race only when the other device
+ * on a standing link. A dial either daemon began before the link was made replaces it when it
+ * opens, whatever the link's age, if the dialer's key is the smaller (onDialed, onInbound); it
+ * opens or fails within DIAL_MAX_MS. Later, a direct link is replaced only when the other device
  * has lost it. A relayed one is also replaced by the first direct link that works, which either
  * device's dial loop tries once the link is UPGRADE_AFTER_MS old, at its next turn, at most
- * REDIAL_MAX_MS later, and which then takes up to CONNECT_MS to open.
+ * REDIAL_MAX_MS later, and which then takes up to DIAL_MAX_MS to open.
  */
 export function settledAt(held: HeldLink): number {
-  return held.since + (held.via === "relay" ? UPGRADE_AFTER_MS + REDIAL_MAX_MS + CONNECT_MS : DIAL_RACE_MS);
+  return held.since + (held.via === "relay" ? UPGRADE_AFTER_MS + REDIAL_MAX_MS : 0) + DIAL_MAX_MS;
 }
 
 /** How long to wait before retry number `attempt` (counted from 0): 1 s, doubling, at most 30 s. */

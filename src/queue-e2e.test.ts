@@ -69,8 +69,12 @@ const listening = (port: number) => new Promise<boolean>((resolve) => {
   probe.once("error", () => resolve(false));
 });
 
-/** A loopback port that holds each connection until `port` listens, then `delayMs` more, then joins the two. */
-async function lateProxy(t: TestContext, port: number, delayMs: number): Promise<number> {
+/**
+ * A loopback port that holds each connection until `port` listens, then `delayMs` more, then joins
+ * the two. With `handshakeMs`, what the dialer sends after its WebSocket upgrade request is held
+ * that long too, so that its link opens late, as a slow network's would.
+ */
+async function lateProxy(t: TestContext, port: number, delayMs: number, handshakeMs = 0): Promise<number> {
   const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
     sockets.add(socket);
@@ -85,8 +89,14 @@ async function lateProxy(t: TestContext, port: number, delayMs: number): Promise
       upstream.on("error", () => socket.destroy());
       socket.on("close", () => upstream.destroy());
       upstream.on("close", () => socket.destroy());
-      socket.pipe(upstream);
       upstream.pipe(socket);
+      if (!handshakeMs) { socket.pipe(upstream); return; }
+      socket.once("data", (request) => {
+        upstream.write(request);
+        socket.pause();
+        setTimeout(() => { if (!socket.destroyed) socket.pipe(upstream); }, handshakeMs);
+      });
+      socket.resume();
     })();
   });
   server.listen(0, "127.0.0.1");
@@ -149,7 +159,7 @@ test("cns run --when-online and --at queue a command on the daemon, which runs i
   // studio comes online: its link to laptop's daemon runs the command, with studio's grants.
   await up(studio);
   const shown = async () => (await cli(laptop, ["queue", id])).stdout;
-  await eventually(async () => /^Status: {2}exit 3$/m.test(await shown()), "the command runs once studio is online");
+  await eventually(async () => /^Status: {2}exit 3$/m.test(await shown()), "the command runs once studio is online", 60000);
   assert.match(await shown(), /\n--- stdout\nqueued\n--- stderr\nto-stderr\n$/);
   // studio saw an ordinary command from laptop.
   const audit = JSON.parse((await cli(studio, ["audit", "--json"])).stdout) as Array<{ peer: string; action: string; target: string; exitCode?: number }>;
@@ -184,7 +194,7 @@ test("cns run --when-online and --at queue a command on the daemon, which runs i
   assert.match(after, /^Note: {4}The daemon here stopped while it ran\. A queued command runs at most once, so it was not run again\.$/m);
   // The link comes back, and a command queued after it runs; the interrupted one does not.
   const next = (await cli(laptop, ["run", "studio", "-n", "--when-online", "--", "true"])).stdout.trim();
-  await eventually(async () => /^Status: {2}exit 0$/m.test((await cli(laptop, ["queue", next])).stdout), "the link is back");
+  await eventually(async () => /^Status: {2}exit 0$/m.test((await cli(laptop, ["queue", next])).stdout), "the link is back", 60000);
   assert.equal(await readFile(marker, "utf8"), "run\n");
 
   // A device removed here gets nothing that was queued for it.
@@ -196,14 +206,18 @@ test("cns run --when-online and --at queue a command on the daemon, which runs i
   assert.match(gone, /^Note: {4}studio was removed here, or paired again as another device, since this was queued, so it was not sent\.$/m);
 });
 
-test("a queued command waits for its link to settle, so the two daemons dialing at once do not end it", { skip: !posix, timeout: 120000 }, async (t) => {
+/**
+ * laptop queues a command for studio, which then comes up. laptop has the smaller key, so it keeps
+ * the link it dials when both dial at once. Its dial goes through lateProxy, which opens it after
+ * studio's: laptop takes studio's link first, then replaces it with its own, which would end a
+ * command started on the first.
+ */
+async function dialRace(t: TestContext, delayMs: number, handshakeMs: number) {
   const { cli, device, pair, up } = await devices(t);
   const one = await device("one");
   const two = await device("two");
-  // The queue is on the device with the smaller key, which keeps the link it dials when both dial at once.
   const [laptop, studio] = one.publicKey < two.publicKey ? [one, two] : [two, one];
-  // laptop's dial opens a second after studio's: laptop takes studio's link, then replaces it with its own.
-  const proxy = await lateProxy(t, Number(studio.port), 1000);
+  const proxy = await lateProxy(t, Number(studio.port), delayMs, handshakeMs);
   pair(laptop, studio, (there) => `ws://127.0.0.1:${there === studio ? proxy : there.port}`);
   await up(laptop);
   const id = (await cli(laptop, ["run", studio.name, "-n", "--when-online", "--", "sleep 3; echo done"])).stdout.trim();
@@ -213,4 +227,9 @@ test("a queued command waits for its link to settle, so the two daemons dialing 
   assert.match(await shown(), /^Status: {2}exit 0$/m);
   assert.match(await shown(), /\n--- stdout\ndone\n/);
   assert.match(await daemonLog(laptop), new RegExp(`^Disconnected from ${studio.name} \\(paired\\)`, "m"), "both dialed at once, and the first link was replaced");
-});
+}
+
+test("a queued command waits for its link to settle, so the two daemons dialing at once do not end it", { skip: !posix, timeout: 120000 }, (t) => dialRace(t, 1000, 0));
+
+// The dial began before studio came up and takes 7 seconds to authenticate, as on a slow network.
+test("a queued command waits for this daemon's own dial that opens late, after the device came up", { skip: !posix, timeout: 120000 }, (t) => dialRace(t, 0, 7000));
