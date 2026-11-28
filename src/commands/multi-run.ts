@@ -116,10 +116,8 @@ async function runOn(device: ExpectedPeer, config: PeerConfig, identity: Identit
   // Only a command that names secrets sends the option, so every other command still runs on a device with an older cns.
   const env = config.env ? { env: config.env } : {};
   try {
-    // The link can end without the call ever settling: the command then ends with it.
-    const ended = new Promise<never>((_, reject) => { void link.done.then((reason) => reject(new Error(reason))); });
-    // Input is never forwarded: each command's stdin is closed, as with -n.
-    const exit = await Promise.race([plain(link.remote.exec(new DeviceSink(lines, stdio), command!, { cwd, timeoutMs, ...env })), ended]);
+    // Input is never forwarded: each command's stdin is closed, as with -n. A link that ends rejects the call.
+    const exit = await plain(link.remote.exec(new DeviceSink(lines, stdio), command!, { cwd, timeoutMs, ...env }));
     return { device: device.name, state: "exited", exit };
   } catch (error) {
     return failure(device.name, config.env ? beforeSecrets(error, device.name) : error, "failed");

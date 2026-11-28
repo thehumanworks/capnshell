@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { stopDaemon } from "./commands/daemon.js";
@@ -53,12 +54,18 @@ test("cns run on several devices runs on each at once, and one that refuses or c
   const one = await run(["studio", "--", "printf one; exit 5"]);
   assert.deepEqual([one.code, one.stdout, one.stderr], [5, "one", ""]);
 
-  // When nobody reads the output any more, the command ends on every device, as a local one ends on SIGPIPE.
-  const unread = launchCli(t, ["run", "studio,nas", "--", "yes"], { env: laptop!.env });
+  // When nobody reads the output any more, the command ends on every device, as a local one ends on
+  // SIGPIPE: also on nas, which prints nothing, so it never learns that from its own output.
+  const started = path.join(nas!.dir, "started");
+  const stillRan = path.join(nas!.dir, "still-ran");
+  const unread = launchCli(t, ["run", "studio,nas", "--", `case "$HOME" in */nas) touch ${started}; sleep 4; touch ${stillRan};; *) yes;; esac`], { env: laptop!.env });
   unread.child.stdin.end();
-  await unread.waitFor(": y\n");
+  await unread.waitFor("studio: y\n");
+  while (!existsSync(started)) await new Promise((resolve) => setTimeout(resolve, 50));
   unread.child.stdout.destroy();
   assert.equal(await unread.exited, 141, unread.stderr);
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+  assert.equal(existsSync(stillRan), false, "the command was ended on nas");
   // Interrupted, it ends the command on every device too, at once.
   const interrupted = launchCli(t, ["run", "studio,nas", "--", "echo started; sleep 30"], { env: laptop!.env });
   interrupted.child.stdin.end();
@@ -76,4 +83,20 @@ test("cns run on several devices runs on each at once, and one that refuses or c
   const named = await run(["studio,gone", "--", "echo hi"]);
   assert.deepEqual([named.code, named.stdout], [1, ""]);
   assert.match(named.stderr, /No paired device is saved as gone/);
+
+  // A link that ends during the command ends it there, through the local daemon's link and on a
+  // connection of its own alike, and holds up nothing.
+  const linkEnds = async (stopped: typeof nas) => {
+    const running = launchCli(t, ["run", "studio,nas", "--", `case "$HOME" in */${stopped!.name}) echo started; sleep 30;; esac`], { env: laptop!.env });
+    running.child.stdin.end();
+    await running.waitFor(`${stopped!.name}: started`);
+    const since = Date.now();
+    await stopDaemon(stopped!.state);
+    assert.equal(await running.exited, 1, running.output);
+    assert.ok(Date.now() - since < 10000, "the command ended with the link");
+    return running.stderr;
+  };
+  assert.match(await linkEnds(nas), /^cns: studio: exited 0\ncns: nas: failed: .+\n$/);
+  await stopDaemon(laptop!.state);
+  assert.match(await linkEnds(studio), /^cns: studio: failed: .+\ncns: nas: unreachable: .+\n$/);
 });
