@@ -86,6 +86,9 @@ test("cns run --when-online and --at queue a command on the daemon, which runs i
   const piped = await cli(laptop, ["run", "studio", "--when-online", "--", "cat"], "input");
   assert.equal(piped.code, 1);
   assert.match(piped.stderr, /cns keeps nothing piped to it\. Pass -n to queue it without input/);
+  const several = await cli(laptop, ["run", "--all", "-n", "--when-online", "--", "true"]);
+  assert.equal(several.code, 1);
+  assert.match(several.stderr, /--when-online and --at queue a command for one device: run it once for each, as in cns run studio -n --when-online -- command\./);
   const vague = await cli(laptop, ["run", "studio", "-n", "--at", "6pm", "--", "true"]);
   assert.equal(vague.code, 1);
   assert.match(vague.stderr, /--at takes HH:MM, the next time this device's clock shows it, or a date and time, such as --at 18:30 or --at \d{4}-\d\d-\d\dT18:30/);
