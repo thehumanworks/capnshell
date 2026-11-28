@@ -1,5 +1,6 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, renameSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, renameSync, writeSync, type Stats } from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { configDirectory, isPrivateFile } from "./config.js";
 import { errorMessage } from "./errors.js";
 
@@ -111,17 +112,35 @@ export function auditLog({ file = auditPath(), maxBytes = AUDIT_MAX_BYTES, repor
   };
 }
 
-function readPrivate(file: string): string | undefined {
+/** Open the private file at `file` to read it, or undefined when there is none. */
+function openPrivate(file: string): number | undefined {
   let fd: number;
   try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
-  try {
-    if (!isPrivateFile(fstatSync(fd))) throw notPrivate(file);
-    return readFileSync(fd, "utf8");
-  } finally { closeSync(fd); }
+  if (isPrivateFile(fstatSync(fd))) return fd;
+  closeSync(fd);
+  throw notPrivate(file);
+}
+
+function readPrivate(file: string): string | undefined {
+  const fd = openPrivate(file);
+  if (fd === undefined) return undefined;
+  try { return readFileSync(fd, "utf8"); } finally { closeSync(fd); }
+}
+
+/** The bytes of the open file `fd` from `offset` up to `size`. */
+function bytes(fd: number, offset: number, size: number): Buffer {
+  const data = Buffer.alloc(Math.max(0, size - offset));
+  let length = 0;
+  while (length < data.length) {
+    const got = readSync(fd, data, length, data.length - length, offset + length);
+    if (!got) break;
+    length += got;
+  }
+  return data.subarray(0, length);
 }
 
 const isEntry = (value: unknown): value is AuditEntry => {
@@ -129,12 +148,78 @@ const isEntry = (value: unknown): value is AuditEntry => {
   return typeof entry === "object" && entry !== null && [entry.start, entry.peer, entry.action, entry.target].every((field) => typeof field === "string");
 };
 
-/** The entries of the audit log at `file` and of the one before it, oldest first. A line that is not an entry, such as one cut short, is skipped. */
-export function readAuditLog(file = auditPath()): AuditEntry[] {
-  return [`${file}.1`, file].flatMap((name) => (readPrivate(name) ?? "").split("\n").flatMap((line) => {
+/** The entries in `text`'s lines. A line that is not an entry, such as one cut short, is skipped. */
+function entries(text: string): AuditEntry[] {
+  return text.split("\n").flatMap((line) => {
     try {
       const entry: unknown = JSON.parse(line);
       return isEntry(entry) ? [entry] : [];
     } catch { return []; }
-  }));
+  });
+}
+
+/** The entries of the audit log at `file` and of the one before it, oldest first. */
+export function readAuditLog(file = auditPath()): AuditEntry[] {
+  return [`${file}.1`, file].flatMap((name) => entries(readPrivate(name) ?? ""));
+}
+
+/** How often cns audit --follow looks for new entries. */
+export const FOLLOW_MS = 250;
+
+const same = (a: Stats, b: Stats) => a.ino === b.ino && a.dev === b.dev;
+
+/**
+ * Follow the audit log at `file`, as tail -F does, until `signal` aborts: `each` first gets the
+ * entries readAuditLog would, then, each time there are some, those written since it last looked.
+ * It looks every `intervalMs`, opening the file and reading its size, rather than with fs.watch,
+ * which misses changes on network filesystems, WSL's Windows drives and some macOS setups; opening
+ * it each time also has NFS check it afresh. When the file there is another one (another inode or
+ * device, as after the move to FILE.1 at the size cap, or once removed and created again) or is
+ * shorter than what was read (cut short in place), it is read from its start, after what was
+ * written to the old one since the last look when the old one is FILE.1 now. A last line is held
+ * back until its newline is written.
+ */
+export async function followAuditLog(file: string, each: (entries: AuditEntry[]) => void,
+  { intervalMs = FOLLOW_MS, signal }: { intervalMs?: number; signal?: AbortSignal } = {}): Promise<void> {
+  /** The file read last, how far, and what followed its last newline. */
+  let read: Stats | undefined;
+  let offset = 0;
+  let rest = Buffer.alloc(0);
+  const lines = (data: Buffer) => {
+    const text = Buffer.concat([rest, data]);
+    const end = text.lastIndexOf(0x0a) + 1;
+    rest = Buffer.from(text.subarray(end));
+    return entries(text.subarray(0, end).toString("utf8"));
+  };
+  /** What was written to the file read last since the last look, when that file is FILE.1 now. */
+  const moved = (last: Stats): Buffer => {
+    const fd = openPrivate(`${file}.1`);
+    if (fd === undefined) return Buffer.alloc(0);
+    try {
+      const old = fstatSync(fd);
+      return same(old, last) ? bytes(fd, offset, old.size) : Buffer.alloc(0);
+    } finally { closeSync(fd); }
+  };
+  let found = entries(readPrivate(`${file}.1`) ?? "");
+  for (let first = true; !signal?.aborted; first = false) {
+    const fd = openPrivate(file);
+    if (fd !== undefined) {
+      try {
+        const now = fstatSync(fd);
+        if (read && (!same(now, read) || now.size < offset)) {
+          found = lines(moved(read));
+          // A line the old file ends without never ends.
+          rest = Buffer.alloc(0);
+          offset = 0;
+        }
+        read = now;
+        const data = bytes(fd, offset, now.size);
+        offset += data.length;
+        found = [...found, ...lines(data)];
+      } finally { closeSync(fd); }
+    }
+    if (first || found.length) each(found);
+    found = [];
+    await sleep(intervalMs, undefined, { signal }).catch(() => {});
+  }
 }
