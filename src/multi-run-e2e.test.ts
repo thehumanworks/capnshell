@@ -3,7 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import { stopDaemon } from "./commands/daemon.js";
 import { makePrivateDirectory } from "./config.js";
-import { testDevices } from "./test-support.js";
+import { launchCli, testDevices } from "./test-support.js";
 
 test("cns run on several devices runs on each at once, and one that refuses or cannot be reached stops none of the others", { skip: process.platform === "win32", timeout: 180000 }, async (t) => {
   const devices = await testDevices(t, "cns-multi-run-");
@@ -50,6 +50,22 @@ test("cns run on several devices runs on each at once, and one that refuses or c
   // One device runs as before: no names, no summary, and the command's status.
   const one = await run(["studio", "--", "printf one; exit 5"]);
   assert.deepEqual([one.code, one.stdout, one.stderr], [5, "one", ""]);
+
+  // When nobody reads the output any more, the command ends on every device, as a local one ends on SIGPIPE.
+  const unread = launchCli(t, ["run", "studio,nas", "--", "yes"], { env: laptop!.env });
+  unread.child.stdin.end();
+  await unread.waitFor(": y\n");
+  unread.child.stdout.destroy();
+  assert.equal(await unread.exited, 141, unread.stderr);
+  // Interrupted, it ends the command on every device too, at once.
+  const interrupted = launchCli(t, ["run", "studio,nas", "--", "echo started; sleep 30"], { env: laptop!.env });
+  interrupted.child.stdin.end();
+  await interrupted.waitFor("studio: started");
+  await interrupted.waitFor("nas: started");
+  const sent = Date.now();
+  interrupted.child.kill("SIGINT");
+  assert.equal(await interrupted.exited, 130, interrupted.output);
+  assert.ok(Date.now() - sent < 5000, "the command ended at once");
 
   // A device removed here is left out of --all, and naming it runs nothing anywhere.
   assert.equal((await devices.cli(laptop!, ["peer", "remove", "gone", "--state", laptop!.state])).code, 0);

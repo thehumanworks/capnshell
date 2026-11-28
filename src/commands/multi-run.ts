@@ -1,6 +1,6 @@
 import { RpcTarget } from "capnweb";
 import { AuthError } from "../auth.js";
-import { openDeviceLink } from "../device-link.js";
+import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { ensureIdentity, type Identity } from "../identity.js";
 import type { ExpectedPeer, PeerConfig } from "../options.js";
@@ -99,7 +99,7 @@ export const fleetExitCode = (outcomes: readonly Outcome[]) =>
   outcomes.every((outcome) => outcome.state === "exited" && commandExitCode(outcome.exit) === 0) ? 0 : 1;
 
 async function runOn(device: ExpectedPeer, config: PeerConfig, identity: Identity, stdio: StdioSink, signal: AbortSignal): Promise<Outcome> {
-  let link: Awaited<ReturnType<typeof openDeviceLink>>;
+  let link: DeviceLink;
   try { link = await openDeviceLink(device, identity, signal); }
   catch (error) { return failure(device.name, error, "unreachable"); }
   let closed = false;
@@ -110,6 +110,7 @@ async function runOn(device: ExpectedPeer, config: PeerConfig, identity: Identit
     link.close();
   };
   signal.addEventListener("abort", close, { once: true });
+  if (signal.aborted) close();
   const lines = new PrefixedLines(device.name);
   const { command, cwd, timeoutMs } = config;
   // Only a command that names secrets sends the option, so every other command still runs on a device with an older cns.
