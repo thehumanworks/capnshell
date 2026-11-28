@@ -42,7 +42,8 @@ cns run studio,nas -n -- 'git -C /srv/app status --short'
 cns run --all --timeout 60000 -- 'cns --version'
 ```
 
-- Each line of output starts with `DEVICE: `, on the stream it came from. Then stderr has one
+- Each line of output starts with `DEVICE: `, on the stream it came from. The prefix is cns's
+  own; the rest is the device's output, which can hold escapes as with one device. Then stderr has one
   line per device: `cns: DEVICE: exited N` (or `timed out`), `refused: ...` with the grant to
   ask for, `unreachable: ...` or `failed: ...`.
 - Exit 0 only when the command exited 0 on every device, else 1: read those lines to see which.
