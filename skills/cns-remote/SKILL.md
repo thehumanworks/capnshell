@@ -51,7 +51,7 @@ cns run --all --timeout 60000 -- 'cns --version'
 - `--all` is every paired device, mesh members included. A name that is not paired runs
   nothing anywhere. `--secret` needs the devices named, not `--all`.
 
-## Files: cns cp
+## Files: cns cp and cns open
 
 ```sh
 cns cp ./build.tar.gz studio:/tmp/
@@ -62,6 +62,17 @@ cns cp -r studio:~/photos nas:~/backup/   # device to device, through this one
 
 `cp` needs the `files` grant on each device it uses. A destination that is a directory, or
 ends in `/`, gets the source under its own name. Existing files are overwritten.
+
+To show the user a file from another device on this device's screen, when they ask for that:
+
+```sh
+cns open studio:~/report.pdf   # prints: Copied studio:/home/me/report.pdf to /tmp/cns-open-.../report.pdf; ...
+```
+
+It copies the file into a private temporary folder here and opens it with this device's
+default app. It opens only PDFs, images, audio, video and plain text; another type is refused
+with the `cns cp` to run instead. To read a file yourself, use `cns cp` or `cns run`, not
+`cns open`.
 
 ## A port on the device: cns forward
 

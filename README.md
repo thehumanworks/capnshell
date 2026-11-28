@@ -41,6 +41,7 @@ laptop $ cns shell studio
 | `run DEVICE -- '<command>'` | Execute one shell command and exit with its status; piped stdin is forwarded. `--secret NAME` gives it mesh secrets as variables. |
 | `run DEVICE,DEVICE -- '<command>'`, `run --all -- '<command>'` | Run it on several paired devices at once, each line of output prefixed with its device (see [Several devices at once](#several-devices-at-once)). |
 | `cp SOURCE DEST` | Copy one file to or from a paired device, with the remote side written `DEVICE:PATH`. |
+| `open DEVICE:PATH` | Open a file on a paired device with this device's default app, from a private copy here (see [Opening a file](#opening-a-file)). |
 | `forward DEVICE PORT [--local LOCALPORT]` | Reach a port on localhost on a paired device, such as a database or a dev server: listen on 127.0.0.1 here and carry each connection there (see [Forwarding ports](#forwarding-ports)). |
 | `shell DEVICE [-- '<command>']` | Open an interactive terminal (PTY): a login shell in a session of its own (`shell-1`, `shell-2`, ...), or one command. |
 | `shell DEVICE --name NAME [-- '<command>']` | Start a named PTY session in the background. |
@@ -283,6 +284,18 @@ Without `-r`, a directory is refused. With it, directories are created as needed
 Between two paired devices, `cns` connects to both and the data passes through this device, as `scp -3` does, so this device must be paired with both and the two need not be paired with each other. Within one device (`cns cp -r studio:a studio:b`), one connection serves both ends.
 
 A local path with a colon before any slash would read as remote: write it as `./name:with:colons`. On Windows, a drive letter such as `C:\` is local.
+
+### Opening a file
+
+```sh
+laptop $ cns open studio:~/report.pdf
+Copied studio:/home/me/report.pdf to /tmp/cns-open-a1B2c3/report.pdf; the first cns open a day from now removes it.
+```
+
+`cns open DEVICE:PATH` copies one file with the code `cns cp` uses, so it needs the `files` grant on the device and nothing new there, into a new folder in this device's temporary directory (`$TMPDIR`, else `/tmp`) that only your user can open (`0700`); on Windows, into one in `%TEMP%`, in your profile, which only you, SYSTEM and Administrators can open. The copy is not executable, whatever the source's permissions. cns prints where it is, then opens it with the app this device opens such files with: `open` on macOS, `xdg-open` on Linux (or `gio open` without it), `wslview` in WSL, or else Windows PowerShell's `Invoke-Item` there on the Windows path `wslpath -w` gives, and `Invoke-Item` on Windows. Each `cns open` first removes the folders of copies it made more than a day before; one an app still holds open goes on a later run.
+
+- **Types.** Only PDFs, images, audio, video and plain text open: `.pdf .txt .md .log .json .png .jpg .jpeg .gif .webp .bmp .tif .tiff .heic .heif .avif .mp3 .m4a .aac .wav .flac .ogg .opus .mp4 .m4v .mov .mkv .webm .avi`, in any case. Opening any other file can run it as a program, as a `.exe`, `.bat`, `.vbs` or `.lnk` does on Windows, a `.app`, `.command` or `.jar` on macOS, or a `.desktop` file on Linux, so it is refused before anything is copied, and the message gives the `cns cp` that copies it for you to open yourself.
+- **Errors.** A missing file, a directory and a refused type say what to run instead; a device that does not grant `files` refuses, with exit status 4 and the `cns peer grant` to run there. When nothing here opens files, or the opener fails, the message gives the copy's path to open yourself. `cns open` returns when the opener does; `xdg-open` outside a desktop environment waits for the app, which runs in a process group of its own, so Ctrl-C leaves it open.
 
 ## Forwarding ports
 

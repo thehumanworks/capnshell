@@ -171,6 +171,11 @@ async function oneShot(config: PeerConfig, controller: ConnectionController, id:
         other?.close();
       }
     }
+    case "open": {
+      const [{ remoteSide }, { openCopy }] = await Promise.all([import("./copy.js"), import("./open.js")]);
+      await openCopy(remoteSide(config.expect.name, controller.files(id), await controller.info(id)), config.open!);
+      return 0;
+    }
     case "sessions": {
       const sessions = await controller.ptySessions(id);
       if (config.json) process.stdout.write(JSON.stringify(sessions, null, 2) + "\n");
