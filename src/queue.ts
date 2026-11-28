@@ -195,6 +195,7 @@ export class CommandQueue {
       await running.done;
     } else if (entry.state === "waiting") {
       this.#end(entry, "cancelled", { note: "Cancelled with cns queue cancel before it ran." });
+      if (entry.state === "waiting") throw new Error(`${entry.id} could not be cancelled, as this device's daemon cannot write to ~/.cns/queue; its log says why.`);
     } else {
       throw new Error(`${entry.id} has ended already (${outcome(entry)}), so there is nothing to cancel.`);
     }
@@ -229,17 +230,20 @@ export class CommandQueue {
       .sort((a, b) => a.queuedAt - b.queuedAt)[0];
   }
 
-  /** Run one command. False when the link went away before anything was sent, so it waits for the next one. */
+  /**
+   * Run one command. False when nothing was sent and the device's next command should wait: its link
+   * went away, or how this one ended could not be saved, which would otherwise have it tried again at once.
+   */
   async #run(entry: QueuedCommand): Promise<boolean> {
     // Bound to its key: a device removed, or paired again as another device, never gets it.
-    if (this.#host.paired(entry.publicKey) === undefined) { this.changed(); return true; }
+    if (this.#host.paired(entry.publicKey) === undefined) { this.changed(); return entry.state !== "waiting"; }
     let shell: QueuedShell | undefined;
     try { shell = await this.#host.fork(entry.publicKey); }
     catch (error) {
       // Nothing was sent. A device that does not let this one run commands says so here.
       if (!this.#host.online(entry.publicKey)) return false;
-      this.#end(entry, "failed", { note: errorMessage(error) });
-      return true;
+      this.#end(entry, "failed", { note: printable(errorMessage(error)) });
+      return entry.state !== "waiting";
     }
     if (!shell) return false;
     const forked = shell;
