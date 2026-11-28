@@ -289,6 +289,15 @@ test("a command is bound to its device's key: removed or paired again as another
   const garbled = queue.add({ publicKey: other, command: "true" });
   await eventually(() => stateOf(queue, garbled.id) === "failed", "refused");
   assert.equal(queue.list(garbled.id)[0]!.note, "Refused??[2J by studio");
+
+  // A device that is only busy for now gets it later: when the link is back, or a little later.
+  daemon.refusal = "Too many forked shells; release some first.";
+  const busy = queue.add({ publicKey: other, command: "later" });
+  await eventually(() => daemon.said.some((line) => line.startsWith(`Queued command ${busy.id} waits, as studio said: Too many forked shells`)), "it waits");
+  assert.equal(stateOf(queue, busy.id), "waiting");
+  daemon.refusal = undefined;
+  queue.linked(other);
+  await eventually(() => stateOf(queue, busy.id) === "exited", "it runs once the device can take it");
 });
 
 test("what cns queue shows of a saved command is plain characters, and a file with a device name that cannot be one is not loaded", (t) => {

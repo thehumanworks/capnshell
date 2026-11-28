@@ -21,6 +21,8 @@ export const MAX_FINISHED = 100;
 export const KEEP_FINISHED_MS = 7 * 24 * 60 * 60 * 1000;
 /** What is kept of each stream: its last bytes. */
 export const MAX_OUTPUT_BYTES = 64 * 1024;
+/** A device too busy to fork a shell for a command, as when this device's commands hold all its forks, is asked again this much later, or when its link is back. */
+export const BUSY_RETRY_MS = 15_000;
 /** A timer for --at looks at the clock at least this often, so a sleep or a clock change delays a command by a minute at most. */
 const CLOCK_CHECK_MS = 60_000;
 
@@ -128,8 +130,8 @@ export class CommandQueue {
   /** Running commands, by id: ending one releases its shell, which ends it on the device. */
   #running = new Map<string, { cancel(): void; done: Promise<void> }>();
   #timer: ReturnType<typeof setTimeout> | undefined;
-  /** Devices, by key, whose link is up but not yet settled: a timer runs their commands once it is. */
-  #settling = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Devices, by key, whose commands wait for their link to settle, or for the device to be less busy, by a timer. */
+  #waking = new Map<string, ReturnType<typeof setTimeout>>();
   #stopped = false;
   constructor(host: QueueHost) { this.#host = host; }
 
@@ -152,8 +154,8 @@ export class CommandQueue {
   stop(): void {
     this.#stopped = true;
     clearTimeout(this.#timer);
-    for (const timer of this.#settling.values()) clearTimeout(timer);
-    this.#settling.clear();
+    for (const timer of this.#waking.values()) clearTimeout(timer);
+    this.#waking.clear();
   }
 
   /** The daemon's standing link to the device with this key has answered: run what waits for it. */
@@ -234,7 +236,7 @@ export class CommandQueue {
       for (let next = this.#next(publicKey); next && !this.#stopped; next = this.#next(publicKey)) {
         const settled = this.#host.settledAt(publicKey);
         if (settled === undefined) break;
-        if (settled > Date.now()) { this.#settle(publicKey, settled); break; }
+        if (settled > Date.now()) { this.#wake(publicKey, settled); break; }
         if (!await this.#run(next)) break;
       }
     } catch (error) {
@@ -244,12 +246,12 @@ export class CommandQueue {
     }
   }
 
-  /** Look again at `at`, when the device's link will have settled. */
-  #settle(publicKey: string, at: number): void {
-    clearTimeout(this.#settling.get(publicKey));
-    const timer = setTimeout(() => { this.#settling.delete(publicKey); void this.#pump(publicKey); }, at - Date.now());
+  /** Run the device's commands again at `at`. */
+  #wake(publicKey: string, at: number): void {
+    clearTimeout(this.#waking.get(publicKey));
+    const timer = setTimeout(() => { this.#waking.delete(publicKey); void this.#pump(publicKey); }, at - Date.now());
     timer.unref?.();
-    this.#settling.set(publicKey, timer);
+    this.#waking.set(publicKey, timer);
   }
 
   #next(publicKey: string): QueuedCommand | undefined {
@@ -266,8 +268,14 @@ export class CommandQueue {
     let shell: QueuedShell | undefined;
     try { shell = await this.#host.fork(entry.publicKey); }
     catch (error) {
-      // Nothing was sent. A device that does not let this one run commands says so here.
+      // Nothing was sent. A device that does not let this one run commands says so here; one that
+      // is busy for now gets it later.
       if (!this.#online(entry.publicKey)) return false;
+      if (/^Too many /.test(errorMessage(error))) {
+        this.#host.say(`Queued command ${entry.id} waits, as ${entry.device} said: ${refusal(error, entry.device)} It is tried again in ${BUSY_RETRY_MS / 1000} seconds.`);
+        this.#wake(entry.publicKey, Date.now() + BUSY_RETRY_MS);
+        return false;
+      }
       this.#end(entry, "failed", { note: refusal(error, entry.device) });
       return entry.state !== "waiting";
     }
