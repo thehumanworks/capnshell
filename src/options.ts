@@ -8,7 +8,7 @@ import { parseSwitchKey } from "./switcher.js";
 import type { CopyRequest } from "./commands/copy.js";
 import { printable } from "./errors.js";
 
-const roles = ["run", "shell", "cp", "sessions", "keys", "screen", "kill"] as const;
+const roles = ["run", "shell", "cp", "open", "sessions", "keys", "screen", "kill"] as const;
 /** Commands that address one named PTY session. */
 const sessionRoles = new Set<PeerRole>(["keys", "screen", "kill"]);
 type PeerRole = typeof roles[number];
@@ -132,6 +132,8 @@ export interface PeerConfig {
   copy?: CopyRequest;
   /** For cp between two paired devices: the destination, which `expect`, the source, is not. */
   copyTo?: ExpectedPeer;
+  /** For open: the file's path on the device, as typed after DEVICE:. */
+  open?: string;
 }
 
 export function isLoopback(host: string): boolean {
@@ -317,6 +319,7 @@ export function addPeerCommands(
     run: "Execute one shell command on a paired device, or on several at once, and exit with its status",
     shell: "Open an interactive terminal (PTY) on a paired device, or start a named session",
     cp: "Copy files or directories between this device and a paired device, or between two paired devices",
+    open: "Open a file on a paired device with this device's default app, from a private copy here",
     sessions: "List a paired device's named PTY sessions, or without a device, every paired device's",
     keys: "Send keys to a named PTY session",
     screen: "Print a named PTY session's screen, optionally once it shows some text",
@@ -328,7 +331,7 @@ export function addPeerCommands(
     if (role === "sessions" || sessionRoles.has(role)) {
       command.addHelpText("after", "\nNamed sessions run on the device in processes of their own: they survive this command, reconnects\nand restarts of its daemon, and end when they are killed, their program exits, --timeout passes or\nthe device reboots (on Windows, also when its daemon stops). A session whose program has ended\nkeeps its final screen for an hour, or until a new session needs its place. Start one with\ncns shell DEVICE --name NAME.");
     }
-    if (role !== "cp") command.addOption(deviceOption());
+    if (role !== "cp" && role !== "open") command.addOption(deviceOption());
     if (sessionRoles.has(role)) command.addOption(new Option("-s, --session <name>", "The session, in place of the NAME argument").argParser(naming("session", "a session's name")));
     if (role === "run" || role === "shell") {
       command.addOption(new Option("-w, --cwd <path>", "Absolute working directory on the device").env("CNS_CWD"))
@@ -426,6 +429,15 @@ export function addPeerCommands(
         const config = resolveOptions(role, command, (from ?? to)!.target);
         if (from && to && to.target !== from.target) return run({ ...config, copy, copyTo: resolvePeer(to.target) });
         return run({ ...config, copy });
+      });
+    } else if (role === "open") {
+      command.usage("[options] <device:path>").argument("<file>", "The file, written DEVICE:PATH")
+        .addHelpText("after", "\nA relative or ~/ PATH starts at the remote user's home. The file is copied, with the files grant\ncns cp uses, into a new private folder in this device's temporary directory, and opened with the\napp this device opens such files with: open on macOS, xdg-open (or gio) on Linux, wslview or\nWindows PowerShell's Invoke-Item in WSL and on Windows. The copy's path is printed, and the first\ncns open a day later removes it. Only these types open, as their apps show them rather than run\nthem; for any other file, copy it with cns cp and open it yourself:\n  .pdf .txt .md .log .json .png .jpg .jpeg .gif .webp .bmp .tif .tiff .heic .heif .avif\n  .mp3 .m4a .aac .wav .flac .ogg .opus .mp4 .m4v .mov .mkv .webm .avi\nExamples: cns open studio:~/report.pdf    cns open nas:/srv/photos/cat.jpg");
+      command.action((file: string) => {
+        const remote = splitRemote(file);
+        if (!remote) throw new Error("open opens a file on a paired device: cns open DEVICE:PATH, such as cns open studio:~/report.pdf.");
+        if (remote.target.includes(",")) throw new Error("open opens one file from one device: cns open DEVICE:PATH, once for each device.");
+        return run({ ...resolveOptions(role, command, remote.target), open: remote.path });
       });
     } else if (role === "sessions") {
       command.usage("[device] [options]").argument("[device]", `${device}; without one, every paired device`)
