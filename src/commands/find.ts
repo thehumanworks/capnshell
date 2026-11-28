@@ -32,7 +32,7 @@ const MAX_GLOB = 1024;
 
 export interface FindOptions { in?: string; timeout?: string; json?: boolean }
 export interface Match { device: string; path: string; size: number; mtimeMs: number }
-type Searched = { device: string; state: "found"; matches: Match[]; cut: boolean } | Exclude<Outcome, { state: "exited" }>;
+export type Searched = { device: string; state: "found"; matches: Match[]; cut: boolean } | Exclude<Outcome, { state: "exited" }>;
 
 const timeoutSchema = z.string().regex(/^\d+$/, "--timeout requires an integer.").transform(Number).pipe(z.int().min(1).max(MAX_TIMEOUT_MS));
 // A device chose these: take only what a listing needs, and only values it can show.
@@ -104,7 +104,7 @@ async function searchOn(device: ExpectedPeer, identity: Identity, glob: string, 
     return { device: device.name, state: "found", ...found };
   } catch (error) {
     if (!signal.aborted) return failure(device.name, error, linked ? "failed" : "unreachable") as Searched;
-    const within = timeoutMs < 1000 ? `${timeoutMs} ms` : `${Math.round(timeoutMs / 1000)} seconds`;
+    const within = timeoutMs % 1000 ? `${timeoutMs} ms` : `${timeoutMs / 1000} second${timeoutMs === 1000 ? "" : "s"}`;
     return linked
       ? { device: device.name, state: "failed", reason: `no answer within ${within}. Search one folder with --in PATH, or wait longer with --timeout ${Math.max(timeoutMs * 3, 30_000)}.` }
       : { device: device.name, state: "unreachable", reason: `no answer within ${within}` };
@@ -112,22 +112,36 @@ async function searchOn(device: ExpectedPeer, identity: Identity, glob: string, 
 }
 
 /** A size as ls -lh writes it: bytes, or K, M, G and T of 1024. */
-export function shortSize(bytes: number): string {
+function shortSize(bytes: number): string {
   let value = bytes;
   let unit = 0;
   while (value >= 1024 && unit < 4) { value /= 1024; unit++; }
   return unit ? `${value < 10 ? value.toFixed(1) : Math.round(value)}${"KMGT"[unit - 1]}` : String(bytes);
 }
 
-/** The matches as a table: when each changed, in UTC, its size, and DEVICE:PATH, quoted for this device's shell only where it must be. */
-export function formatMatches(matches: readonly Match[], shell: "bash" | "pwsh" = process.platform === "win32" ? "pwsh" : "bash"): string {
-  const rows = matches.map((match) => [
-    new Date(match.mtimeMs).toISOString().slice(0, 16).replace("T", " "), shortSize(match.size),
-    // A device chose the path: each character shows as itself.
-    quote(shell, strictlyPrintable(`${match.device}:${match.path}`)),
-  ]);
-  const width = Math.max(4, ...rows.map((row) => row[1]!.length));
-  return [["MODIFIED (UTC)", "SIZE", "FILE"], ...rows].map(([date, size, file]) => `${date!.padEnd(16)}  ${size!.padStart(width)}  ${file}`).join("\n");
+/**
+ * What cns find prints once each device is done: the matches, newest first, as a table or with
+ * `json` one object per line; on stderr a line for each device that was cut short, refused, could
+ * not be reached, did not answer in time or was `skipped`; and the exit status.
+ */
+export function report(searched: readonly Searched[], { pattern, json = false, skipped = [], shell = process.platform === "win32" ? "pwsh" : "bash" }:
+  { pattern: string; json?: boolean; skipped?: readonly string[]; shell?: "bash" | "pwsh" }): { stdout: string; stderr: string; code: number } {
+  const all = searched.flatMap((result) => result.state === "found" ? result.matches : [])
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || (a.device < b.device ? -1 : a.device > b.device ? 1 : a.path < b.path ? -1 : 1));
+  const shown = all.slice(0, ALL_MATCHES);
+  // A device chose each path: every character shows as itself, and it is quoted only where this shell needs it.
+  const rows = shown.map((match) => [new Date(match.mtimeMs).toISOString().slice(0, 16).replace("T", " "), shortSize(match.size), quote(shell, strictlyPrintable(`${match.device}:${match.path}`))]);
+  const width = Math.max(4, ...rows.map(([, size]) => size!.length));
+  const lines = json ? shown.map((match) => printableJson({ device: match.device, path: match.path, size: match.size, mtime: new Date(match.mtimeMs).toISOString() }))
+    : [["MODIFIED (UTC)", "SIZE", "FILE"], ...rows].map(([date, size, file]) => `${date!.padEnd(16)}  ${size!.padStart(width)}  ${file}`);
+  const notes = searched.flatMap((result) => result.state !== "found" ? [summaryLine(result)]
+    : result.cut ? [`cns: ${result.device}: more than ${DEVICE_MATCHES} files match; these are the first ${DEVICE_MATCHES} found there. Give more of the name, or search one folder with --in PATH.`] : []);
+  for (const device of skipped) notes.push(`cns: ${device}: not searched: it does not let this device use its files; cns doctor ${device} checks what it grants now.`);
+  if (all.length > ALL_MATCHES) notes.push(`cns: more than ${ALL_MATCHES} files match; these are the ${ALL_MATCHES} newest. Give more of the name, name the devices, or search one folder with --in PATH.`);
+  const answered = searched.filter((result) => result.state === "found");
+  if (answered.length && !all.length) notes.push(strictlyPrintable(`cns: no file named like ${pattern} on ${answered.map((result) => result.device).join(", ")}.`));
+  const text = (each: readonly string[]) => each.length ? each.join("\n") + "\n" : "";
+  return { stdout: shown.length ? text(lines) : "", stderr: text(notes), code: answered.length === searched.length ? 0 : 1 };
 }
 
 /** Run cns find and return its exit status: 0 when every device searched answered, else 1. */
@@ -135,27 +149,16 @@ export async function find(pattern: string, names: readonly string[], options: F
   const glob = namePattern(pattern);
   const timeoutMs = options.timeout === undefined ? FIND_TIMEOUT_MS : timeoutSchema.parse(options.timeout);
   const paired = severalDevices(names);
+  if (!paired.length) throw new Error("No paired devices to search. Pair with one first: cns pair.");
   // Unless named, a device that does not let this one use its files, as saved here, is not asked.
   const devices = names.length ? paired : paired.filter((device) => device.outgoing.includes("files"));
-  if (!paired.length) throw new Error("No paired devices to search. Pair with one first: cns pair.");
   if (!devices.length) throw new Error("No paired device lets this one use its files; cns peers shows what each grants. To allow it, run on one: cns peer grant NAME files, with this device's name there.");
   const { identity } = ensureIdentity();
   await secureReady();
   const searched = await atOnce(devices, (device) => searchOn(device, identity, glob, options.in ?? "~", timeoutMs));
-  const all = searched.flatMap((result) => result.state === "found" ? result.matches : [])
-    .sort((a, b) => b.mtimeMs - a.mtimeMs || (a.device < b.device ? -1 : a.device > b.device ? 1 : a.path < b.path ? -1 : 1));
-  const shown = all.slice(0, ALL_MATCHES);
-  if (options.json) {
-    if (shown.length) process.stdout.write(shown.map((match) => printableJson({ device: match.device, path: match.path, size: match.size, mtime: new Date(match.mtimeMs).toISOString() })).join("\n") + "\n");
-  } else if (shown.length) process.stdout.write(formatMatches(shown) + "\n");
-  const notes = searched.flatMap((result) => result.state !== "found" ? [summaryLine(result)]
-    : result.cut ? [`cns: ${result.device}: more than ${DEVICE_MATCHES} files match; these are the first ${DEVICE_MATCHES} found there. Give more of the name, or search one folder with --in PATH.`] : []);
-  for (const device of paired.filter((each) => !devices.includes(each))) {
-    notes.push(`cns: ${device.name}: not searched: it does not let this device use its files; cns doctor ${device.name} checks what it grants now.`);
-  }
-  if (all.length > ALL_MATCHES) notes.push(`cns: more than ${ALL_MATCHES} files match; these are the ${ALL_MATCHES} newest. Give more of the name, name the devices, or search one folder with --in PATH.`);
-  const answered = searched.filter((result) => result.state === "found");
-  if (answered.length && !all.length) notes.push(`cns: no file named like ${strictlyPrintable(pattern)} on ${answered.map((result) => result.device).join(", ")}.`);
-  if (notes.length) process.stderr.write(notes.join("\n") + "\n");
-  return answered.length === searched.length ? 0 : 1;
+  const skipped = paired.filter((device) => !devices.includes(device)).map((device) => device.name);
+  const { stdout, stderr, code } = report(searched, { pattern, json: options.json, skipped });
+  process.stdout.write(stdout);
+  process.stderr.write(stderr);
+  return code;
 }
