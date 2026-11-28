@@ -142,6 +142,8 @@ export class CommandQueue {
   #timer: ReturnType<typeof setTimeout> | undefined;
   /** Devices, by key, whose commands wait for their link to settle, or for the device to be less busy, by a timer. */
   #waking = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Commands, by id, whose device said it was busy: the log says so once for each, not at every try. */
+  #saidBusy = new Set<string>();
   #stopped = false;
   constructor(host: QueueHost) { this.#host = host; }
 
@@ -286,7 +288,10 @@ export class CommandQueue {
       // is busy for now gets it later.
       if (!this.#online(entry.publicKey)) return false;
       if (/^Too many /.test(errorMessage(error))) {
-        this.#host.say(`Queued command ${entry.id} waits, as ${entry.device} said: ${refusal(error, entry.device)} It is tried again in ${BUSY_RETRY_MS / 1000} seconds.`);
+        if (!this.#saidBusy.has(entry.id)) {
+          this.#saidBusy.add(entry.id);
+          this.#host.say(`Queued command ${entry.id} waits, as ${entry.device} said: ${refusal(error, entry.device)} It is tried again every ${BUSY_RETRY_MS / 1000} seconds, and when the link is back.`);
+        }
         this.#wake(entry.publicKey, Date.now() + BUSY_RETRY_MS);
         return false;
       }
@@ -339,6 +344,7 @@ export class CommandQueue {
   }
 
   #end(entry: QueuedCommand, state: Exclude<QueuedCommand["state"], "waiting" | "running">, fields: Partial<QueuedCommand>): void {
+    this.#saidBusy.delete(entry.id);
     try { this.#save(entry, { state, endedAt: Date.now(), ...fields }); }
     catch (error) { this.#host.say(`Queued command ${entry.id}: cannot save how it ended (${outcome({ ...entry, state, ...fields })}): ${errorMessage(error)}`); return; }
     this.#host.say(`Queued command ${entry.id} for ${entry.device}: ${outcome(entry)}${entry.note && state !== "exited" ? `. ${entry.note}` : "."}`);

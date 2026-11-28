@@ -45,8 +45,11 @@ class Daemon implements QueueHost {
     this.linked.delete(publicKey);
     for (const release of this.#releases.get(publicKey) ?? []) release("lost");
   }
+  /** Shells asked for over an up link, refused or not. */
+  forks = 0;
   async fork(publicKey: string): Promise<QueuedShell | undefined> {
     if (!this.linked.has(publicKey)) return undefined;
+    this.forks++;
     if (this.refusal) throw new Error(this.refusal);
     this.forking?.(publicKey);
     let release!: (how: "lost" | "released") => void;
@@ -307,6 +310,14 @@ test("a command is bound to its device's key: removed or paired again as another
   const busy = queue.add({ publicKey: other, command: "later" });
   await eventually(() => daemon.said.some((line) => line.startsWith(`Queued command ${busy.id} waits, as studio said: Too many forked shells`)), "it waits");
   assert.equal(stateOf(queue, busy.id), "waiting");
+  // Asked again and still busy, it says so once: a device that stays busy does not fill the log.
+  const asked = daemon.forks;
+  for (let again = 1; again <= 2; again++) {
+    queue.linked(other);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(daemon.forks, asked + again, "asked again");
+  }
+  assert.equal(daemon.said.filter((line) => line.startsWith(`Queued command ${busy.id} waits`)).length, 1, daemon.said.join("\n"));
   daemon.refusal = undefined;
   queue.linked(other);
   await eventually(() => stateOf(queue, busy.id) === "exited", "it runs once the device can take it");
