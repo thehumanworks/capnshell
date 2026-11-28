@@ -3,7 +3,7 @@ import test from "node:test";
 import manifest from "../package.json" with { type: "json" };
 import { infoSchema } from "./commands/connect-device.js";
 import { localShellInfo } from "./shell.js";
-import { behindHint, CNS_VERSION, compareVersions, daemonDrift, describeVersion, reportedVersion, restartAdvice, sessionsHint, versionOrder, type RestartFacts } from "./version.js";
+import { behindHint, CNS_VERSION, compareVersions, daemonDrift, describeVersion, reportedVersion, restartAdvice, restartFixes, sessionsHint, versionOrder, type RestartFacts } from "./version.js";
 
 test("this cns's version is package.json's, and its handshake reports it", () => {
   assert.equal(CNS_VERSION, manifest.version);
@@ -73,10 +73,11 @@ test("the advice fits how the daemon runs", () => {
     // A drop-in that replaces ExecStart wins over the unit file, so it comes first whoever owns the unit.
     ["a drop-in runs another cns", { installed: { kind: "systemd", managedByNix: true, runsThis: true, overrides: ["/run/user/1000/systemd/user/cns.service.d/90-recover-daemon.conf"] } },
       "The drop-in /run/user/1000/systemd/user/cns.service.d/90-recover-daemon.conf replaces the service's command with another cns, so every restart brings that one back. " +
-      `Delete the file or its ExecStart lines, run systemctl --user daemon-reload, then cns daemon restart. ${ends}`],
+      "Run: rm /run/user/1000/systemd/user/cns.service.d/90-recover-daemon.conf && systemctl --user daemon-reload && cns daemon restart " +
+      `(if it sets more than ExecStart, delete only the ExecStart lines instead of rm). ${ends}`],
     ["two drop-ins run another cns", { service: true, installed: { kind: "systemd", managedByNix: false, runsThis: false, overrides: ["/a.conf", "/b.conf"] } },
       "The drop-ins /a.conf, /b.conf replace the service's command with another cns, so every restart brings that one back. " +
-      `Delete the files or their ExecStart lines, run systemctl --user daemon-reload, then cns daemon restart. ${ends}`],
+      `Run: rm /a.conf /b.conf && systemctl --user daemon-reload && cns daemon restart (if they set more than ExecStart, delete only the ExecStart lines instead of rm). ${ends}`],
     ["no drop-in runs another cns", { installed: { kind: "systemd", managedByNix: false, runsThis: true, overrides: [] } },
       `Restart it: cns daemon restart. ${ends}`],
     ["a service cns did not install", { service: true },
@@ -95,6 +96,31 @@ test("the advice fits how the daemon runs", () => {
   // A daemon that says it does not keep them, under a systemd unit an older cns wrote: cns up --install writes the unit that keeps them.
   assert.equal(advice({ service: true, keepsSessions: false, installed: { kind: "systemd", managedByNix: false, runsThis: true } }),
     `Restart it: cns daemon restart. ${ends} Its systemd unit, from an older cns, stops them with the daemon: cns up --install writes it again, so that they keep running.`);
+});
+
+test("cns doctor --fix restarts only an older daemon that the restart puts on this cns without ending a named session", () => {
+  const fixes = (facts: Omit<Parameters<typeof restartFixes>[0], "platform">) => restartFixes({ version: "1.2.0", keepsSessions: true, ...facts, platform: "linux" }, "1.4.0");
+  const systemd = { kind: "systemd" as const, managedByNix: false, runsThis: true };
+  const table: Array<[string, Omit<Parameters<typeof restartFixes>[0], "platform">, boolean]> = [
+    ["started by cns up", { service: false }, true],
+    ["cns up --install's service, this executable", { service: true, installed: systemd }, true],
+    ["Home Manager's service, this executable", { service: true, installed: { ...systemd, managedByNix: true } }, true],
+    ["started by cns up beside a service of this executable", { service: false, installed: { ...systemd, kind: "launchd" } }, true],
+    ["sessions that end, but none runs", { service: false, keepsSessions: false, sessions: [] }, true],
+    // Left to a person: the restart would bring back the old cns, or could not start the daemon again.
+    ["a service of another executable: cns up --install", { service: true, installed: { ...systemd, runsThis: false } }, false],
+    ["a drop-in that pins another cns", { service: true, installed: { ...systemd, overrides: ["/run/user/1000/systemd/user/cns.service.d/90-recover-daemon.conf"] } }, false],
+    ["a service manager cns did not install", { service: true }, false],
+    ["too old to say how it runs", {}, false],
+    // Left to a person: named sessions would end, or might.
+    ["named sessions that would end", { service: false, keepsSessions: false, sessions: ["agent-1"] }, false],
+    ["too old to say what would end", { service: false, keepsSessions: false }, false],
+    // Never a downgrade, and nothing to do for a daemon on this cns.
+    ["a newer daemon", { service: false, version: "1.5.0" }, false],
+    ["a daemon on this cns", { service: false, version: "1.4.0" }, false],
+    ["a daemon too old to report its version", { service: false, version: undefined }, false],
+  ];
+  for (const [situation, facts, expected] of table) assert.equal(fixes(facts), expected, situation);
 });
 
 test("a daemon that does not keep its named sessions says why, and what would keep them", () => {

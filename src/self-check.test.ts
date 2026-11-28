@@ -67,3 +67,28 @@ test("a daemon on another version is a warning that says what to run, not a prob
   const current = selfCheck({ ...base, daemon: daemon() });
   assert.ok(!current.report.warnings.some((warning) => /The daemon runs/.test(warning)));
 });
+
+test("lingering off for its systemd user service is a warning that names the command, not a problem", () => {
+  const off = selfCheck({ ...base, daemon: daemon(), linger: { user: "alice", enabled: false } });
+  assert.equal(off.exitCode, 0);
+  assert.deepEqual(off.report.problems, []);
+  assert.ok(off.lines.includes("Warning: systemd stops user services when you log out, so the daemon stops with your last session. To keep it running without a login, run: loginctl enable-linger alice"), off.lines.join("\n"));
+  for (const linger of [{ user: "alice", enabled: true }, undefined]) {
+    assert.ok(!selfCheck({ ...base, daemon: daemon(), ...linger ? { linger } : {} }).report.warnings.some((warning) => /enable-linger/.test(warning)));
+  }
+});
+
+test("a nix profile's cns ahead of another on PATH is a warning that names the command", () => {
+  const warned = (onPath: string[]) => selfCheck({ ...base, daemon: daemon(), onPath }).report.warnings.find((warning) => /nix profile/.test(warning));
+  assert.equal(warned(["/home/alice/.nix-profile/bin/cns", "/home/alice/.local/share/mise/shims/cns"]),
+    "A shell here runs /home/alice/.nix-profile/bin/cns, a nix profile install, before /home/alice/.local/share/mise/shims/cns on PATH. " +
+    "If that install is left over, remove it: nix profile remove capnshell (nix profile list shows the name it has there).");
+  for (const profile of ["/home/alice/.local/state/nix/profile/bin/cns", "/nix/var/nix/profiles/default/bin/cns", "/nix/var/nix/profiles/per-user/alice/profile/bin/cns"]) {
+    assert.ok(warned([profile, "/usr/local/bin/cns"]), profile);
+  }
+  // A nix profile's cns that is the only one, or comes after another, shadows nothing; nor do other Nix installs.
+  assert.equal(warned(["/home/alice/.nix-profile/bin/cns"]), undefined);
+  assert.equal(warned(["/usr/local/bin/cns", "/home/alice/.nix-profile/bin/cns"]), undefined);
+  assert.equal(warned(["/etc/profiles/per-user/alice/bin/cns", "/run/current-system/sw/bin/cns"]), undefined);
+  assert.equal(warned([]), undefined);
+});
