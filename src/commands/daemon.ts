@@ -100,12 +100,15 @@ export function stateRemoval(error: unknown, platform: NodeJS.Platform = process
   return code === "EPERM" && platform === "win32" ? "going" : undefined;
 }
 
-export async function removeOwnedState(file: string, token: string): Promise<void> {
+/** Remove the state file at `file` while it holds `token`, never once another daemon has written its own. Returns whether no state with `token` is left. */
+export async function removeOwnedState(file: string, token: string): Promise<boolean> {
   try {
-    if ((await readState(file)).token === token) await unlink(file);
+    if ((await readState(file)).token !== token) return false;
+    await unlink(file);
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
   }
+  return true;
 }
 
 function processExists(pid: number): boolean {
@@ -172,12 +175,10 @@ export async function staleState(statePath?: string, options: { ignorePid?: bool
   return { pid: state.pid, token: state.token };
 }
 
-/** Remove the state file of a daemon that crashed (staleState), and only that file. Returns whether it was removed. */
+/** Remove the state file of a daemon that crashed (staleState), and only while it holds that daemon's token. Returns whether it is gone. */
 export async function removeStaleState(statePath?: string, options: { ignorePid?: boolean } = {}): Promise<boolean> {
   const state = await staleState(statePath, options);
-  if (!state) return false;
-  await removeOwnedState(daemonStatePath(statePath), state.token);
-  return true;
+  return !!state && await removeOwnedState(daemonStatePath(statePath), state.token);
 }
 
 /** Where the daemon listens, and its state file: by default ~/.cns/daemon.json. */
