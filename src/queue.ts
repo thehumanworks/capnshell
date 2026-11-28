@@ -50,8 +50,6 @@ const queuedSchema = z.object({
   note: z.string().optional(),
   stdout: z.string().optional(),
   stderr: z.string().optional(),
-  /** Bytes of each stream that came before what was kept. */
-  dropped: z.object({ stdout: z.number(), stderr: z.number() }).optional(),
 });
 export type QueuedCommand = z.infer<typeof queuedSchema>;
 
@@ -88,23 +86,23 @@ export interface QueueHost {
 /** Keeps the last MAX_OUTPUT_BYTES of each stream. */
 class TailSink extends RpcTarget implements ExecSink {
   #kept = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
-  #dropped = { stdout: 0, stderr: 0 };
+  #cut = { stdout: false, stderr: false };
   output(stream: "stdout" | "stderr", data: Uint8Array): void {
     if (stream !== "stdout" && stream !== "stderr") return;
     const both = Buffer.concat([this.#kept[stream], data]);
     const cut = Math.max(0, both.length - MAX_OUTPUT_BYTES);
-    this.#dropped[stream] += cut;
+    if (cut) this.#cut[stream] = true;
     this.#kept[stream] = both.subarray(cut);
   }
   /** What was kept, as text; after a cut it starts at a whole UTF-8 character. */
-  result(): Pick<QueuedCommand, "stdout" | "stderr" | "dropped"> {
+  result(): Pick<QueuedCommand, "stdout" | "stderr"> {
     const text = (stream: "stdout" | "stderr") => {
       const kept = this.#kept[stream];
       let start = 0;
-      while (this.#dropped[stream] && start < 3 && (kept[start]! & 0xc0) === 0x80) start++;
+      while (this.#cut[stream] && start < 3 && (kept[start]! & 0xc0) === 0x80) start++;
       return kept.subarray(start).toString("utf8");
     };
-    return { stdout: text("stdout"), stderr: text("stderr"), ...this.#dropped.stdout || this.#dropped.stderr ? { dropped: { ...this.#dropped } } : {} };
+    return { stdout: text("stdout"), stderr: text("stderr") };
   }
 }
 
@@ -151,8 +149,10 @@ export class CommandQueue {
   start(): void {
     for (const id of queueFiles.names()) {
       let entry: QueuedCommand;
-      try { entry = { ...queuedSchema.parse(JSON.parse(queueFiles.read(id) ?? "null")), id }; }
-      catch (error) { this.#host.say(`Queued command ${id} cannot be read, so it is left as it is: ${errorMessage(error)}`); continue; }
+      try {
+        entry = queuedSchema.parse(JSON.parse(queueFiles.read(id) ?? "null"));
+        if (entry.id !== id) throw new Error(`it holds the command with the ID ${entry.id}`);
+      } catch (error) { this.#host.say(`Queued command ${id} cannot be read, so it is left as it is: ${errorMessage(error)}`); continue; }
       this.#entries.set(id, entry);
       if (entry.state === "running") this.#end(entry, "interrupted", { note: STOPPED });
     }
@@ -173,7 +173,11 @@ export class CommandQueue {
   /** The daemon's standing link to the device with this key has answered: run what waits for it. */
   linked(publicKey: string): void { void this.#pump(publicKey); }
 
-  /** Pairings changed: a waiting command whose key is no longer paired here, as after cns peer remove or pairing again as another device, is cancelled. */
+  /**
+   * Pairings changed: a waiting command whose key is no longer paired here, as after cns peer
+   * remove or pairing again as another device, is cancelled. Called at start and when the daemon
+   * forgets a device; each command's key is checked again just before it is sent.
+   */
   changed(): void {
     for (const entry of this.#entries.values()) {
       if (entry.state !== "waiting" || this.#host.paired(entry.publicKey) !== undefined) continue;
@@ -205,8 +209,6 @@ export class CommandQueue {
 
   /** Every command, oldest first, without output; or the one with `id`, with its output. */
   list(id?: string): QueuedCommand[] {
-    this.changed();
-    this.#prune();
     if (id !== undefined) return [{ ...this.#get(id) }];
     return [...this.#entries.values()].sort((a, b) => a.queuedAt - b.queuedAt).map(({ stdout: _stdout, stderr: _stderr, ...entry }) => entry);
   }

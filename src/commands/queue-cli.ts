@@ -93,8 +93,9 @@ export function details(entry: QueuedCommand): string {
   for (const stream of ["stdout", "stderr"] as const) {
     const text = entry[stream];
     if (text === undefined) continue;
-    const dropped = entry.dropped?.[stream] ? ` (the last ${MAX_OUTPUT_BYTES / 1024} KiB; ${entry.dropped[stream]} bytes before it were not kept)` : "";
-    lines.push(`--- ${stream}${dropped}${text ? "" : ": none"}`);
+    // Only so much is kept: a stream that reached it says so.
+    const cut = Buffer.byteLength(text) > MAX_OUTPUT_BYTES - 4 ? ` (only its last ${MAX_OUTPUT_BYTES / 1024} KiB are kept)` : "";
+    lines.push(`--- ${stream}${cut}${text ? "" : ": none"}`);
     if (text) lines.push(text.replace(/\n$/, ""));
   }
   return lines.join("\n") + "\n";

@@ -268,6 +268,7 @@ test("a command is bound to its device's key: removed or paired again as another
   const other = daemon.device("studio");
   daemon.linked.add(other);
   queue.linked(other);
+  assert.equal(stateOf(queue, queued.id), "waiting", "cns queue only reads: the daemon cancels it when it forgets the device");
   queue.changed();
   const entry = queue.list(queued.id)[0]!;
   assert.equal(entry.state, "cancelled");
@@ -296,7 +297,7 @@ test("a command is bound to its device's key: removed or paired again as another
   const refused = queue.add({ publicKey: other, command: "true" });
   await eventually(() => stateOf(queue, refused.id) === "failed", "refused");
   assert.equal(queue.list(refused.id)[0]!.note, "Permission denied: shell not granted to laptop. To allow it, run on studio: cns peer grant laptop shell");
-  daemon.refusal = "Refused‮\u001b[2J by studio";
+  daemon.refusal = "Refused\u202e\u001b[2J by studio";
   const garbled = queue.add({ publicKey: other, command: "true" });
   await eventually(() => stateOf(queue, garbled.id) === "failed", "refused");
   assert.equal(queue.list(garbled.id)[0]!.note, "Refused??[2J by studio");
@@ -311,15 +312,17 @@ test("a command is bound to its device's key: removed or paired again as another
   await eventually(() => stateOf(queue, busy.id) === "exited", "it runs once the device can take it");
 });
 
-test("what cns queue shows of a saved command is plain characters, and a file with a device name that cannot be one is not loaded", (t) => {
+test("what cns queue shows of a saved command is plain characters, and a file with a device name that cannot be one, or another command's ID, is not loaded", (t) => {
   const { daemon, start } = setup(t);
   const studio = daemon.device("studio");
   const saved = { id: "0123abcd", device: "studio", publicKey: studio, command: "true", queuedAt: Date.now(), state: "waiting" };
-  queueFiles.create("0123abcd", JSON.stringify({ ...saved, device: "stu‮dio" }));
+  queueFiles.create("0123abcd", JSON.stringify({ ...saved, device: "stu\u202edio" }));
+  queueFiles.create("89abcdef", JSON.stringify(saved));
   const queue = start();
   assert.deepEqual(queue.list(), []);
   assert.ok(daemon.said.some((line) => line.startsWith("Queued command 0123abcd cannot be read, so it is left as it is:")), daemon.said.join("\n"));
-  const shown = details({ ...saved, device: "stu‮dio", state: "failed", endedAt: Date.now(), note: "no⁦te\u0007" } as QueuedCommand);
+  assert.ok(daemon.said.includes("Queued command 89abcdef cannot be read, so it is left as it is: it holds the command with the ID 0123abcd"), daemon.said.join("\n"));
+  const shown = details({ ...saved, device: "stu\u202edio", state: "failed", endedAt: Date.now(), note: "no\u2066te\u0007" } as QueuedCommand);
   assert.match(shown, /^Device: {2}stu\?dio$/m);
   assert.match(shown, /^Note: {4}no\?te\?$/m);
 });
@@ -334,7 +337,8 @@ test("the queue keeps the last 64 KiB of each stream, at most 100 waiting, and f
   const entry = queue.list(big.id)[0]!;
   // 80002 bytes, of which the last 65536 are kept, less half a character.
   assert.equal(entry.stdout, `${"é".repeat(32767)}y`);
-  assert.deepEqual(entry.dropped, { stdout: 14466, stderr: 0 });
+  assert.match(details(entry), /\n--- stdout \(only its last 64 KiB are kept\)\n/);
+  assert.match(details(entry), /\n--- stderr: none\n$/);
 
   const nas = daemon.device("nas");
   for (let index = 0; index < MAX_QUEUED; index++) queue.add({ publicKey: nas, command: `job ${index}` });
