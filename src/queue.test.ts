@@ -26,7 +26,8 @@ class Daemon implements QueueHost {
   running = 0;
   mostAtOnce = 0;
   refusal: string | undefined;
-  #releases = new Map<string, Array<() => void>>();
+  /** What ends each shell's hanging command: a lost link fails it, a release kills it. */
+  #releases = new Map<string, Array<(how: "lost" | "released") => void>>();
   device(name: string): string {
     const { publicKey } = generateIdentity();
     this.pairs.set(publicKey, name);
@@ -37,13 +38,16 @@ class Daemon implements QueueHost {
   say(message: string) { this.said.push(message); }
   drop(publicKey: string) {
     this.linked.delete(publicKey);
-    for (const release of this.#releases.get(publicKey) ?? []) release();
+    for (const release of this.#releases.get(publicKey) ?? []) release("lost");
   }
   async fork(publicKey: string): Promise<QueuedShell | undefined> {
     if (!this.linked.has(publicKey)) return undefined;
     if (this.refusal) throw new Error(this.refusal);
-    let release!: () => void;
-    const released = new Promise<never>((_resolve, reject) => { release = () => reject(new Error("The shell was released.")); });
+    let release!: (how: "lost" | "released") => void;
+    // As a real fork does: released, its command is killed and reports so; a lost link fails the call.
+    const released = new Promise<ExecResult>((resolve, reject) => {
+      release = (how) => how === "lost" ? reject(new Error("The link ended.")) : resolve({ exitCode: null, signal: "SIGKILL", signalNumber: 9, timedOut: false, elapsedMs: 1 });
+    });
     released.catch(() => {});
     this.#releases.set(publicKey, [...this.#releases.get(publicKey) ?? [], release]);
     return {
@@ -62,7 +66,7 @@ class Daemon implements QueueHost {
           return exited(command === "fail" ? 3 : 0);
         } finally { this.running--; }
       },
-      [Symbol.dispose]: () => release(),
+      [Symbol.dispose]: () => release("released"),
     };
   }
 }

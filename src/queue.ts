@@ -105,6 +105,7 @@ class TailSink extends RpcTarget implements ExecSink {
 
 const finished = (entry: QueuedCommand) => entry.state !== "waiting" && entry.state !== "running";
 const STOPPED = "The daemon here stopped while it ran. A queued command runs at most once, so it was not run again.";
+const CANCELLED = "Cancelled with cns queue cancel while it ran, which ended it on the device.";
 
 /** How a finished command ended, for the daemon's log and cns queue. */
 export function outcome(entry: Pick<QueuedCommand, "state" | "exitCode" | "timedOut">): string {
@@ -259,12 +260,14 @@ export class CommandQueue {
     try {
       const options: RunOptions = { ...entry.cwd === undefined ? {} : { cwd: entry.cwd }, ...entry.timeoutMs === undefined ? {} : { timeoutMs: entry.timeoutMs } };
       const result = await forked.exec(sink, entry.command, options);
-      this.#end(entry, "exited", { exitCode: commandExitCode(result), ...result.timedOut ? { timedOut: true } : {}, ...sink.result() });
+      // Releasing the shell kills the command, which then reports the signal: it was cancelled, not an exit.
+      if (cancelled) this.#end(entry, "cancelled", { note: CANCELLED, ...sink.result() });
+      else this.#end(entry, "exited", { exitCode: commandExitCode(result), ...result.timedOut ? { timedOut: true } : {}, ...sink.result() });
     } catch (error) {
       // The session's broken-link callbacks run before its calls fail, so a lost link shows as offline here.
       const state = cancelled ? "cancelled" : !this.#stopped && this.#host.online(entry.publicKey) ? "failed" : "interrupted";
       this.#end(entry, state, {
-        note: cancelled ? "Cancelled with cns queue cancel while it ran, which ended it on the device."
+        note: cancelled ? CANCELLED
           : state === "failed" ? printable(errorMessage(error))
           : this.#stopped ? STOPPED
           : `The link to ${entry.device} ended while it ran. A queued command runs at most once, so it was not run again.`,

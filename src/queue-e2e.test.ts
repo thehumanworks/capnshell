@@ -127,6 +127,7 @@ test("cns run --when-online and --at queue a command on the daemon, which runs i
   await eventually(async () => /^Status: {2}running$/m.test((await cli(laptop, ["queue", long])).stdout), "it runs");
   const ended = await cli(laptop, ["queue", "cancel", long]);
   assert.deepEqual([ended.code, ended.stdout], [0, `Cancelled ${long}, which was running: cns ended it on studio.\n`], ended.stderr);
+  assert.match((await cli(laptop, ["queue", long])).stdout, /^Status: {2}cancelled\nQueued:.*\nRan:.*\nNote: {4}Cancelled with cns queue cancel while it ran, which ended it on the device\.\n--- stdout\nstarted\n/m);
   await new Promise((resolve) => setTimeout(resolve, 6000));
   assert.equal(existsSync(stopped), false, "the command was ended on studio");
 
