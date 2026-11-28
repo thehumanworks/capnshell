@@ -197,6 +197,9 @@ test("following the audit log gives each new entry once, holds a line back until
   await until(() => seen().includes("after the move"), "the entries across the move");
 
   // Removed and written again, replaced by another file, and cut short in place: each read from its start.
+  // A line the old log ends without, as when a write was cut short, does not take the new log's first with it.
+  appendFileSync(file, '{"start":"2026');
+  await pause(50);
   rmSync(file);
   write(entry({ target: "recreated" }));
   await until(() => seen().includes("recreated"), "a log created again");
