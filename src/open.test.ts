@@ -205,11 +205,13 @@ test("the opener runs as a program with the path as its one argument, and its fa
   assert.deepEqual((await readdir(dir)).filter((name) => name.includes("pwned")), []);
 });
 
-test("cns open --help lists the types it opens", () => {
+test("cns open --help and the README list the types it opens", async () => {
   const command = createCli().commands.find((candidate) => candidate.name() === "open")!;
   let help = "";
   command.configureOutput({ writeOut: (text) => { help += text; } });
   command.outputHelp();
-  const listed = [...help.matchAll(/(?<=\s)\.([a-z0-9]+)\b/g)].map((match) => match[1]);
-  assert.deepEqual(listed, [...OPENS]);
+  const listed = (text: string) => [...text.matchAll(/(?<=[\s`])\.([a-z0-9]+)\b/g)].map((match) => match[1]);
+  assert.deepEqual(listed(help), [...OPENS]);
+  const readme = await readFile(path.join(import.meta.dir, "..", "README.md"), "utf8");
+  assert.deepEqual(listed(/^- \*\*Types\.\*\* [^`]*(`[^`]*`)/m.exec(readme)?.[1] ?? ""), [...OPENS]);
 });
