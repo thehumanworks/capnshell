@@ -4,6 +4,7 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { AuthError } from "../auth.js";
 import { generateIdentity } from "../identity.js";
 import { revokeDevice, savePairedPeer } from "../peers.js";
 import { CNS_VERSION } from "../version.js";
@@ -592,6 +593,13 @@ test("a device that refuses the shell, or does not answer, is reported with what
   assert.equal(reportLine(refused),
     "studio: needs a manual step: Permission denied: shell not granted to laptop. To allow it, run on studio: cns peer grant laptop shell. Then run cns upgrade studio again.");
   assert.equal(upgradeExitCode([refused]), 4);
+  // A device that no longer accepts this one is left for a person; one the relay could not reach is unreachable.
+  const failing = (error: Error): Reach => async () => { throw error; };
+  const unpaired = await upgradeDevice("studio", "2.9.0", failing(new AuthError("not-paired", "studio does not accept this device.")), quick);
+  assert.equal(unpaired.result, "manual");
+  const asleep = await upgradeDevice("sleepy", "2.9.0", failing(new AuthError("closed", "The other side closed the connection: The device did not answer through the relay.")), quick);
+  assert.equal(reportLine(asleep), "sleepy: unreachable (The other side closed the connection: The device did not answer through the relay). Later, run cns upgrade sleepy");
+  assert.equal(upgradeExitCode([asleep]), 1);
   const away = device();
   away.state.up = false;
   const outcomes: Outcome[] = await Promise.all([upgradeDevice("pi", "2.9.0", away.reach, quick), upgradeDevice("studio", "2.9.0", device().reach, quick)]);
