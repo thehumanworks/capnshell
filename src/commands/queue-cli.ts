@@ -62,7 +62,7 @@ const shown = (command: string) => {
 function timing(entry: QueuedCommand): string {
   if (entry.state === "waiting") return entry.at === undefined ? "when online" : `at ${when(entry.at)}`;
   if (entry.state === "running") return `since ${when(entry.startedAt ?? entry.queuedAt)}`;
-  return `${entry.startedAt === undefined ? "ended" : "ran"} ${when(entry.endedAt ?? entry.queuedAt)}`;
+  return entry.startedAt === undefined ? `ended ${when(entry.endedAt ?? entry.queuedAt)}` : `ran ${when(entry.startedAt)}`;
 }
 
 /** `cns queue [ID]`: every queued command, one line each; with an ID, that one with its output. */

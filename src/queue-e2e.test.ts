@@ -118,6 +118,15 @@ test("cns run --when-online and --at queue a command on the daemon, which runs i
   const ranAt = Number(/--- stdout\n(\d+)\n/.exec((await cli(laptop, ["queue", timed])).stdout)?.[1]);
   assert.ok(ranAt * 1000 >= Math.floor(soon.getTime() / 1000) * 1000, `ran at ${ranAt}, queued for ${soon.getTime()}`);
 
+  // Cancelling a running command ends it on studio.
+  const stopped = path.join(studio.dir, "not-reached");
+  const long = (await cli(laptop, ["run", "studio", "-n", "--when-online", "--", `echo started; sleep 5; touch ${stopped}`])).stdout.trim();
+  await eventually(async () => /^Status: {2}running$/m.test((await cli(laptop, ["queue", long])).stdout), "it runs");
+  const ended = await cli(laptop, ["queue", "cancel", long]);
+  assert.deepEqual([ended.code, ended.stdout], [0, `Cancelled ${long}, which was running: cns ended it on studio.\n`], ended.stderr);
+  await new Promise((resolve) => setTimeout(resolve, 6000));
+  assert.equal(existsSync(stopped), false, "the command was ended on studio");
+
   // This device's daemon stops while a command runs: it is interrupted, and never runs again.
   const marker = path.join(studio.dir, "runs");
   const interrupted = (await cli(laptop, ["run", "studio", "-n", "--when-online", "--", `echo run >> ${marker}; sleep 60`])).stdout.trim();
