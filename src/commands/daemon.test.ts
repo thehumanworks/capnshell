@@ -449,7 +449,21 @@ test("stale state is removed only once its daemon's process is gone", { skip: pr
   } finally { connection.close(); }
 });
 
-test("daemon startup reports a listener failure and leaves no state", { skip: process.platform === "win32", timeout: 15000 }, async (t) => {
+test("stale state is removed only while it holds the crashed daemon's token, not another daemon's written meanwhile", { skip: process.platform === "win32", timeout: 15000 }, async (t) => {
+  const statePath = await temporaryState(t);
+  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await once(child, "exit");
+  // Where the crashed daemon listened, another daemon starts while its state is checked: its state replaces the crashed one's.
+  const port = net.createServer((socket) => { void writeFile(statePath, JSON.stringify({ version: 1, pid: process.pid, port: 1, token: "b".repeat(64) }), { mode: 0o600 }).then(() => socket.destroy()); });
+  port.listen(0, "127.0.0.1");
+  await once(port, "listening");
+  t.after(() => new Promise<void>((resolve) => port.close(() => resolve())));
+  await writeFile(statePath, JSON.stringify({ version: 1, pid: child.pid!, port: (port.address() as net.AddressInfo).port, token: "a".repeat(64) }), { mode: 0o600 });
+  assert.equal(await removeStaleState(statePath), false);
+  assert.equal(JSON.parse(await readFile(statePath, "utf8")).token, "b".repeat(64));
+});
+
+test("daemon startup reports a listener failure and leaves no state",{ skip: process.platform === "win32", timeout: 15000 }, async (t) => {
   const devices = await testDevices(t);
   const studio = await devices.device("studio");
   const occupied = net.createServer();
