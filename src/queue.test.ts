@@ -33,7 +33,9 @@ class Daemon implements QueueHost {
     this.pairs.set(publicKey, name);
     return publicKey;
   }
-  online(publicKey: string) { return this.linked.has(publicKey); }
+  /** When each device's link settles, if not as soon as it is up. */
+  settles = new Map<string, number>();
+  settledAt(publicKey: string) { return this.linked.has(publicKey) ? this.settles.get(publicKey) ?? 0 : undefined; }
   paired(publicKey: string) { return this.pairs.get(publicKey); }
   say(message: string) { this.said.push(message); }
   drop(publicKey: string) {
@@ -139,6 +141,26 @@ test("a command queued for an offline device waits on disk, privately, and runs 
   assert.equal(queue.list(failing.id)[0]!.exitCode, 3);
   assert.deepEqual(daemon.ran.slice(1).map((run) => run.command), ["fail", "one", "two", "three"]);
   assert.equal(daemon.mostAtOnce, 1);
+});
+
+test("a command waits until its device's link has settled, as a link just made may yet be replaced", async (t) => {
+  const { daemon, start } = setup(t);
+  const studio = daemon.device("studio");
+  const queue = start();
+  const queued = queue.add({ publicKey: studio, command: "make" });
+  daemon.settles.set(studio, Date.now() + 300);
+  daemon.linked.add(studio);
+  queue.linked(studio);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(stateOf(queue, queued.id), "waiting", "not on a link that may yet be replaced");
+  // It is replaced, as when both devices dialed at once: the new link settles later.
+  const settled = Date.now() + 300;
+  daemon.settles.set(studio, settled);
+  queue.linked(studio);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(stateOf(queue, queued.id), "waiting");
+  await eventually(() => stateOf(queue, queued.id) === "exited", "it runs once the link has settled, with no other link event");
+  assert.ok(queue.list(queued.id)[0]!.startedAt! >= settled);
 });
 
 test("--at waits for its time, and then for the device if it is offline", async (t) => {

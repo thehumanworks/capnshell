@@ -1,4 +1,5 @@
 import type { AuthCode } from "./auth.js";
+import { CONNECT_MS } from "./connect.js";
 import { dialAddresses, isRelayAddress } from "./relay-hub.js";
 
 /**
@@ -46,6 +47,17 @@ export interface HeldLink {
   readonly via: "direct" | "relay";
   /** When this daemon took the link, in milliseconds since the epoch. */
   readonly since: number;
+}
+
+/**
+ * When work that a replaced link would cut short, such as a queued command (queue.ts), may start
+ * on a standing link. A direct link is replaced after the dial race only when the other device
+ * has lost it. A relayed one is also replaced by the first direct link that works, which either
+ * device's dial loop tries once the link is UPGRADE_AFTER_MS old, at its next turn, at most
+ * REDIAL_MAX_MS later, and which then takes up to CONNECT_MS to open.
+ */
+export function settledAt(held: HeldLink): number {
+  return held.since + (held.via === "relay" ? UPGRADE_AFTER_MS + REDIAL_MAX_MS + CONNECT_MS : DIAL_RACE_MS);
 }
 
 /** How long to wait before retry number `attempt` (counted from 0): 1 s, doubling, at most 30 s. */

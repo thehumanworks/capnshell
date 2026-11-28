@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -34,10 +36,11 @@ async function devices(t: TestContext) {
     return dev;
   };
   type Device = Awaited<ReturnType<typeof device>>;
-  const pair = (a: Device, b: Device) => {
+  /** Pair two devices, each saving the other at its listening port, or at `address(there)` if given. */
+  const pair = (a: Device, b: Device, address = (there: Device) => `ws://127.0.0.1:${there.port}`) => {
     for (const [here, there] of [[a, b], [b, a]] as const) {
       process.env.CNS_CONFIG_DIR = here.dir;
-      try { savePairedPeer(there.name, { publicKey: there.publicKey, addresses: [`ws://127.0.0.1:${there.port}`], pairedAt: new Date().toISOString(), grants: { incoming: [...PERMISSIONS], outgoing: [...PERMISSIONS] } }); }
+      try { savePairedPeer(there.name, { publicKey: there.publicKey, addresses: [address(there)], pairedAt: new Date().toISOString(), grants: { incoming: [...PERMISSIONS], outgoing: [...PERMISSIONS] } }); }
       finally { delete process.env.CNS_CONFIG_DIR; }
     }
   };
@@ -51,6 +54,45 @@ async function devices(t: TestContext) {
     running.delete(dev);
   };
   return { cli, device, pair, up, stop };
+}
+
+/** What a device's daemons wrote to their logs, beside the state file. */
+async function daemonLog(device: { state: string }): Promise<string> {
+  const dir = path.dirname(device.state);
+  const logs = (await readdir(dir)).filter((name) => name.startsWith(`${path.basename(device.state)}.`) && name.endsWith(".log"));
+  return (await Promise.all(logs.map((name) => readFile(path.join(dir, name), "utf8")))).join("");
+}
+
+const listening = (port: number) => new Promise<boolean>((resolve) => {
+  const probe = net.connect(port, "127.0.0.1");
+  probe.once("connect", () => { probe.destroy(); resolve(true); });
+  probe.once("error", () => resolve(false));
+});
+
+/** A loopback port that holds each connection until `port` listens, then `delayMs` more, then joins the two. */
+async function lateProxy(t: TestContext, port: number, delayMs: number): Promise<number> {
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.pause();
+    socket.on("error", () => {});
+    void (async () => {
+      while (!socket.destroyed && !(await listening(port))) await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (socket.destroyed) return;
+      const upstream = net.connect(port, "127.0.0.1");
+      sockets.add(upstream);
+      upstream.on("error", () => socket.destroy());
+      socket.on("close", () => upstream.destroy());
+      upstream.on("close", () => socket.destroy());
+      socket.pipe(upstream);
+      upstream.pipe(socket);
+    })();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { for (const socket of sockets) socket.destroy(); server.close(); });
+  return (server.address() as net.AddressInfo).port;
 }
 
 async function eventually(check: () => Promise<boolean>, label: string, ms = 30000) {
@@ -152,4 +194,23 @@ test("cns run --when-online and --at queue a command on the daemon, which runs i
   const gone = (await cli(laptop, ["queue", orphan])).stdout;
   assert.match(gone, /^Status: {2}cancelled$/m);
   assert.match(gone, /^Note: {4}studio was removed here, or paired again as another device, since this was queued, so it was not sent\.$/m);
+});
+
+test("a queued command waits for its link to settle, so the two daemons dialing at once do not end it", { skip: !posix, timeout: 120000 }, async (t) => {
+  const { cli, device, pair, up } = await devices(t);
+  const one = await device("one");
+  const two = await device("two");
+  // The queue is on the device with the smaller key, which keeps the link it dials when both dial at once.
+  const [laptop, studio] = one.publicKey < two.publicKey ? [one, two] : [two, one];
+  // laptop's dial opens a second after studio's: laptop takes studio's link, then replaces it with its own.
+  const proxy = await lateProxy(t, Number(studio.port), 1000);
+  pair(laptop, studio, (there) => `ws://127.0.0.1:${there === studio ? proxy : there.port}`);
+  await up(laptop);
+  const id = (await cli(laptop, ["run", studio.name, "-n", "--when-online", "--", "sleep 3; echo done"])).stdout.trim();
+  await up(studio);
+  const shown = async () => (await cli(laptop, ["queue", id])).stdout;
+  await eventually(async () => !/^Status: {2}(waiting|running)$/m.test(await shown()), "it ends", 60000);
+  assert.match(await shown(), /^Status: {2}exit 0$/m);
+  assert.match(await shown(), /\n--- stdout\ndone\n/);
+  assert.match(await daemonLog(laptop), new RegExp(`^Disconnected from ${studio.name} \\(paired\\)`, "m"), "both dialed at once, and the first link was replaced");
 });

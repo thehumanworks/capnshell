@@ -70,8 +70,11 @@ export interface QueuedShell extends Disposable {
 
 /** What the queue needs from the daemon (peer.ts). */
 export interface QueueHost {
-  /** Whether the daemon's standing link to the device with this key is up and has answered. */
-  online(publicKey: string): boolean;
+  /**
+   * When the daemon's standing link to the device with this key, which has answered, has been up
+   * long enough not to be replaced under a command (link-rules.ts settledAt); undefined without one.
+   */
+  settledAt(publicKey: string): number | undefined;
   /** A fork of the device's shell on that link, or undefined without one. */
   fork(publicKey: string): Promise<QueuedShell | undefined>;
   /** The device's name while this key is paired here and not removed, else undefined. */
@@ -122,6 +125,8 @@ export class CommandQueue {
   /** Running commands, by id: ending one releases its shell, which ends it on the device. */
   #running = new Map<string, { cancel(): void; done: Promise<void> }>();
   #timer: ReturnType<typeof setTimeout> | undefined;
+  /** Devices, by key, whose link is up but not yet settled: a timer runs their commands once it is. */
+  #settling = new Map<string, ReturnType<typeof setTimeout>>();
   #stopped = false;
   constructor(host: QueueHost) { this.#host = host; }
 
@@ -144,6 +149,8 @@ export class CommandQueue {
   stop(): void {
     this.#stopped = true;
     clearTimeout(this.#timer);
+    for (const timer of this.#settling.values()) clearTimeout(timer);
+    this.#settling.clear();
   }
 
   /** The daemon's standing link to the device with this key has answered: run what waits for it. */
@@ -176,7 +183,7 @@ export class CommandQueue {
     this.#host.say(`Queued command ${id} for ${device}, to run ${at === undefined ? "once it is online" : `at ${new Date(at).toISOString()}, or once it is online after that`}.`);
     this.#arm();
     void this.#pump(publicKey);
-    return { id, device, online: this.#host.online(publicKey) };
+    return { id, device, online: this.#online(publicKey) };
   }
 
   /** Every command, oldest first, without output; or the one with `id`, with its output. */
@@ -210,12 +217,21 @@ export class CommandQueue {
     return entry;
   }
 
-  /** Run what is due for one device, one command at a time, while its link is up. */
+  #online(publicKey: string): boolean { return this.#host.settledAt(publicKey) !== undefined; }
+
+  /**
+   * Run what is due for one device, one command at a time, while its link is up. A link that has
+   * just come up may yet be replaced, as when both devices dialed at once, which would end its
+   * command: what is due waits until it has settled.
+   */
   async #pump(publicKey: string): Promise<void> {
     if (this.#busy.has(publicKey)) return;
     this.#busy.add(publicKey);
     try {
-      for (let next = this.#next(publicKey); next && !this.#stopped && this.#host.online(publicKey); next = this.#next(publicKey)) {
+      for (let next = this.#next(publicKey); next && !this.#stopped; next = this.#next(publicKey)) {
+        const settled = this.#host.settledAt(publicKey);
+        if (settled === undefined) break;
+        if (settled > Date.now()) { this.#settle(publicKey, settled); break; }
         if (!await this.#run(next)) break;
       }
     } catch (error) {
@@ -223,6 +239,14 @@ export class CommandQueue {
     } finally {
       this.#busy.delete(publicKey);
     }
+  }
+
+  /** Look again at `at`, when the device's link will have settled. */
+  #settle(publicKey: string, at: number): void {
+    clearTimeout(this.#settling.get(publicKey));
+    const timer = setTimeout(() => { this.#settling.delete(publicKey); void this.#pump(publicKey); }, at - Date.now());
+    timer.unref?.();
+    this.#settling.set(publicKey, timer);
   }
 
   #next(publicKey: string): QueuedCommand | undefined {
@@ -242,7 +266,7 @@ export class CommandQueue {
     try { shell = await this.#host.fork(entry.publicKey); }
     catch (error) {
       // Nothing was sent. A device that does not let this one run commands says so here.
-      if (!this.#host.online(entry.publicKey)) return false;
+      if (!this.#online(entry.publicKey)) return false;
       this.#end(entry, "failed", { note: printable(errorMessage(error)) });
       return entry.state !== "waiting";
     }
@@ -265,7 +289,7 @@ export class CommandQueue {
       else this.#end(entry, "exited", { exitCode: commandExitCode(result), ...result.timedOut ? { timedOut: true } : {}, ...sink.result() });
     } catch (error) {
       // The session's broken-link callbacks run before its calls fail, so a lost link shows as offline here.
-      const state = cancelled ? "cancelled" : !this.#stopped && this.#host.online(entry.publicKey) ? "failed" : "interrupted";
+      const state = cancelled ? "cancelled" : !this.#stopped && this.#online(entry.publicKey) ? "failed" : "interrupted";
       this.#end(entry, state, {
         note: cancelled ? CANCELLED
           : state === "failed" ? printable(errorMessage(error))

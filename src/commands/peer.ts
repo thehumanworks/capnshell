@@ -28,7 +28,7 @@ import { runOneShot } from "./one-shot.js";
 import { infoSchema } from "./connect-device.js";
 import { describeVersion } from "../version.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
-import { afterDialFailure, dialTurn, keepsOutbound, onDialed, onInbound, redialDelay, worthDialing } from "../link-rules.js";
+import { afterDialFailure, dialTurn, keepsOutbound, onDialed, onInbound, redialDelay, settledAt, worthDialing } from "../link-rules.js";
 import { isRegistered, RELAY_PING_MS, startRegistration, stepRegistration, type Registration, type RegistrationEffect, type RegistrationEvent } from "../relay-registration.js";
 import { applyMeshes, droppedBy, listMeshes, listsFor, newerLists, removeMesh, writeMesh, type SignedList } from "../mesh.js";
 import { secretsFor, takeSecrets, type SecretCopy } from "../secrets.js";
@@ -170,7 +170,10 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
    * exec on a fork of the device's shell, as cns run does on a link the daemon lends it.
    */
   const queue = daemon ? new CommandQueue({
-    online: (publicKey) => !!linkTo(publicKey)?.info && !stopping,
+    settledAt(publicKey) {
+      const session = linkTo(publicKey);
+      return session?.info && !stopping ? settledAt(session) : undefined;
+    },
     async fork(publicKey) {
       const session = linkTo(publicKey);
       return session?.info && !stopping ? await forkShell(session.remote) as unknown as QueuedShell : undefined;

@@ -20,6 +20,12 @@ daemon state).
   a lent link. DEVICE checks its grants to this device then, as for any command: nothing is
   captured or widened, and no new call crosses the wire. A device's queued commands run one at a
   time, in the order queued.
+- **On a settled link.** A link just made may be replaced: when both daemons dial at once, by
+  the one the smaller key dials; when it runs through the relay, by a direct one. Either would
+  end the command, which then is not run again. So the daemon starts it only once the link has
+  outlived that (`settledAt` in `src/link-rules.ts`): 5 seconds for a direct link, 50 for a
+  relayed one, by a timer. Keeping the replaced link open instead would not help: the other
+  device closes its end under the same rules.
 - **Where the queue lives.** On this device, in `~/.cns/queue/` (`CNS_CONFIG_DIR`), one file per
   command, through the helper that keeps peers, meshes and secrets: 0600 files in a 0700
   directory, on Windows a directory whose ACL cns makes private and checks. The daemon is its
