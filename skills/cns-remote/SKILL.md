@@ -35,6 +35,22 @@ tar czf - src | cns run studio -- 'tar xzf - -C /srv/app'
 - stdout and stderr stream back unchanged, with no size limit, and the exit status is the
   command's. Filter big output on the device (`| tail -50` inside the quotes).
 
+## Several devices at once
+
+```sh
+cns run studio,nas -n -- 'git -C /srv/app status --short'
+cns run --all --timeout 60000 -- 'cns --version'
+```
+
+- Each line of output starts with `DEVICE: `, on the stream it came from. The prefix is cns's
+  own; the rest is the device's output, which can hold escapes as with one device. Then stderr has one
+  line per device: `cns: DEVICE: exited N` (or `timed out`), `refused: ...` with the grant to
+  ask for, `unreachable: ...` or `failed: ...`.
+- Exit 0 only when the command exited 0 on every device, else 1: read those lines to see which.
+- Input is never forwarded: each command sees closed stdin. Up to 8 devices run at once.
+- `--all` is every paired device, mesh members included. A name that is not paired runs
+  nothing anywhere. `--secret` needs the devices named, not `--all`.
+
 ## Files: cns cp
 
 ```sh
@@ -125,7 +141,7 @@ process.
 | Status | Meaning |
 | --- | --- |
 | 0 / other | The remote command's own status (`run`) |
-| 1 | cns error, or `screen --until` saw the program end |
+| 1 | cns error, `screen --until` saw the program end, or `run` on several devices did not exit 0 on all |
 | 3 | The device's identity changed or it no longer accepts this one: stop, see cns-troubleshoot |
 | 4 | Permission denied: the message names the grant and the command to run on the device |
 | 5 | `cns doctor`: no address answered |
