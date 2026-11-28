@@ -435,7 +435,8 @@ export function createCli(): Command {
     .option("-p, --peer <name>", "Only what this paired device did: its name here, or its fingerprint")
     .option("-t, --since <time>", "Only what happened since then: a time ago such as 30m, 2h or 7d, or a date such as 2026-11-28")
     .option("-l, --limit <n>", "How many entries, newest first (default: 50)")
-    .option("-j, --json", "Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, cwd, command, secrets, variables, exitCode, signal, timedOut, error } per entry, each field only when it applies")
+    .option("-f, --follow", "Print the entries oldest first, then each new one as the daemon writes it, until Ctrl-C")
+    .option("-j, --json", "Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, cwd, command, secrets, variables, exitCode, signal, timedOut, error } per entry, each field only when it applies; with --follow, one entry per line, oldest first")
     .addHelpText("after", [
       "",
       "The daemon appends a line to audit.log in ~/.cns (or CNS_CONFIG_DIR) for each command and terminal a",
@@ -446,9 +447,12 @@ export function createCli(): Command {
       "here (secrets) and the variables the device gave it (variables), such as a --secret from cns run;",
       "never their values. File contents and typed keys never appear either.",
       "Past 10 MB the log moves to audit.log.1, so the two hold at most 20 MB. Only your user can read them.",
+      "With --follow, a command's line as it starts says started, and its line as it ends follows later.",
+      "Piped into head or grep -m1, --follow ends only when the next entry is written, not when they exit.",
       "Another device's log: cns run studio -- cns audit --since 1d",
+      "Or as it is written there, until Ctrl-C: cns run studio -- cns audit --follow",
     ].join("\n"))
-    .action(async (options) => { const { audit } = await import("./commands/audit-cli.js"); audit(options); });
+    .action(async (options) => { const { audit } = await import("./commands/audit-cli.js"); await audit(options); });
   program.command("status")
     .description("Show this device's identity, its daemon and its links")
     .option("-j, --json", "Print the status as JSON")
