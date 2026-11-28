@@ -25,8 +25,11 @@ export const DEVICE_MATCHES = 200;
 export const ALL_MATCHES = 1000;
 /** How long one device has to answer, unless --timeout says otherwise. */
 export const FIND_TIMEOUT_MS = 10_000;
-/** Folders not entered below the one searched: hidden ones, such as .git and .cache, and node_modules. */
-const SKIPPED = ["**/.*/**", "**/node_modules/**"];
+/**
+ * Folders not entered below the one searched, which hold many files and few that anyone saved: hidden
+ * ones, such as .git and .cache, node_modules, and AppData at the top of a Windows home.
+ */
+const SKIPPED = ["**/.*/**", "**/node_modules/**", "AppData/**"];
 /** The longest pattern the glob call takes. */
 const MAX_GLOB = 1024;
 
@@ -47,7 +50,7 @@ const statSchema = z.object({ kind: z.string(), symlink: z.boolean(), size: z.nu
  */
 export function namePattern(pattern: string): string {
   if (!pattern) throw new Error("Give part of the file's name: cns find report, or cns find '*.pdf'.");
-  if (/[\\/]/.test(pattern)) throw new Error("PATTERN matches a file's name, without a folder: name the folder with --in, as in cns find report --in ~/Documents.");
+  if (/[\\/]/.test(pattern)) throw new Error("PATTERN matches a file's name, without a folder: name the folder with --in, as in cns find report --in Documents.");
   const name = /[*?[{]/.test(pattern) ? pattern : `*${pattern}*`;
   let glob = "**/";
   for (let at = 0; at < name.length; at++) {
@@ -93,7 +96,13 @@ async function searchOn(device: ExpectedPeer, identity: Identity, glob: string, 
       (async () => {
         const link = await openDeviceLink(device, identity, signal);
         linked = true;
-        const close = () => { link.remote[Symbol.dispose](); link.close("Search ended"); };
+        let closed = false;
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          link.remote[Symbol.dispose]();
+          link.close("Search ended");
+        };
         signal.addEventListener("abort", close, { once: true });
         if (signal.aborted) close();
         try { return await matchesOn(link.remote, device.name, glob, folder); }

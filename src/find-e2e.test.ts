@@ -40,6 +40,7 @@ test("cns find lists the files named like PATTERN on each device that grants fil
   await file(studio!.dir, "report\u001b[2J.txt", "2026-09-01T10:00:00Z");
   await file(studio!.dir, ".private/report-hidden.txt", "2026-11-20T10:00:00Z");
   await file(studio!.dir, "app/node_modules/pkg/report.js", "2026-11-20T10:00:00Z");
+  await file(studio!.dir, "AppData/Local/report-cache.txt", "2026-11-20T10:00:00Z");
   await file(nas!.dir, "share/REPORT-nas.txt", "2026-11-15T10:00:00Z", "0123456789");
   // Links are neither entered nor listed: nothing outside the folder searched is reached through one.
   await file(devices.root, "outside/report-outside.txt", "2026-11-25T10:00:00Z");
