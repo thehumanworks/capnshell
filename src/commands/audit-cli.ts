@@ -53,6 +53,16 @@ export function formatAudit(entries: readonly AuditEntry[], { widths = [], live 
   return table.map((row) => row.map((cell, index) => index === row.length - 1 ? cell : cell.padEnd(widths[index]!)).join("  ")).join("\n");
 }
 
+/**
+ * `value` as JSON that is safe to print: a device chose the text, and JSON leaves DEL, the C1
+ * controls, format characters and line separators as they are, so they come escaped as \uXXXX.
+ * The C0 controls JSON escapes itself; a newline left is one of the layout's.
+ */
+export function printableJson(value: unknown, indent?: number): string {
+  return JSON.stringify(value, null, indent).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (character) => character === "\n" ? character
+    : character.split("").map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""));
+}
+
 /** One entry per action: a command's or a terminal's start line is left out once the line that ends it, with the same id, is there. */
 function oncePerAction(entries: readonly AuditEntry[]): AuditEntry[] {
   const ended = new Set(entries.flatMap((entry) => entry.phase !== "start" && typeof entry.id === "string" ? [entry.id] : []));
@@ -72,7 +82,7 @@ export function audit(options: AuditOptions): void | Promise<void> {
     && (since === undefined || Date.parse(entry.end ?? entry.start) >= since);
   if (options.follow) return follow(options.json === true, matches, limit);
   const entries = oncePerAction(readAuditLog()).filter(matches).reverse().slice(0, limit);
-  if (options.json) { console.log(JSON.stringify(entries, null, 2)); return; }
+  if (options.json) { console.log(printableJson(entries, 2)); return; }
   if (entries.length) { console.log(formatAudit(entries)); return; }
   const filtered = options.peer !== undefined || since !== undefined;
   console.error(filtered ? "No entries match. Run cns audit without --peer and --since to see them all."
@@ -97,7 +107,7 @@ async function follow(json: boolean, matches: (entry: AuditEntry) => boolean, li
   try {
     await followAuditLog(auditPath(), (entries) => {
       const shown = first ? oncePerAction(entries).filter(matches).slice(-limit) : entries.filter(matches);
-      if (json) for (const entry of shown) print(JSON.stringify(entry));
+      if (json) for (const entry of shown) print(printableJson(entry));
       else if (first || shown.length) print(formatAudit(shown, { widths, live: !first }));
       first = false;
     }, { signal: closed.signal });

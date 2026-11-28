@@ -141,6 +141,10 @@ test("cns audit prints the newest entries first, filtered by peer and time, as a
     [["sleep 9999", "start"], ["make test", undefined]]);
   assert.equal(JSON.parse(run({ json: true, since: "90m" })).length, 3);
   assert.equal(JSON.parse(run({ json: true, limit: "1" }))[0].action, "terminal");
+  // What JSON leaves as it is, it prints escaped, and it reads back the same.
+  const raw = run({ json: true, limit: "1" });
+  assert.ok(!/[\u202e\u2066\u200f\u2028]/.test(raw) && raw.includes("\\u202e") && raw.includes("\\u2028"), raw);
+  assert.equal(JSON.parse(raw)[0].target, "(login shell)\u001b]0;pwned\u0007 rm -rf \u202etxt.sh\u2066\u200f\u2028");
   assert.deepEqual(JSON.parse(run({ json: true, peer: "nobody" })), []);
   assert.equal(run({ peer: "nobody" }), "");
   assert.match(errors[0]!, /No entries match\. Run cns audit without --peer and --since/);
@@ -224,7 +228,7 @@ test("cns audit --follow prints the entries that match, oldest first, then each 
   await json.waitFor("\n");
 
   // A command's line as it starts and its line as it ends, around another device's; a device chose the text.
-  const running = { id: "live", target: "sleep 1\u001b]0;pwned\u0007" };
+  const running = { id: "live", target: "sleep 1\u001b]0;pwned\u0007\u009b2J\u202e\u2028" };
   write(entry({ ...running, phase: "start" }));
   write(entry({ peer: "studio", fingerprint: "zzzz", target: "not laptop" }));
   write(entry({ ...running, end: "2026-11-28T10:00:01.000Z", exitCode: 0 }));
@@ -239,8 +243,9 @@ test("cns audit --follow prints the entries that match, oldest first, then each 
   assert.match(rows[4]!, /^2026-11-28 10:00:00 +laptop +run +exited 0 after 1s +sleep 1/);
   // Rows printed later line up with the first ones.
   const column = rows[0]!.indexOf("TARGET");
-  assert.deepEqual(rows.map((row) => row.slice(column)), ["TARGET", "older", "newest", "sleep 1?]0;pwned?", "sleep 1?]0;pwned?", ""]);
-  // As cns audit --json prints them, but one a line.
+  assert.deepEqual(rows.map((row) => row.slice(column)), ["TARGET", "older", "newest", "sleep 1?]0;pwned??2J??", "sleep 1?]0;pwned??2J??", ""]);
+  // As cns audit --json prints them, but one a line, and what JSON leaves as it is escaped.
+  assert.ok(!/[\u009b\u202e\u2028]/.test(json.stdout) && json.stdout.includes("\\u009b2J\\u202e\\u2028"), json.stdout);
   const objects = json.stdout.trim().split("\n").map((line) => JSON.parse(line) as AuditEntry);
   assert.deepEqual(objects.map((logged) => [logged.target, logged.phase]), [["newest", undefined], [running.target, "start"], ["not laptop", undefined], [running.target, undefined]]);
 
