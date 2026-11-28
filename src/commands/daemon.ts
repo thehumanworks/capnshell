@@ -154,24 +154,29 @@ function processListing(): string | undefined {
 }
 
 /**
- * Remove the state file of a daemon that crashed: its control endpoint does not
- * answer and its process no longer exists. A daemon writes its state only once it
- * answers, so one that is starting is never mistaken for a crashed one; a file
- * that cannot be parsed yet may be one being written, and is left alone.
- * Returns whether the file was removed.
+ * The pid in the state file of a daemon that crashed: its control endpoint does not answer and
+ * its process no longer exists. A daemon writes its state only once it answers, so one that is
+ * starting is never mistaken for a crashed one; a file that cannot be parsed yet may be one being
+ * written, and is not stale. Undefined when the file is not a crashed daemon's.
  */
-export async function removeStaleState(statePath?: string, options: { ignorePid?: boolean } = {}): Promise<boolean> {
-  const file = daemonStatePath(statePath);
+export async function staleState(statePath?: string, options: { ignorePid?: boolean } = {}): Promise<{ pid: number; token: string } | undefined> {
   let state: DaemonState;
-  try { state = await readState(file); }
-  catch { return false; }
+  try { state = await readState(daemonStatePath(statePath)); }
+  catch { return undefined; }
   try {
     (await connectToState(state)).close();
-    return false;
+    return undefined;
   } catch {
-    if (!options.ignorePid && processExists(state.pid)) return false;
+    if (!options.ignorePid && processExists(state.pid)) return undefined;
   }
-  await removeOwnedState(file, state.token);
+  return { pid: state.pid, token: state.token };
+}
+
+/** Remove the state file of a daemon that crashed (staleState), and only that file. Returns whether it was removed. */
+export async function removeStaleState(statePath?: string, options: { ignorePid?: boolean } = {}): Promise<boolean> {
+  const state = await staleState(statePath, options);
+  if (!state) return false;
+  await removeOwnedState(daemonStatePath(statePath), state.token);
   return true;
 }
 

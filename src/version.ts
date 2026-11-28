@@ -129,9 +129,9 @@ export function restartAdvice(facts: RestartFacts): string {
   const overrides = installed?.overrides ?? [];
   if (overrides.length) {
     // Checked first: neither a restart nor a new unit file gets past a drop-in that replaces the command.
-    const [these, replace, theirs] = overrides.length === 1 ? ["The drop-in", "replaces", "the file or its"] : ["The drop-ins", "replace", "the files or their"];
+    const [these, replace, its] = overrides.length === 1 ? ["The drop-in", "replaces", "it sets"] : ["The drop-ins", "replace", "they set"];
     return `${these} ${overrides.join(", ")} ${replace} the service's command with another cns, so every restart brings that one back. ` +
-      `Delete ${theirs} ExecStart lines, run systemctl --user daemon-reload, then cns daemon restart.${ends}`;
+      `Run: rm ${overrides.join(" ")} && systemctl --user daemon-reload && cns daemon restart (if ${its} more than ExecStart, delete only the ExecStart lines instead of rm).${ends}`;
   }
   if (installed?.managedByNix) {
     const check = installed.kind === "systemd" ? " If it still runs the old one afterwards, systemctl --user cat cns shows what overrides it." : "";
@@ -150,6 +150,18 @@ export function restartAdvice(facts: RestartFacts): string {
   }
   if (facts.service === undefined) return `Restart it: cns daemon restart, or restart the service that runs it.${ends}`;
   return `Restart it: cns daemon restart.${ends}`;
+}
+
+/**
+ * Whether cns doctor --fix may run cns daemon restart: the daemon runs an older cns, the restart
+ * starts this one (detached, or through a service that runs this cns with no drop-in in the way),
+ * and it ends no named session. Anything else restartAdvice leaves to a person.
+ */
+export function restartFixes(facts: RestartFacts & { version?: string; sessions?: string[] }, own = CNS_VERSION): boolean {
+  if (versionOrder(facts.version, own) !== "older" || facts.service === undefined) return false;
+  if (!facts.keepsSessions && facts.sessions?.length !== 0) return false;
+  const { installed } = facts;
+  return installed ? installed.runsThis && !installed.overrides?.length : !facts.service;
 }
 
 /**

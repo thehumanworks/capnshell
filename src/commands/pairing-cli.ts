@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { constants } from "node:fs";
+import { constants, realpathSync, statSync } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -9,7 +9,7 @@ import { connectFirst, connectSecure, rpcSession, type SecureChannel } from "../
 import { dialAddresses, isRelayAddress } from "../relay-hub.js";
 import { builtInRelay } from "../relay-config.js";
 import { registrationWord } from "../relay-registration.js";
-import { errorMessage } from "../errors.js";
+import { errorMessage, strictlyPrintable } from "../errors.js";
 import { ensureIdentity, fingerprint as fingerprintOf, identityPath, loadIdentity } from "../identity.js";
 import { allPrivate } from "../addresses.js";
 import { endpointUrl } from "../options.js";
@@ -23,9 +23,9 @@ import type { ShellApi } from "../shell.js";
 import type { RpcStub } from "capnweb";
 import type { Pointer } from "bun:ffi";
 import { RefusingShell } from "../refusing-shell.js";
-import { connectControl, daemonStatePath, processExited, removeStaleState, runsUnder, startDaemon, stopDaemon, type ControlConnection, type DaemonStatus } from "./daemon.js";
+import { connectControl, daemonStatePath, processExited, removeStaleState, runsUnder, staleState, startDaemon, stopDaemon, type ControlConnection, type DaemonStatus } from "./daemon.js";
 import { selfInvocation, selfPath } from "../runtime.js";
-import { behindHint, CNS_VERSION, daemonDrift, describeVersion, reportedVersion, restartAdvice, sessionsHint, versionOrder } from "../version.js";
+import { behindHint, CNS_VERSION, daemonDrift, describeVersion, reportedVersion, restartAdvice, restartFixes, sessionsHint, versionOrder, type RestartFacts } from "../version.js";
 import { holderDirectory, HOLDERS, socketsTooLong } from "../held-sessions.js";
 import { knownLatestRelease } from "../releases.js";
 import { describeService, installService, installedService, installedServiceRuns, lingering, registeredTask, runTask, startInstalledService, serviceEnvironment, serviceFailed, serviceFile, serviceKind, serviceLog, serviceName, serviceOverrides, SETTING_VARIABLES, startService, TaskGone, taskGone, taskName, uninstallService, type ServiceKind } from "../service.js";
@@ -38,7 +38,7 @@ export interface UpOptions { bind?: string; port?: string; state?: string; insta
 export interface PairOptions { name?: string; yes?: boolean; request?: string; grant?: string; expires?: string; state?: string; long?: boolean }
 export interface PeersOptions { json?: boolean; state?: string }
 export interface StatusOptions { json?: boolean; state?: string }
-export interface DoctorOptions { json?: boolean; state?: string }
+export interface DoctorOptions { json?: boolean; state?: string; fix?: boolean; dryRun?: boolean }
 
 interface Prompt {
   /** --yes: every question takes its default. */
@@ -382,26 +382,24 @@ export function sessionFacts(status: Pick<DaemonStatus, "keepsSessions" | "servi
  * when it is. A daemon keeps the executable it started with, so an upgrade reaches paired devices,
  * and commands that use the daemon's links, only once the daemon restarts.
  */
-function driftWarning(status: DaemonStatus, state?: string): string | undefined {
+function driftWarning(status: DaemonStatus, state?: string, facts?: RestartFacts): string | undefined {
   // The advice asks the service manager, so skip it when there is no drift to explain.
   if (versionOrder(reportedVersion(status.version)) === "same") return undefined;
-  const self = { version: CNS_VERSION, executable: selfPath() };
-  const installed = installedService(daemonStatePath(state));
   return daemonDrift({
     daemon: { version: status.version, ...status.executable ? { executable: printable(status.executable) } : {} },
-    self,
-    advice: restartAdvice({
-      ...sessionFacts(status, daemonStatePath(state), installed),
-      ...installed ? {
-        installed: {
-          kind: installed.kind, ...installedServiceRuns(installed, self.executable),
-          overrides: serviceOverrides(installed.kind, self.executable).map(printable),
-        },
-      } : {},
-      platform: process.platform,
-    }),
+    self: { version: CNS_VERSION, executable: selfPath() },
+    advice: restartAdvice(facts ?? restartFacts(status, daemonStatePath(state))),
     which: process.platform === "win32" ? "Get-Command cns" : "command -v cns",
   });
+}
+
+/** How the daemon at `state` runs, for restartAdvice: sessionFacts, and the systemd drop-ins that run another cns. */
+function restartFacts(status: DaemonStatus, state: string, installed = installedService(state)): RestartFacts {
+  const self = selfPath();
+  return {
+    ...sessionFacts(status, state, installed),
+    ...installed ? { installed: { kind: installed.kind, ...installedServiceRuns(installed, self), overrides: serviceOverrides(installed.kind, self).map(printable) } } : {},
+  };
 }
 
 function requireServiceKind() {
@@ -776,42 +774,103 @@ export async function status(options: StatusOptions): Promise<void> {
   console.log(links.length ? `Links:       ${links.map((link) => `${link.name} (${link.address}, ${link.hostname}, ${link.version ? `cns ${link.version}` : "older cns"})`).join(", ")}` : "Links:       none");
 }
 
-/** `cns doctor` with no name: whether paired devices can reach this device, and from where. */
+/**
+ * What cns doctor --fix may change here, from a short list of steps that are harmless to repeat and
+ * touch nothing else: restart a daemon on an older cns as cns daemon restart does, when that ends
+ * no named session, or remove the state file a crashed daemon left. `does` is said as it is done.
+ */
+interface Fix { would: string; does: string; apply(): Promise<void> }
+
+/** Each cns on PATH, in order, one path per file: a shell runs the first. Windows has no nix profile to look for. */
+function cnsOnPath(): string[] {
+  if (process.platform === "win32") return [];
+  const seen = new Set<string>();
+  return (process.env.PATH ?? "").split(path.delimiter).flatMap((dir) => {
+    if (!path.isAbsolute(dir)) return [];
+    const file = path.join(dir, "cns");
+    try {
+      const real = realpathSync(file);
+      if (!statSync(real).isFile() || seen.has(real)) return [];
+      seen.add(real);
+      return [strictlyPrintable(file)];
+    } catch { return []; }
+  });
+}
+
+/** `cns doctor` with no name: whether paired devices can reach this device, and from where; with --fix, also the safe fixes. */
 async function doctorSelf(options: DoctorOptions): Promise<void> {
+  const state = daemonStatePath(options.state);
   let identity: SelfFacts["identity"];
   try {
     const loaded = loadIdentity();
     identity = loaded ? { fingerprint: loaded.fingerprint, publicKey: loaded.publicKey } : { missing: true };
   } catch (error) { identity = { error: printable(errorMessage(error)) }; }
   let daemon: SelfFacts["daemon"] = { running: false };
+  let fix: Fix | undefined;
   let control: ControlConnection | undefined;
-  try { control = await connectControl(options.state); }
+  try { control = await connectControl(state); }
   catch (error) {
     const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
     if (!missing) daemon = { running: false, error: `its state file is there but it does not answer: ${printable(errorMessage(error))}` };
+    const stale = !missing && options.fix ? await staleState(state) : undefined;
+    if (stale) {
+      const what = `the state file ${strictlyPrintable(state)}, left by a daemon (pid ${stale.pid}) that no longer runs`;
+      fix = {
+        would: `remove ${what}`, does: `Removing ${what}.`,
+        // Checked again, and removed only while it holds the same daemon's token.
+        async apply() { console.log(await removeStaleState(state) ? "Removed it. cns up starts a daemon." : "Left it: it is no longer a stale daemon's."); },
+      };
+    }
   }
+  const installed = installedService(state);
   if (control) {
     try {
       const info = await control.remote.status();
       const version = reportedVersion(info.version);
-      const drift = driftWarning(info, options.state);
+      const facts = versionOrder(version) === "same" ? undefined : restartFacts(info, state, installed);
+      const drift = driftWarning(info, state, facts);
       daemon = {
         running: true, pid: info.pid, url: info.url, addresses: info.addresses ?? [], ...info.identity ? { identity: info.identity } : {}, ...info.relay ? { relay: info.relay } : {},
         ...info.relayRegistered !== undefined ? { relayRegistered: info.relayRegistered } : {}, ...version ? { version } : {}, ...drift ? { drift } : {},
       };
+      // A restart loads the identity file, so only with one that is the daemon's own: never a new or another identity.
+      const ownIdentity = "publicKey" in identity && info.identity?.publicKey === identity.publicKey;
+      if (facts && ownIdentity && restartFixes({ ...facts, ...version ? { version } : {}, ...Array.isArray(info.sessions) ? { sessions: info.sessions } : {} })) {
+        const what = `the daemon, which runs cns ${version}, so that it runs this cns ${CNS_VERSION}, as cns daemon restart does (${info.keepsSessions ? "named sessions keep running" : "it has no named sessions"})`;
+        // restart hands the work to a process of its own, so cns run DEVICE -- cns doctor --fix ends before the daemon does.
+        fix = { would: `restart ${what}`, does: `Restarting ${what}.`, apply: () => restart({ state }) };
+      }
     } catch (error) {
       daemon = { running: false, error: `it does not answer: ${printable(errorMessage(error))}` };
     } finally { control.close(); }
   }
   const relay = builtInRelay();
-  const { report, lines, exitCode } = selfCheck({ identity, identityPath: identityPath(), self: { version: CNS_VERSION, executable: selfPath() }, daemon, paired: listPeers().length, ...relay ? { relay } : {} });
+  const linger = installed?.kind === "systemd" ? lingering() : undefined;
+  const { report, lines, exitCode } = selfCheck({
+    identity, identityPath: identityPath(), self: { version: CNS_VERSION, executable: selfPath() }, daemon, paired: listPeers().length, ...relay ? { relay } : {},
+    ...linger !== undefined ? { linger: { user: strictlyPrintable(os.userInfo().username), enabled: linger } } : {}, onPath: cnsOnPath(),
+  });
   if (options.json) console.log(JSON.stringify(report, null, 2));
   else console.log(lines.join("\n"));
   if (exitCode) process.exitCode = exitCode;
+  if (!options.fix) return;
+  if (!fix) console.log("\nNothing for cns doctor --fix to change here.");
+  else if (options.dryRun) console.log(`\ncns doctor --fix would ${fix.would}.`);
+  else {
+    console.log(`\n${fix.does}`);
+    await fix.apply();
+  }
+  // A restart stands for the warning about an older daemon; removing a stale state file leaves the problem that no daemon runs.
+  if (report.problems.length + report.warnings.length > (fix && daemon.running ? 1 : 0)) {
+    console.log("cns doctor --fix leaves the rest to you: each Problem and Warning above names what to run.");
+  }
 }
 
 /** `cns doctor [NAME]`: with a name, how, and whether, this device reaches a paired device right now; without, a check of this device. */
 export async function doctor(name: string | undefined, options: DoctorOptions): Promise<void> {
+  if (options.dryRun && !options.fix) throw new Error("--dry-run goes with --fix: cns doctor --fix --dry-run shows what --fix would change.");
+  if (options.fix && name !== undefined) throw new Error(`cns doctor --fix checks and fixes this device only. For ${name}, run: cns run ${name} -- cns doctor --fix`);
+  if (options.fix && options.json) throw new Error("cns doctor --fix prints what it changes as text: leave out --json.");
   if (name === undefined) return doctorSelf(options);
   const entry = getPeer(name);
   if (!entry) throw new Error(`No paired device is saved as ${name}. cns peers lists the paired devices.`);

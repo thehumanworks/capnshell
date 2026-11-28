@@ -448,7 +448,18 @@ export function createCli(): Command {
     .addOption(deviceOption("The paired device to check, in place of the NAME argument"))
     .option("-j, --json", "Print the report as JSON")
     .option("-S, --state <path>", "Local daemon state file")
-    .addHelpText("after", "\nWith NAME: exit 0 when an address answered as the paired device, 3 when it answered as another device or refused the pairing, 5 when none answered or none is saved.\nWithout: exit 0 when paired devices can reach this device (warnings, such as only private addresses, do not change it), 3 when the daemon runs as another identity, 5 when there is no identity, no paired daemon or no address.")
+    .option("-f, --fix", "Without NAME: also make the safe fixes, and say each one")
+    .option("-n, --dry-run", "With --fix: say what it would change, changing nothing")
+    .addHelpText("after", [
+      "",
+      "With NAME: exit 0 when an address answered as the paired device, 3 when it answered as another device or refused the pairing, 5 when none answered or none is saved.",
+      "Without: exit 0 when paired devices can reach this device (warnings, such as only private addresses, do not change it), 3 when the daemon runs as another identity, 5 when there is no identity, no paired daemon or no address.",
+      "",
+      "--fix makes only these fixes, which are harmless to repeat: it restarts a daemon that runs an older cns, as cns daemon",
+      "restart does, where that starts this cns and ends no named session; and it removes the state file a crashed daemon left.",
+      "Anything else it finds, such as a systemd drop-in that pins another cns, a nix profile install ahead on PATH, a service",
+      "manager cns did not install or lingering off, it prints with the command to run. Another device: cns run DEVICE -- cns doctor --fix",
+    ].join("\n"))
     .action(async (name: string | undefined, { device, ...options }) => { const { doctor } = await import("./commands/pairing-cli.js"); await doctor(oneDevice("doctor", name, device), options); });
   program.command("upgrade")
     .description("Upgrade cns on a paired device, or on every one, to the latest release, and restart its daemon on it")
