@@ -96,6 +96,11 @@ test("cns open refuses types that may run as programs, before copying anything, 
       return true;
     }, name);
   }
+  // The cns cp to run is quoted for this device's shell, so it can be pasted.
+  await mkdir(path.join(home, "My Docs"));
+  await writeFile(path.join(home, "My Docs", "it's.sh"), "#!/bin/sh\n");
+  await assert.rejects(open("My Docs/it's.sh"), (error: Error) => error.message.endsWith(`cns cp studio:${home}/My\\ Docs/it\\'s.sh .`));
+  await assert.rejects(open("My Docs"), (error: Error) => error.message.endsWith(`To copy the directory here: cns cp -r studio:${home}/My\\ Docs .`));
   assert.deepEqual(await readdir(root), []);
   assert.deepEqual(opened, []);
   // The extension is told in any case.

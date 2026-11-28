@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { quote } from "../completion.js";
 import { strictlyPrintable } from "../errors.js";
 import { powershell } from "../platform.js";
 import { copy, localSide, type Side } from "./copy.js";
@@ -66,12 +67,14 @@ export async function openCopy(from: Side, value: string, options: OpenOptions =
   const { root = os.tmpdir(), open = (file: string) => openWithDefaultApp(file) } = options;
   const source = from.resolve(value);
   const shown = strictlyPrintable(`${from.prefix}${source}`);
+  // As a word for this device's shell, so the command can be pasted.
+  const word = quote(process.platform === "win32" ? "pwsh" : "bash", shown);
   const found = await from.stat(source);
   if (!found) throw new Error(`${shown}: No such file or directory. With cns completion loaded, Tab completes the paths there (see cns completion --help).`);
-  if (found.kind === "directory") throw new Error(`${shown} is a directory; cns open opens one file. To copy the directory here: cns cp -r ${shown} .`);
+  if (found.kind === "directory") throw new Error(`${shown} is a directory; cns open opens one file. To copy the directory here: cns cp -r ${word} .`);
   const name = copyName(from.paths.basename(source));
   if (!OPENS.has(path.extname(name).slice(1).toLowerCase())) {
-    throw new Error(`cns open opens PDFs, images, audio, video and plain text (cns open --help lists them), which apps show rather than run; ${shown} may run as a program. To open it anyway, copy it here and open it yourself: cns cp ${shown} .`);
+    throw new Error(`cns open opens PDFs, images, audio, video and plain text (cns open --help lists them), which apps show rather than run; ${shown} may run as a program. To open it anyway, copy it here and open it yourself: cns cp ${word} .`);
   }
   await sweep(root);
   // mkdtemp makes the folder 0700, under a name no one could have made first.
