@@ -145,7 +145,8 @@ export async function openWithDefaultApp(file: string, at: Here = here()): Promi
   if (!how) throw new Error(`Nothing here opens files: install ${at.wsl ? "wslu, for wslview" : "xdg-utils, for xdg-open"}, or open the copy yourself: ${file}`);
   const program = path.basename(how.command);
   const child = spawn(how.command, how.args, {
-    env: { ...process.env, ...how.env }, stdio: ["ignore", "inherit", "inherit"], windowsHide: true,
+    // The app the opener starts would hold on to cns's output, and so keep a pipe from it open until the app closes.
+    env: { ...process.env, ...how.env }, stdio: "ignore", windowsHide: true,
     // xdg-open outside a desktop waits for the app. In a process group of its own, and not keeping
     // cns running, the app stays open when Ctrl-C ends cns.
     detached: at.platform !== "win32",

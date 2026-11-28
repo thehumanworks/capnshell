@@ -17,8 +17,11 @@ test("cns open copies a file from a paired device through its files grant and ha
   const record = path.join(root, "opened.txt");
   await mkdir(bin);
   await mkdir(tmp);
-  await writeFile(path.join(bin, "xdg-open"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${record}'\n`);
+  const app = path.join(root, "app.pid");
+  // As gio or kde-open do, it starts the app and returns at once, the app still running.
+  await writeFile(path.join(bin, "xdg-open"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${record}'\nsleep 20 &\necho $! > '${app}'\n`);
   await chmod(path.join(bin, "xdg-open"), 0o755);
+  cleanups.push(async () => { try { process.kill(Number(await readFile(app, "utf8")), "SIGKILL"); } catch { /* Not started, or ended. */ } });
   const device = async (name: string) => {
     const dir = path.join(root, name);
     await mkdir(dir, { mode: 0o700 });
@@ -44,8 +47,11 @@ test("cns open copies a file from a paired device through its files grant and ha
 
   await mkdir(path.join(alpha.dir, "docs"));
   await writeFile(path.join(alpha.dir, "docs", "report.pdf"), "%PDF-1.7 report", { mode: 0o755 });
+  // With its output piped, as an agent or `| cat` reads it, cns ends with the opener, not the app.
+  const started = performance.now();
   const opened = await cli(client, ["open", "alpha:docs/report.pdf"]);
   assert.equal(opened.code, 0, opened.stderr);
+  assert.ok(performance.now() - started < 10_000, `cns open took ${Math.round(performance.now() - started)} ms`);
   const [folder] = (await readdir(tmp)).filter((name) => name.startsWith(FOLDER_PREFIX));
   const copy = path.join(tmp, folder!, "report.pdf");
   assert.equal(opened.stdout, `Copied alpha:${alpha.dir}/docs/report.pdf to ${copy}; the first cns open a day from now removes it.\n`);
