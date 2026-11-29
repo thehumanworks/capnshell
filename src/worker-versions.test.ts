@@ -160,8 +160,8 @@ test("in cns doctor an older Worker is a warning with the command to deploy it a
 });
 
 test("only a device that uses a gateway has it checked: CNS_GATEWAY, a mesh's gateway, or the gateway's own pairing", () => {
-  const device = (name: string, extra: Partial<{ addresses: string[]; outgoing: string[]; gateway: true }> = {}) =>
-    ({ name, addresses: extra.addresses ?? [], grants: { incoming: [], outgoing: (extra.outgoing ?? []) as never[] }, ...extra.gateway ? { gateway: true as const } : {} });
+  const device = (name: string, extra: Partial<{ addresses: string[]; outgoing: string[]; gateway: true; mesh: string }> = {}) =>
+    ({ name, addresses: extra.addresses ?? [], grants: { incoming: [], outgoing: (extra.outgoing ?? []) as never[] }, ...extra.gateway ? { gateway: true as const } : {}, ...extra.mesh ? { mesh: extra.mesh } : {} });
   const studio = device("studio", { addresses: ["ws://10.0.0.2:47381"], outgoing: ["shell"] });
   assert.equal(usesGateway([studio, device("phone")], {}), false);
   assert.equal(usesGateway([studio], { CNS_GATEWAY: "https://gateway.example" }), true);
@@ -171,6 +171,9 @@ test("only a device that uses a gateway has it checked: CNS_GATEWAY, a mesh's ga
   // A device of one's own that is called gateway, such as a router, is not the cns gateway.
   assert.equal(usesGateway([device("gateway", { addresses: ["ws://192.168.1.1:47381"] })], {}), false);
   assert.equal(usesGateway([device("gateway", { outgoing: ["files"] })], {}), false);
+  // A mesh member is a daemon whose address and grants come over the link, so it can have neither yet; only the mesh's list says it is the gateway.
+  assert.equal(usesGateway([device("gateway", { mesh: "home" })], {}), false);
+  assert.equal(usesGateway([device("gateway", { mesh: "home", gateway: true })], {}), true);
 });
 
 test("a dial through an old relay that fails with a 404 gets the redeploy hint once per process, asking the relay once", async (t) => {

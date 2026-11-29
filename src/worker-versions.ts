@@ -149,13 +149,14 @@ export async function checkWorkers(options: { relay: string | undefined; gateway
 /**
  * Whether this device uses a gateway, so that cns doctor checks it: CNS_GATEWAY names one, or a
  * paired device is the gateway. A mesh's record says so; a pairing made with cns gateway pair is
- * saved under the name the gateway suggests, gateway (gateway-2 when that was taken), with no
- * address and granting this device nothing, as the gateway's is. A device that never set up a
- * gateway has neither, so cns doctor says nothing of one.
+ * a direct one, saved under the name the gateway suggests, gateway (gateway-2 when that was
+ * taken), with no address and granting this device nothing, as worthDialing in link-rules.ts
+ * tells the gateway's. A gateway paired under another name is checked only with CNS_GATEWAY set.
+ * A device that never set up a gateway has none of these, so cns doctor says nothing of one.
  */
-export function usesGateway(peers: readonly Pick<PeerEntry, "name" | "addresses" | "grants" | "gateway">[], env: NodeJS.ProcessEnv = process.env): boolean {
+export function usesGateway(peers: readonly Pick<PeerEntry, "name" | "addresses" | "grants" | "mesh" | "gateway">[], env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.CNS_GATEWAY) return true;
-  return peers.some((peer) => peer.gateway === true || (/^gateway(-\d+)?$/.test(peer.name) && !peer.addresses.length && !peer.grants.outgoing.length));
+  return peers.some((peer) => peer.gateway === true || (peer.mesh === undefined && /^gateway(-\d+)?$/.test(peer.name) && !peer.addresses.length && !peer.grants.outgoing.length));
 }
 
 /** What relayDialHints gives: the advice for a dial of `addresses` that failed with `error`, or undefined. */
