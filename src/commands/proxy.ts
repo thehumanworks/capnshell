@@ -56,8 +56,9 @@ export function handshake(socket: net.Socket): Promise<{ host: string; port: num
       if (request === "more") return;
       if (request === "close") return done(undefined);
       if ("reply" in request) return done(undefined, requestReply(request.reply));
-      if (data.length > request.length) socket.unshift(data.subarray(request.length));
       done({ host: request.host, port: request.port });
+      // Once paused and no longer read here, so that it waits for the tunnel.
+      if (data.length > request.length) socket.unshift(data.subarray(request.length));
     };
     const closed = () => done(undefined);
     const timer = setTimeout(closed, REQUEST_MS);
