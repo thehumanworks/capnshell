@@ -84,4 +84,7 @@ test("the daily check upgrades this device's daemon through mise and the restart
   assert.equal(status.code, 0, status.output);
   assert.match(status.stdout, new RegExp(`^Last upgrade: .*, from cns 2\\.7\\.0 to ${CNS_VERSION.replaceAll(".", "\\.")}\\.$`, "m"));
   assert.doesNotMatch(status.stdout, /does not upgrade itself/);
+  const summary = await devices.cli(studio, ["status", "--state", studio.state]);
+  assert.equal(summary.code, 0, summary.output);
+  assert.match(summary.stdout, new RegExp(`^Auto-upgrade: on, last upgraded itself on \\d{4}-\\d\\d-\\d\\d, to ${CNS_VERSION.replaceAll(".", "\\.")}\\. cns upgrade --auto status says more\\.$`, "m"));
 });
