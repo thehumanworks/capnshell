@@ -424,8 +424,10 @@ test("renameFile puts a partial copy in place beside its file and nowhere else, 
   const target = path.join(dir, "report.pdf");
   const part = path.join(dir, partName("report.pdf"));
   const encode = (text: string) => new TextEncoder().encode(text);
-  // Written as cns cp writes one: with part, from the start.
-  await api.writeFileAt(part, encode("new copy"), { offset: 0, truncate: true, mode: 0o640 | 0o200, part: true });
+  // Written as cns cp writes one: with part, from the start. Further on, a missing one is not made again with a hole.
+  await assert.rejects(api.writeFileAt(part, encode("copy"), { offset: 4, part: true }), { code: "ENOENT" });
+  await api.writeFileAt(part, encode("new "), { offset: 0, truncate: true, mode: 0o640 | 0o200, part: true });
+  await api.writeFileAt(part, encode("copy"), { offset: 4, part: true });
   await assert.rejects(api.renameFile("relative", target), /absolute/);
   await assert.rejects(api.renameFile(part, "relative"), /absolute/);
   // Only the hidden name beside the file: not another name, and not the same name in another folder.

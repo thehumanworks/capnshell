@@ -266,8 +266,9 @@ export async function writeFileAt(file: string, data: Uint8Array, options: Write
   const target = pathSchema.parse(file);
   const bytes = dataSchema.parse(data);
   const { offset, truncate, mode, part } = writeAtOptionsSchema.parse(options);
+  // A partial copy is created only from its start, so one that went missing partway is not made again with a hole.
   const handle = part
-    ? await openRegular(target, constants.O_WRONLY | constants.O_CREAT, { mode: mode ?? 0o666, own: true, refused: () => inTheWay(target) })
+    ? await openRegular(target, constants.O_WRONLY | (truncate ? constants.O_CREAT : 0), { mode: mode ?? 0o666, own: true, refused: () => inTheWay(target) })
     : await open(target, constants.O_WRONLY | constants.O_CREAT | (truncate ? constants.O_TRUNC : 0), mode ?? 0o666);
   try {
     // A partial copy is emptied only once it is known to be one.
