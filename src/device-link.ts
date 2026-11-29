@@ -7,6 +7,7 @@ import { builtInRelay } from "./relay-config.js";
 import { dialAddresses, isRelayAddress } from "./relay-hub.js";
 import { connectFirst, rpcSession } from "./secure.js";
 import type { ShellApi } from "./shell.js";
+import { builtInRelayHint, withHint } from "./worker-versions.js";
 
 /** How long a command waits for the local daemon to lend it a link before dialing the device itself. */
 export const LEND_MS = 3000;
@@ -46,7 +47,16 @@ export async function openDeviceLink(device: Device, identity: Identity, signal:
   const lent = await borrowDeviceLink(device, identity, signal);
   if (lent) return lent;
   signal.throwIfAborted();
-  const { channel, url } = await connectFirst(dialAddresses(device, builtInRelay()), identity, { expect: device.publicKey, signal });
+  const addresses = dialAddresses(device, builtInRelay());
+  let opened: Awaited<ReturnType<typeof connectFirst>>;
+  try { opened = await connectFirst(addresses, identity, { expect: device.publicKey, signal }); }
+  catch (error) {
+    // Only once the dial failed: a built-in relay deployed before what this cns needs says so, once per process.
+    const hint = await builtInRelayHint(error, addresses, signal);
+    if (hint && error instanceof Error) error.message = withHint(error.message, hint);
+    throw error;
+  }
+  const { channel, url } = opened;
   // One command's own connection only uses the other device and offers it nothing.
   const remote = rpcSession<ShellApi>(channel, new RefusingShell());
   return {
