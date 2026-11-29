@@ -426,7 +426,7 @@ export async function renameFile(from: string, to: string, options: RenameOption
  */
 export function partOfPath(name: string, platform: string = process.platform): boolean {
   if (!name || name === "." || name === ".." || /[/\0]/.test(name)) return false;
-  return platform !== "win32" || !(/[\\:*?"<>|\x00-\x1f]|[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name));
+  return platform !== "win32" || !(/[\\:*?"<>|\x00-\x1f]|[. ]$/.test(name) || /^(con|prn|aux|nul|(com|lpt)[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$|clock\$)(\.|$)/i.test(name));
 }
 
 /** A refusal whose message starts with its code, as the system's errors do, so a caller can tell it over RPC. */
@@ -451,7 +451,7 @@ async function below(root: string, relative: string): Promise<string> {
 /**
  * Rename `from` to `to`, both below `root` (cns mount's MOVE): one rename within one root, never a
  * copy. `from` is a regular file this user may write (writable, as renameFile's target is) or an
- * empty folder; `to` is missing or, with `overwrite`, a regular file this user may write, never a
+ * empty folder that is this user's and that it may write; `to` is missing or, with `overwrite`, a regular file this user may write, never a
  * folder. Every folder below `root` on both paths must be a real one (below). A name that differs
  * only in case or Unicode form, on a file system that ignores either, is the same entry and may be
  * renamed. Disks are never crossed (EXDEV), and on Windows a busy rename is tried again (replaceFile).
@@ -465,6 +465,12 @@ export async function moveFile(root: string, from: string, to: string, options: 
   const moving = await lstat(source);
   if (moving.isDirectory()) {
     if ((await readdir(source)).length) throw refusal("ENOTEMPTY", `${source} is a folder that holds files or folders: a move takes a file or an empty folder.`);
+    // Another user's empty folder, in a folder this one may write, is not this one's to rename, and then to make again as its own.
+    // Its owner's write bit says whether this user may write it: access() would ask for the real user, not the effective one.
+    const user = process.geteuid?.();
+    if (user !== undefined && moving.uid !== user) throw refusal("EACCES", `${source} is another user's folder, which a move does not take.`);
+    const writes = user !== undefined ? (moving.mode & 0o200) !== 0 : await access(source, constants.W_OK).then(() => true, () => false);
+    if (!writes) throw refusal("EACCES", `${source} is a folder this user may not write, which a move does not take.`);
   } else if (moving.isFile()) await writable(source);
   else throw refusal("EPERM", `${source} is ${moving.isSymbolicLink() ? "a link" : "not a regular file"}, which a move does not take.`);
   const there = await lstat(target).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });

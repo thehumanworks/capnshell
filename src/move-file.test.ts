@@ -85,19 +85,26 @@ test("moveFile neither goes through nor takes a link, and follows the root alone
   assert.equal(await readFile(at("inside", "b.txt"), "utf8"), "a");
 });
 
-test("moveFile moves and replaces only files this user may write: not a read-only one, nor another user's", { skip: windows }, async (t) => {
+test("moveFile moves and replaces only files and folders this user may write: not a read-only one, nor another user's", { skip: windows }, async (t) => {
   const { dir, api, at } = await folder(t);
   await writeFile(at("read-only"), "kept");
   await chmod(at("read-only"), 0o444);
   await writeFile(at("mine"), "mine");
+  await mkdir(at("read-only folder"));
+  await chmod(at("read-only folder"), 0o555);
   const targets = [at("read-only")];
+  const folders = [at("read-only folder")];
   // Root may write any file, so as root this runs as nobody, whose the folder and its files are, and root's file is not.
   const root = process.geteuid?.() === 0;
   if (root) {
     await writeFile(at("root's"), "kept");
     await chmod(at("root's"), 0o644);
     targets.push(at("root's"));
-    for (const file of [dir, at("read-only"), at("mine")]) await chown(file, 65534, 65534);
+    // Root's empty folder, which anyone may write, in nobody's: nobody may rename it, but it is not nobody's.
+    await mkdir(at("root's folder"));
+    await chmod(at("root's folder"), 0o777);
+    folders.push(at("root's folder"));
+    for (const file of [dir, at("read-only"), at("mine"), at("read-only folder")]) await chown(file, 65534, 65534);
     process.setegid!(65534);
     process.seteuid!(65534);
   }
@@ -107,6 +114,10 @@ test("moveFile moves and replaces only files this user may write: not a read-onl
       await assert.rejects(api.moveFile(dir, name, "moved"), { code: "EACCES" });
       await assert.rejects(api.moveFile(dir, "mine", name, { overwrite: true }), { code: "EACCES" });
       assert.equal(await readFile(target, "utf8"), "kept");
+    }
+    for (const empty of folders) {
+      await assert.rejects(api.moveFile(dir, path.basename(empty), "moved"), { code: "EACCES" }, empty);
+      assert.ok((await stat(empty)).isDirectory());
     }
     assert.equal(await readFile(at("mine"), "utf8"), "mine");
   } finally {
@@ -130,6 +141,6 @@ test("moveFile never crosses disks", { skip: process.platform !== "linux" }, asy
 test("partOfPath takes names alone, and on Windows only those it can hold", () => {
   for (const name of ["a.txt", ".hidden", "...", "with space", "ünïcode", "a\\b", "con.txt", "x:y"]) assert.equal(partOfPath(name, "linux"), true, name);
   for (const name of ["", ".", "..", "a/b", "nul\0"]) assert.equal(partOfPath(name, "linux"), false, JSON.stringify(name));
-  for (const name of ["a\\b", "x:y", "x*", "q?", "\"q\"", "<a>", "a|b", "tab\t", "dot.", "space ", "CON", "con.txt", "Lpt1.log", "COM9"]) assert.equal(partOfPath(name, "win32"), false, name);
-  for (const name of ["a.txt", "console", "com10", ".hidden", "ünïcode"]) assert.equal(partOfPath(name, "win32"), true, name);
+  for (const name of ["a\\b", "x:y", "x*", "q?", "\"q\"", "<a>", "a|b", "tab\t", "dot.", "space ", "CON", "con.txt", "Lpt1.log", "COM9", "COM0", "com\u00b9", "LPT\u00b3.txt", "CONIN$", "conout$.log", "CLOCK$"]) assert.equal(partOfPath(name, "win32"), false, name);
+  for (const name of ["a.txt", "console", "com10", ".hidden", "ünïcode", "conin", "clock", "com\u00b4"]) assert.equal(partOfPath(name, "win32"), true, name);
 });
