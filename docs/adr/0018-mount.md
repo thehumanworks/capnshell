@@ -152,14 +152,17 @@ and Dolphin by hand. Also CLI, completion, README, `skills/cns-remote`. B is ~60
   deleted. Once ADR 0017 decides, `remove()` in `src/mount.ts` calls `removeFile(root, relative)`
   on a device that lists it, as `move()` calls `moveFile`.
 - **The hints are pasted into a shell here**, which strips one level of quotes, and `cns run` joins
-  its words with spaces: so the device's command is one word for this device's shell (Bash, or
-  PowerShell on Windows), and each path in it a word for the device's, quoted only where a
-  character needs it: `cns run studio -- 'rm -r -- '\''/home/me/My Folder'\'''`. On a Windows
-  device the commands are `Remove-Item -LiteralPath 'PATH' [-Recurse]` and
-  `[System.IO.Directory]::Move('FROM', 'TO')`, which reads no wildcards. No line is printed for a
-  name with control or format characters, which stderr would not show as they are, nor, on Windows
-  here, for one with `"`, which Windows PowerShell 5.1 passes to a program unescaped; stderr then
-  says to do it on the device.
+  its words with spaces: so the device's command is one word for this device's shell, and each
+  path in it a word for the device's, quoted only where a character needs it: `cns run studio --
+  'rm -r -- '\''/home/me/My Folder'\'''`. This device's shell is PowerShell on Windows, unless
+  `MSYSTEM` is set or `SHELL` names a POSIX shell (Git Bash, MSYS2, Cygwin), and bash or zsh
+  elsewhere. fish, where `SHELL` names it, quotes as bash does but reads `\'` and `\\` inside
+  single quotes, so it gets no line that holds a backslash. On a Windows device the commands are `Remove-Item -LiteralPath
+  PATH [-Recurse]` and `[System.IO.Directory]::Move('FROM', 'TO')`, which reads no wildcards and
+  whose arguments are always quoted, as .NET strings. No line is printed for a name with control
+  or format characters, which stderr would not show as they are, nor, for PowerShell here, for one
+  with `"`, which Windows PowerShell 5.1 passes to a program unescaped; stderr then says to do it
+  on the device.
 - **Reads.** GET, HEAD and COPY stat the file afresh, never from the 2 s cache. A read is cut off
   (the stream errors, never a short end) when a part's `size` differs from the one its headers
   gave, and the last of several parts goes only once a fresh `stat` finds the same size and time;
@@ -167,21 +170,25 @@ and Dolphin by hand. Also CLI, completion, README, `skills/cns-remote`. B is ~60
 - **Finder's files** stay in memory only for Finder's own requests (a `User-Agent` of `WebDAVFS` or
   `WebDAVLib`); any other client reads and writes the device's `._` and `.DS_Store` files as files.
 - **Case.** On a Mac's or Windows' device, partial copies are hidden and Finder's names found in any
-  case, and saves to names that differ only in case take turns, as they share one partial copy.
+  case, stats and listings are kept by name in any case, and saves to names that differ only in
+  case take turns, as they share one partial copy.
 - **moveFile** takes `/`-separated names relative to root, each checked on the device as the
   mount checks names (`partOfPath`), so a peer's call cannot climb out with `..` or a drive letter.
   Its refusals start with their code (`ENOTEMPTY:`, `EXDEV:`), which the mount maps to 403 and 412.
   An empty folder moves only when it is this user's and its owner may write it, so another user's
   empty folder in a shared folder is not renamed and made again; on Windows, whose `stat` names no
-  owner, the folder's ACL decides, as for any rename there. It also refuses a `to` that is another hard link of `from`; a rename to another case of
-  its own name, on a file system that takes the two for one, is let through.
+  owner, the folder's ACL decides, as for any rename there. It also refuses a `to` that is another
+  hard link of `from`; a rename to another case of its own name, on a file system that takes the
+  two for one, is let through.
 - **Authentication.** The challenge offers Digest alone: Bun joins two `WWW-Authenticate` headers
   into one, which RFC 7235 allows and some clients misread; Basic sent unasked (`curl -u`) is still
-  taken. Each nonce's `nc` and `cnonce` are taken once, and a nonce answers at most 10,000
-  requests: a request seen again gets a new nonce with `stale=TRUE`, without the password. A
-  request whose `Sec-Fetch-Site` is other than `none` or `same-origin` is 403, as one with an
-  `Origin` is. LOCK, PROPPATCH and MKCOL bodies over 64 KiB are 413. Sizes and times from the
-  device that are not numbers in range are 502, never put in XML.
+  taken. A nonce is good for 10 minutes and answers any number of requests; `nc` and `cnonce` are
+  not tracked. Taking each once was tried and left out: no client was tried against it by hand,
+  one that sends a header again (a streamed PUT, say) may not recover from `stale=TRUE`, and a
+  header seen on loopback, which is what it would stop being sent again, is seen only by an
+  administrator. A request whose `Sec-Fetch-Site` is other than `none` or `same-origin` is 403, as
+  one with an `Origin` is. LOCK, PROPPATCH and MKCOL bodies over 64 KiB are 413. Sizes and times
+  from the device that are not numbers in range are 502, never put in XML.
 - **A device removed here** (`cns peer remove studio`), or another saved under its name, is looked
   for at most once a second, once a request is authenticated: the mount exits 3 even while its own
   link stays up.
@@ -198,6 +205,13 @@ and Dolphin by hand. Also CLI, completion, README, `skills/cns-remote`. B is ~60
 
 - A Depth 1 listing is a `stat` per entry: about 8 s for 10,000 entries at 50 ms; `readdir` stops at
   10,000 without saying so, and a folder that lists that many says so once.
+- A file that grows while it is read, such as a log being written, cannot be read through the
+  mount: each read is cut off, or 503, as the file is not the one its headers described. `cns cp`
+  copies it as it is.
+- The lines printed for what the drive refuses are for bash, zsh or PowerShell here. fish reads
+  `\'` and `\\` inside single quotes: where `SHELL` names it, a line with a backslash (any path on
+  a Windows device) is not printed, and one pasted into fish from another shell may not do what
+  it says.
 - Locks are not enforced; permission bits are neither shown nor changed; no free-space figure. Office
   may fail to save to WebDAV at 127.0.0.1 (Cryptomator adds a hosts alias for it; cns edits no system
   file), and WebClient may leave a later Windows.

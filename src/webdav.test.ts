@@ -27,7 +27,7 @@ function memory(files: Record<string, string | number>): Store {
   };
 }
 
-test("every request needs the password, by Digest for the request it covers, once, or by Basic, from 127.0.0.1 or localhost alone, and no web page", async () => {
+test("every request needs the password, by Digest for the request it covers or by Basic, from 127.0.0.1 or localhost alone, and no web page", async () => {
   let admitted = 0;
   const handle = davHandler({ store: memory({}), password: "secret", port: 4918, say: () => {}, admit: () => { admitted++; } });
   const ask = (headers: Record<string, string>, url = "http://127.0.0.1:4918/") => handle(new Request(url, { method: "OPTIONS", headers: { Host: "127.0.0.1:4918", ...headers } }));
@@ -42,10 +42,8 @@ test("every request needs the password, by Digest for the request it covers, onc
   assert.equal(admitted, 0, "nothing unauthenticated is let in");
   assert.equal((await ask(digest("/"))).status, 200);
   assert.equal(admitted, 1);
-  // The same answer again, as one seen on the way would be: the client is asked to take a new nonce.
-  const replayed = await ask(digest("/"));
-  assert.equal(replayed.status, 401);
-  assert.match(replayed.headers.get("WWW-Authenticate")!, /stale=TRUE/);
+  // The same header again, as a client may send it: a nonce answers any number of requests while it is good.
+  assert.equal((await ask(digest("/"))).status, 200);
   assert.equal((await ask(digest("/", "secret", "OPTIONS", "00000002"))).status, 200);
   assert.equal((await ask(digest("/"), "http://127.0.0.1:4918/other")).status, 401, "another request");
   assert.equal((await ask(digest("/", "guess"))).status, 401);

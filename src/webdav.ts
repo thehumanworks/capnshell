@@ -56,8 +56,7 @@ const NONCE_MS = 10 * 60 * 1000;
 const PARALLEL = 8;
 /** The most a LOCK, PROPPATCH or MKCOL body may hold: each is a few hundred bytes of XML, or none. */
 const BODY_BYTES = 64 * 1024;
-/** The requests one Digest nonce may answer before the client is asked to take another. */
-const NONCE_USES = 10_000;
+
 /** What Windows' WebClient refuses until an administrator raises its limits. */
 const WINDOWS_FILE_BYTES = 50_000_000;
 const WINDOWS_LISTING_BYTES = 1_000_000;
@@ -109,8 +108,6 @@ export function rangeOf(header: string | null, size: number): [number, number] |
  */
 function authenticator(password: string): (request: Request) => Response | undefined {
   const key = randomBytes(32);
-  // Each nonce's counts already answered, while it is good: a request seen on the way is not taken twice.
-  const used = new Map<string, { until: number; counts: Set<string> }>();
   const sign = (time: string) => createHmac("sha256", key).update(time).digest("base64url").slice(0, 22);
   const challenge = (stale: boolean) => {
     const time = Date.now().toString(36);
@@ -139,17 +136,9 @@ function authenticator(password: string): (request: Request) => Response | undef
     const ha1 = md5(`${username}:${REALM}:${password}`);
     const ha2 = md5(`${request.method}:${uri}`);
     if (!same(response.toLowerCase(), md5(qop ? `${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}` : `${ha1}:${nonce}:${ha2}`))) return challenge(false);
-    const now = Date.now();
-    const since = parseInt(time, 36);
-    if (!(now - since <= NONCE_MS)) return challenge(true);
-    for (const [each, entry] of used) if (entry.until < now) used.delete(each);
-    const uses = used.get(nonce) ?? { until: since + NONCE_MS, counts: new Set<string>() };
-    used.set(nonce, uses);
-    // Once taken, or once the nonce answered many, the client is asked to take a new nonce, without the password.
-    const count = qop ? `${nc}:${cnonce}` : response.toLowerCase();
-    if (uses.counts.has(count) || uses.counts.size >= NONCE_USES) return challenge(true);
-    uses.counts.add(count);
-    return undefined;
+    // A nonce is good for NONCE_MS, and may answer any number of requests: one seen on loopback, sent
+    // again, is seen only by an administrator, and a client that sends a header twice is not refused.
+    return Date.now() - parseInt(time, 36) > NONCE_MS ? challenge(true) : undefined;
   };
 }
 

@@ -393,7 +393,7 @@ PATH is read as by `cp`: a relative or `~/` path starts at the device's home. It
 - **Exit status.** 1 when the first attempt fails, such as a folder that is not there or `Port 4918 is in use on this device. Pick another: cns mount studio:~/projects --local 14918`; 3 when the device no longer accepts this one, or was removed here; 4 when it no longer lets this one use its files (`cns: studio no longer lets this device use its files. To allow it, run on studio: cns peer grant laptop files`); 130, 143 or 129 on a signal. Eject the drive before Ctrl-C.
 - **Audit.** The device records the files calls as `cp`'s: `file.read` per file, `file.write` of the partial copy and `file.rename` per save, `file.mkdir`, and `file.move` with both names. Listing records nothing.
 
-A folder listing is a `stat` per entry, about 8 seconds for 10,000 entries at 50 ms, and shows at most 10,000. Permission bits are neither shown nor changed. [docs/adr/0018-mount.md](docs/adr/0018-mount.md) has the design.
+A folder listing is a `stat` per entry, about 8 seconds for 10,000 entries at 50 ms, and shows at most 10,000. Permission bits are neither shown nor changed. A file that grows while it is read, such as a log being written, cannot be read through the mount, as each read finds it changed: copy it with `cns cp`. The lines printed for what the drive refuses are for bash, zsh or PowerShell here (Git Bash, MSYS2 and Cygwin get bash's): fish reads `\'` and `\\` inside single quotes, so where `SHELL` names fish, a line with a backslash is not printed. [docs/adr/0018-mount.md](docs/adr/0018-mount.md) has the design.
 
 ## Forwarding ports
 
