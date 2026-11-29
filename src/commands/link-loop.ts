@@ -15,7 +15,7 @@ import { openOrWake } from "./wake.js";
  * The loop cns forward and cns proxy share (docs/adr/0011-port-forwarding.md): a listener on
  * 127.0.0.1 here, and a link to the device with the command's handle on it, which comes back
  * after it is lost while the listener stays. This device's daemon runs it too, for the forwards
- * it keeps (kept-forwards.ts, docs/adr/0017-kept-forwards.md).
+ * it keeps (kept-forwards.ts, docs/adr/0020-kept-forwards.md).
  */
 
 /** Say `message` on stderr, as cns forward and cns proxy say everything: it can hold the device's words. */

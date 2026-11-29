@@ -11,7 +11,7 @@ import { publicKeySchema } from "./peers.js";
 import { RETRY_MAX_MS, RETRY_MIN_MS } from "./shell-recovery.js";
 
 /*
- * Forwards this device's daemon keeps (cns forward --keep, docs/adr/0017-kept-forwards.md). Each
+ * Forwards this device's daemon keeps (cns forward --keep, docs/adr/0020-kept-forwards.md). Each
  * is cns forward's own loop (link-loop.ts) run in the daemon, over its standing link to the
  * device, so the device checks its grant for each connection as it does for cns forward, and a
  * device asleep is never woken. They are saved in one private file beside the daemon's state,

@@ -1,4 +1,4 @@
-# ADR 0017: Forwards the daemon keeps
+# ADR 0020: Forwards the daemon keeps
 
 - Status: accepted (the owner accepted the idea)
 - Date: 2026-11-29

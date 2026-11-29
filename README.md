@@ -400,7 +400,7 @@ cns forward --stop studio 5432                 # end one
 - **Saved** in a private file beside the daemon's state, `~/.cns/daemon-forwards.json` (mode 0600; on Windows, with the ACL of its folder, as the daemon's state), written whole or not at all. It holds each device's name and public key, and the ports: nothing secret.
 - **A device removed here** (`cns peer remove`), or paired again as another device, stops its forwards, which are no longer kept; the daemon's log says so, with what to run. The daemon's log also says when each forward links, loses its link, or is refused.
 
-The design is [docs/adr/0017-kept-forwards.md](docs/adr/0017-kept-forwards.md).
+The design is [docs/adr/0020-kept-forwards.md](docs/adr/0020-kept-forwards.md).
 
 ## A device's local networks
 
