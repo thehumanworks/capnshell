@@ -37,10 +37,9 @@ export async function autoUpgrade(mode: AutoMode, options: { state?: string } = 
     if (settings?.pending) console.log(`The upgrade to cns ${settings.pending.to} that is under way goes on: the daemon is restarting on it.`);
     return 0;
   }
-  const lines = describeAuto(settings, daemon);
-  // The first line says it is on; the rest what the daemon makes of it and when it checks.
-  console.log(changed ? lines[0]!.replace(/^Auto-upgrade is on (.*) since [^:]*\d\d:\d\d:/, "Auto-upgrade is now on $1:") : lines[0]!.replace(/^Auto-upgrade is on /, "Auto-upgrade was already on "));
+  console.log(`Auto-upgrade ${changed ? "is now" : "was already"} on for ${here}: its daemon upgrades cns itself, with the steps cns upgrade takes.`);
   if (retry) console.log(`The next check tries cns ${retry} again, which the daemon did not come back on after the last restart for it; restart.log beside its state file says why.`);
-  for (const line of lines.slice(1)) console.log(line);
+  // After the line that says it is on: when it checks, and what the daemon here makes of it.
+  for (const line of describeAuto(settings, daemon).slice(1)) console.log(line);
   return 0;
 }

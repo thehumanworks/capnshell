@@ -123,23 +123,21 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}T/).transform((value) => value.s
 /** What the dry run reads of autoUpgrade in another device's `cns status --json`: the rest is for people there. */
 const autoSchema = z.object({
   enabled: z.boolean(),
-  last: z.object({ at: day, outcome: z.enum(AUTO_OUTCOMES) }).nullish().catch(undefined),
-  lastUpgrade: z.object({ at: day, to: z.unknown().transform((value) => reportedVersion(value)) }).nullish().catch(undefined),
+  last: z.object({ at: day, outcome: z.enum(AUTO_OUTCOMES), to: z.unknown().optional().transform((value) => reportedVersion(value)) }).nullish().catch(undefined),
 });
 
 /**
- * One sentence on whether a device's daemon upgrades itself and when it last did, from autoUpgrade
- * in its `cns status --json`; undefined from a cns too old to say. Only dates, versions and words
- * from a fixed list are taken from the device.
+ * One sentence on whether a device's daemon upgrades itself and how its last check went, from
+ * autoUpgrade in its `cns status --json`; undefined from a cns too old to say. Only a date, a
+ * version and words from a fixed list are taken from the device.
  */
 export function autoSummary(value: unknown): string | undefined {
   const parsed = autoSchema.safeParse(value);
   if (!parsed.success) return undefined;
-  const { enabled, last, lastUpgrade } = parsed.data;
+  const { enabled, last } = parsed.data;
   if (!enabled) return "Auto-upgrade: off.";
-  const upgraded = lastUpgrade ? `last upgraded itself on ${lastUpgrade.at}${lastUpgrade.to ? `, to ${lastUpgrade.to}` : ""}` : "has not upgraded itself yet";
-  const checked = last && last.outcome !== "upgraded" && last.outcome !== "current" ? `; its last check, on ${last.at}, ${last.outcome === "failed" ? "failed" : `was ${last.outcome === "skipped" ? "skipped" : "left alone"}`}` : "";
-  return `Auto-upgrade: on, ${upgraded}${checked}.`;
+  if (!last) return "Auto-upgrade: on, no check yet.";
+  return `Auto-upgrade: on, last check on ${last.at}: ${last.outcome}${last.outcome === "upgraded" && last.to ? ` to ${last.to}` : ""}.`;
 }
 
 /**

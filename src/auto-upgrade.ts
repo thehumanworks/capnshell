@@ -41,15 +41,13 @@ const settingsSchema = z.object({
   changedAt: z.number(),
   /** The last check: when it began, how it ended, the cns it ran and the release it found, and what to run next. */
   last: z.object({ at: z.number(), outcome: z.enum(AUTO_OUTCOMES), from: version, to: version.optional(), reason: note.optional(), next: note.optional() }).optional(),
-  /** The last time a check upgraded cns: when the daemon came back on the release. */
-  lastUpgrade: z.object({ at: z.number(), from: version, to: version }).optional(),
   /**
    * A release the daemon did not come back on after a check restarted it: checks leave it alone,
    * as each try would end open shells again, until a newer one, or cns upgrade --auto on.
    */
   heldBack: version.optional(),
   /** A check whose release mise installed, handed to the restart: the daemon that comes up next says how it went. */
-  pending: z.object({ id: z.string().regex(/^[0-9a-f]{16}$/), at: z.number(), pid: z.int(), from: version, to: version, path: z.string().max(4096) }).optional(),
+  pending: z.object({ id: z.string().regex(/^[0-9a-f]{16}$/), at: z.number(), from: version, to: version, path: z.string().max(4096) }).optional(),
 });
 export type AutoSettings = z.infer<typeof settingsSchema>;
 /** How one check ended, as `last` keeps it. */
@@ -197,7 +195,6 @@ export interface AutoParts {
   /** The cns this daemon runs, and its executable. */
   version: string;
   executable: string;
-  pid: number;
   platform: NodeJS.Platform;
   setTimer(run: () => void, ms: number): unknown;
   clearTimer(timer: unknown): void;
@@ -222,7 +219,7 @@ export class AutoUpgrader {
     this.#host = host;
     this.#parts = {
       now: Date.now, random: Math.random, latest: () => latestRelease(), findMise, device: localDevice,
-      version: CNS_VERSION, executable: selfPath(), pid: process.pid, platform: process.platform,
+      version: CNS_VERSION, executable: selfPath(), platform: process.platform,
       setTimer: (run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return timer; },
       clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
       ...parts,
@@ -313,7 +310,7 @@ export class AutoUpgrader {
     if (compareVersions(from, target) >= 0) { this.#finish(started, { outcome: "current", from, to: target }); return; }
     const held = settings.heldBack;
     if (held && compareVersions(target, held) <= 0) {
-      this.#finish(started, { outcome: "skipped", from, to: target, reason: `cns ${held} is held back, as the daemon did not come back on it after a check restarted it`, next: `A newer release is tried; cns upgrade --auto on tries ${held} again.` });
+      this.#finish(started, { outcome: "skipped", from, to: target, reason: `cns ${held} is held back, as the daemon did not come back on it after a check restarted it` });
       return;
     }
     // The daemon knows what it runs: Nix's is never handed to mise.
@@ -337,7 +334,7 @@ export class AutoUpgrader {
       if (ready.result !== "ready") { this.#finish(started, recordOf(ready, from, target)); return; }
       // Kept before the restart, which ends this daemon: the daemon that comes up next says how it went.
       const id = randomBytes(8).toString("hex");
-      try { updateAuto((current) => current && { ...current, pending: { id, at: started, pid: this.#parts.pid, from, to: ready.to, path: ready.path } }); }
+      try { updateAuto((current) => current && { ...current, pending: { id, at: started, from, to: ready.to, path: ready.path } }); }
       catch (error) {
         this.#finish(started, { outcome: "failed", from, to: ready.to, reason: `mise installed cns ${ready.to} (${ready.path}), but cns cannot save that it restarts on it (${errorMessage(error)})`, next: `Run ${ready.path} daemon restart.` });
         return;
@@ -356,18 +353,16 @@ export class AutoUpgrader {
    * the restart (`id`) ends that, and `held` is a release the daemon did not come back on.
    */
   #finish(started: number, record: AutoRecord, id?: string, held?: string): void {
-    const now = this.#parts.now();
     const last = { at: started, ...record };
     try {
       updateAuto((current) => current && {
         ...current, last, pending: undefined,
         ...held ? { heldBack: held } : record.outcome === "upgraded" ? { heldBack: undefined } : {},
-        ...record.outcome === "upgraded" && record.to ? { lastUpgrade: { at: now, from: record.from, to: record.to } } : {},
       });
     } catch (error) { this.#host.say(`Auto-upgrade: cannot save how the check went (${errorMessage(error)}).`); }
     const moved = record.to !== undefined && record.outcome !== "current";
     this.#host.audit({
-      start: iso(started), end: iso(now), ...id ? { id } : {}, peer: THIS_DEVICE, fingerprint: null, action: "upgrade",
+      start: iso(started), end: iso(this.#parts.now()), ...id ? { id } : {}, peer: THIS_DEVICE, fingerprint: null, action: "upgrade",
       target: moved ? `cns ${record.from} to ${record.to}` : `cns ${record.from}`, outcome: record.outcome,
       ...record.reason === undefined ? {} : record.outcome === "failed" ? { error: record.reason } : { reason: record.reason },
     });
@@ -391,12 +386,12 @@ export function describeRecord(record: AutoRecord): string {
 export function autoJson(): Record<string, unknown> {
   let settings: AutoSettings | undefined;
   try { settings = readAuto(); } catch (error) { return { enabled: false, error: errorMessage(error) }; }
-  const { last, lastUpgrade, pending } = settings ?? {};
+  const { last, heldBack, pending } = settings ?? {};
   return {
     enabled: settings?.enabled === true,
     changedAt: settings ? iso(settings.changedAt) : null,
     last: last ? { at: iso(last.at), outcome: last.outcome, from: last.from, to: last.to ?? null, reason: last.reason ?? null, next: last.next ?? null } : null,
-    lastUpgrade: lastUpgrade ? { at: iso(lastUpgrade.at), from: lastUpgrade.from, to: lastUpgrade.to } : null,
+    heldBack: heldBack ?? null,
     upgrading: pending ? { since: iso(pending.at), to: pending.to } : null,
   };
 }
@@ -410,25 +405,24 @@ export interface DaemonFacts {
   upgradesItself?: boolean;
 }
 
-/** cns upgrade --auto status: the setting, whether the daemon here acts on it, the next check and how the last ones went. */
+/**
+ * cns upgrade --auto status: whether it is on, then when the daemon checks, what keeps it from
+ * acting here, and how its last check went. The first line is the one that says on or off.
+ */
 export function describeAuto(settings: AutoSettings | undefined, daemon: DaemonFacts, { hostname = os.hostname(), platform = process.platform } = {}): string[] {
   const here = `this device (${hostname})`;
-  if (!settings?.enabled) {
-    const lines = [`Auto-upgrade is off for ${here}${settings ? ` since ${localTime(settings.changedAt)}` : ""}. cns upgrade --auto on turns it on: its daemon then upgrades cns itself once a day, between ${WINDOW} here.`];
-    if (settings?.lastUpgrade) lines.push(`Last upgrade: ${localTime(settings.lastUpgrade.at)}, from cns ${settings.lastUpgrade.from} to ${settings.lastUpgrade.to}.`);
-    return lines.map(strictlyPrintable);
-  }
-  const lines = [`Auto-upgrade is on for ${here} since ${localTime(settings.changedAt)}: its daemon upgrades cns itself once a day, with the steps cns upgrade takes.`];
+  if (!settings?.enabled) return [`Auto-upgrade is off for ${here}. cns upgrade --auto on turns it on: its daemon then upgrades cns itself once a day, between ${WINDOW} here.`];
+  const lines = [
+    `Auto-upgrade is on for ${here}: its daemon upgrades cns itself, with the steps cns upgrade takes.`,
+    `Checks:       once a day between ${WINDOW} here, or within an hour of waking once a day has passed since the last.`,
+  ];
   const executable = daemon.executable ?? selfPath();
   if (installPath(executable) === "nix") lines.push(`Nix manages cns here, so each check leaves it alone. ${nixSteps(platform)}`);
   if (!daemon.running) lines.push("No daemon runs here, so nothing checks: cns up starts it.");
   else if (!daemon.upgradesItself) lines.push(`The daemon runs ${describeVersion(daemon.version)}, which does not upgrade itself: cns daemon restart moves it onto this cns, ${CNS_VERSION}.`);
   if (settings.heldBack) lines.push(`Held back:    cns ${settings.heldBack}, as the daemon did not come back on it after a restart. A newer release is tried; cns upgrade --auto on tries it again.`);
   if (settings.pending) lines.push(`Upgrading:    mise installed cns ${settings.pending.to} at ${localTime(settings.pending.at)}, and the daemon is restarting on it.`);
-  lines.push(`Checks:       once a day between ${WINDOW} here; a device asleep then checks within an hour of waking, once a day has passed since its last check.`);
   lines.push(`Last check:   ${settings.last ? `${localTime(settings.last.at)}, ${describeRecord(settings.last)}` : "none yet."}`);
-  lines.push(`Last upgrade: ${settings.lastUpgrade ? `${localTime(settings.lastUpgrade.at)}, from cns ${settings.lastUpgrade.from} to ${settings.lastUpgrade.to}.` : "none yet."}`);
-  lines.push("cns audit lists each check and how it went, as the action upgrade.");
   // What a check kept can hold what mise printed: each character shows as itself.
   return lines.map(strictlyPrintable);
 }

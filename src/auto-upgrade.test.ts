@@ -78,7 +78,7 @@ function upgrader({ at, feed, release = "2.20.0", ...parts }: Partial<AutoParts>
   let now = at ?? local(2026, 11, 30, 12);
   let asked = 0;
   const checker = new AutoUpgrader({ state, say: (line) => said.push(line), audit: (entry) => audited.push(entry) }, {
-    now: () => now, random: () => 0.5, version: "2.19.0", executable: old, pid: 4242, platform: "linux",
+    now: () => now, random: () => 0.5, version: "2.19.0", executable: old, platform: "linux",
     ...feed ? {} : { latest: async () => { asked++; return release; } },
     findMise: () => mise,
     setTimer: (run, ms) => { timers.push({ run, ms }); return ms; }, clearTimer: () => {},
@@ -112,7 +112,7 @@ test("auto-upgrade is off by default: nothing is saved, nothing is due, and a ch
   await configured(t);
   assert.equal(readAuto(), undefined);
   assert.equal(isDue(undefined, Date.now()), false);
-  assert.deepEqual(autoJson(), { enabled: false, changedAt: null, last: null, lastUpgrade: null, upgrading: null });
+  assert.deepEqual(autoJson(), { enabled: false, changedAt: null, last: null, heldBack: null, upgrading: null });
   const { checker, asked, audited } = upgrader();
   await checker.check();
   assert.equal(asked(), 0);
@@ -180,7 +180,7 @@ test("a clock that was once ahead does not stop the checks until its time comes"
   assert.equal(isDue(enabled(now + 365 * DAY), now), true);
   // A restart handed off at a time to come is over: it says so and the checks go on.
   await configured(t);
-  updateAuto(() => enabled(now - DAY, { pending: { id: "0123456789abcdef", at: now + 365 * DAY, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh } }));
+  updateAuto(() => enabled(now - DAY, { pending: { id: "0123456789abcdef", at: now + 365 * DAY, from: "2.19.0", to: "2.20.0", path: fresh } }));
   const { checker, asked } = upgrader({ at: now, release: "2.19.0" });
   await checker.check();
   assert.equal(readAuto()?.pending, undefined);
@@ -235,7 +235,7 @@ test("a newer release is installed with mise as cns upgrade does it, and the dae
   ]);
   assert.deepEqual(here.opened, [state]);
   const pending = readAuto()?.pending;
-  assert.deepEqual({ ...pending, id: undefined }, { id: undefined, at: night, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh });
+  assert.deepEqual({ ...pending, id: undefined }, { id: undefined, at: night, from: "2.19.0", to: "2.20.0", path: fresh });
   assert.equal(readAuto()?.last, undefined, "the new daemon says how it went");
   assert.deepEqual(audited, [{ start: new Date(night).toISOString(), phase: "start", id: pending!.id, peer: THIS_DEVICE, fingerprint: null, action: "upgrade", target: "cns 2.19.0 to 2.20.0" }]);
   assert.ok(said.some((line) => line.includes("restarting the daemon on it through the restart worker")));
@@ -249,15 +249,18 @@ test("a newer release is installed with mise as cns upgrade does it, and the dae
   const settings = readAuto()!;
   assert.equal(settings.pending, undefined);
   assert.deepEqual(settings.last, { at: night, outcome: "upgraded", from: "2.19.0", to: "2.20.0" });
-  assert.deepEqual(settings.lastUpgrade, { at: night + MINUTE, from: "2.19.0", to: "2.20.0" });
   assert.deepEqual(back.audited, [{
     start: new Date(night).toISOString(), end: new Date(night + MINUTE).toISOString(), id: pending!.id, peer: THIS_DEVICE, fingerprint: null, action: "upgrade", target: "cns 2.19.0 to 2.20.0", outcome: "upgraded",
   }]);
   assert.equal(formatAudit([back.audited[0]!]).split("\n")[1], `${new Date(night).toISOString().slice(0, 19).replace("T", " ")}  this device  upgrade  upgraded  cns 2.19.0 to 2.20.0`);
   const lines = describeAuto(settings, { running: true, upgradesItself: true, executable: fresh, version: "2.20.0" }, { hostname: "studio" });
   assert.match(lines.join("\n"), /^Last check: {3}\d{4}-\d\d-\d\d 0[34]:\d\d, upgraded from cns 2\.19\.0 to 2\.20\.0\.$/m);
-  assert.match(lines.join("\n"), /^Last upgrade: \d{4}-\d\d-\d\d 0[34]:\d\d, from cns 2\.19\.0 to 2\.20\.0\.$/m);
-  assert.equal(autoSummary(autoJson()), `Auto-upgrade: on, last upgraded itself on ${new Date(night + MINUTE).toISOString().slice(0, 10)}, to 2.20.0.`);
+  assert.deepEqual(lines, [
+    "Auto-upgrade is on for this device (studio): its daemon upgrades cns itself, with the steps cns upgrade takes.",
+    "Checks:       once a day between 03:00 and 05:00 here, or within an hour of waking once a day has passed since the last.",
+    "Last check:   2026-11-30 03:30, upgraded from cns 2.19.0 to 2.20.0.",
+  ]);
+  assert.equal(autoSummary(autoJson()), `Auto-upgrade: on, last check on ${new Date(night).toISOString().slice(0, 10)}: upgraded to 2.20.0.`);
   back.checker.stop();
 });
 
@@ -265,7 +268,7 @@ test("a restart that brings back the old cns, or none at all, is recorded as fai
   await configured(t);
   const on = local(2026, 11, 29, 14);
   const night = local(2026, 11, 30, 3, 30);
-  updateAuto(() => enabled(on, { pending: { id: "0123456789abcdef", at: night, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh } }));
+  updateAuto(() => enabled(on, { pending: { id: "0123456789abcdef", at: night, from: "2.19.0", to: "2.20.0", path: fresh } }));
   const same = upgrader({ at: night + MINUTE });
   same.checker.start();
   assert.equal(readAuto()?.last?.outcome, "failed");
@@ -275,11 +278,11 @@ test("a restart that brings back the old cns, or none at all, is recorded as fai
   assert.equal(readAuto()?.heldBack, "2.20.0");
   same.checker.stop();
   // Back on a newer cns than the release, installed by hand meanwhile: upgraded, to that one.
-  updateAuto((current) => current && { ...current, last: undefined, heldBack: undefined, pending: { id: "0123456789abcdef", at: night, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh } });
+  updateAuto((current) => current && { ...current, last: undefined, heldBack: undefined, pending: { id: "0123456789abcdef", at: night, from: "2.19.0", to: "2.20.0", path: fresh } });
   upgrader({ at: night + MINUTE, version: "2.21.0" }).checker.start();
   assert.deepEqual([readAuto()?.last?.outcome, readAuto()?.last?.to, readAuto()?.heldBack], ["upgraded", "2.21.0", undefined]);
   // The daemon that handed off the restart is still the one that runs, ten minutes on.
-  updateAuto((current) => current && { ...current, last: undefined, heldBack: undefined, pending: { id: "0123456789abcdef", at: night, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh } });
+  updateAuto((current) => current && { ...current, last: undefined, heldBack: undefined, pending: { id: "0123456789abcdef", at: night, from: "2.19.0", to: "2.20.0", path: fresh } });
   const stuck = upgrader({ at: night + RESTART_MS - MINUTE });
   await stuck.checker.check();
   assert.ok(readAuto()?.pending, "still within its time");
@@ -416,8 +419,8 @@ test("a cns that Nix manages is left alone, without asking for mise, and status 
   assert.match(last.next!, /^In its flake directory, run nix flake update capnshell/);
   assert.equal(audited[0]?.outcome, "left alone");
   const lines = describeAuto(readAuto(), { running: true, upgradesItself: true, executable: nix }, { hostname: "nixbox", platform: "linux" });
-  assert.match(lines[1]!, /^Nix manages cns here, so each check leaves it alone\. In its flake directory, run nix flake update capnshell .*sudo nixos-rebuild switch --flake \./);
-  assert.match(autoSummary(autoJson())!, /^Auto-upgrade: on, has not upgraded itself yet; its last check, on \d{4}-\d\d-\d\d, was left alone\.$/);
+  assert.match(lines[2]!, /^Nix manages cns here, so each check leaves it alone\. In its flake directory, run nix flake update capnshell .*sudo nixos-rebuild switch --flake \./);
+  assert.match(autoSummary(autoJson())!, /^Auto-upgrade: on, last check on \d{4}-\d\d-\d\d: left alone\.$/);
 });
 
 test("mise not on the daemon's PATH is recorded with what to run, never thrown", async (t) => {
@@ -512,11 +515,12 @@ test("the release feed is asked as cns upgrade asks it", async (t) => {
 test("cns status --json carries the setting, which the dry run on another device reads, taking only dates, versions and fixed words", () => {
   assert.equal(autoSummary(undefined), undefined);
   assert.equal(autoSummary({ enabled: false }), "Auto-upgrade: off.");
-  assert.equal(autoSummary({ enabled: true, last: null, lastUpgrade: null }), "Auto-upgrade: on, has not upgraded itself yet.");
-  assert.equal(autoSummary({ enabled: true, last: { at: "2026-11-30T03:41:00.000Z", outcome: "skipped" }, lastUpgrade: { at: "2026-11-28T03:12:00.000Z", to: "2.19.0" } }),
-    "Auto-upgrade: on, last upgraded itself on 2026-11-28, to 2.19.0; its last check, on 2026-11-30, was skipped.");
-  assert.equal(autoSummary({ enabled: true, last: { at: "2026-11-30T03:41:00.000Z", outcome: "failed" } }), "Auto-upgrade: on, has not upgraded itself yet; its last check, on 2026-11-30, failed.");
+  assert.equal(autoSummary({ enabled: true, last: null }), "Auto-upgrade: on, no check yet.");
+  assert.equal(autoSummary({ enabled: true, last: { at: "2026-11-30T03:41:00.000Z", outcome: "skipped", to: "2.20.0" } }), "Auto-upgrade: on, last check on 2026-11-30: skipped.");
+  assert.equal(autoSummary({ enabled: true, last: { at: "2026-11-30T03:41:00.000Z", outcome: "upgraded", to: "2.20.0" } }), "Auto-upgrade: on, last check on 2026-11-30: upgraded to 2.20.0.");
+  assert.equal(autoSummary({ enabled: true, last: { at: "2026-11-30T03:41:00.000Z", outcome: "failed" } }), "Auto-upgrade: on, last check on 2026-11-30: failed.");
   // What a device makes up is dropped.
-  assert.equal(autoSummary({ enabled: true, last: { at: "2026-11-30T03:41:00.000Z", outcome: "\u001b[31mhacked" }, lastUpgrade: { at: "yesterday", to: "2.19.0" } }), "Auto-upgrade: on, has not upgraded itself yet.");
-  assert.equal(autoSummary({ enabled: true, lastUpgrade: { at: "2026-11-28T03:12:00.000Z", to: "$(id)" } }), "Auto-upgrade: on, last upgraded itself on 2026-11-28.");
+  assert.equal(autoSummary({ enabled: true, last: { at: "2026-11-30T03:41:00.000Z", outcome: "\u001b[31mhacked" } }), "Auto-upgrade: on, no check yet.");
+  assert.equal(autoSummary({ enabled: true, last: { at: "yesterday", outcome: "upgraded" } }), "Auto-upgrade: on, no check yet.");
+  assert.equal(autoSummary({ enabled: true, last: { at: "2026-11-28T03:12:00.000Z", outcome: "upgraded", to: "$(id)" } }), "Auto-upgrade: on, last check on 2026-11-28: upgraded.");
 });
