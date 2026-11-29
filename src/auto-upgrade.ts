@@ -292,7 +292,8 @@ export class AutoUpgrader {
     const pending = this.#read()?.pending;
     if (!pending) return;
     const { version } = this.#parts;
-    if (version === pending.to) { this.#finish(pending.at, { outcome: "upgraded", from: pending.from, to: pending.to }, pending.id); return; }
+    // On the release, or on a newer one installed by hand meanwhile.
+    if (compareVersions(version, pending.to) >= 0) { this.#finish(pending.at, { outcome: "upgraded", from: pending.from, to: version }, pending.id); return; }
     this.#finish(pending.at, {
       outcome: "failed", from: pending.from, to: pending.to,
       reason: `mise installed cns ${pending.to} (${pending.path}), but the daemon came back on ${describeVersion(version)}`,

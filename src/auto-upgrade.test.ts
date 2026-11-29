@@ -274,6 +274,10 @@ test("a restart that brings back the old cns, or none at all, is recorded as fai
   assert.equal(same.audited[0]?.error, `mise installed cns 2.20.0 (${fresh}), but the daemon came back on cns 2.19.0`);
   assert.equal(readAuto()?.heldBack, "2.20.0");
   same.checker.stop();
+  // Back on a newer cns than the release, installed by hand meanwhile: upgraded, to that one.
+  updateAuto((current) => current && { ...current, last: undefined, heldBack: undefined, pending: { id: "0123456789abcdef", at: night, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh } });
+  upgrader({ at: night + MINUTE, version: "2.21.0" }).checker.start();
+  assert.deepEqual([readAuto()?.last?.outcome, readAuto()?.last?.to, readAuto()?.heldBack], ["upgraded", "2.21.0", undefined]);
   // The daemon that handed off the restart is still the one that runs, ten minutes on.
   updateAuto((current) => current && { ...current, last: undefined, heldBack: undefined, pending: { id: "0123456789abcdef", at: night, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh } });
   const stuck = upgrader({ at: night + RESTART_MS - MINUTE });
