@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { AuthError, authExitCode } from "../auth.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { explainDenial, getPeer, IPV4_PATTERN, MAC_PATTERN, reachablePeers, resolvePeer, type LanCard, type PeerEntry } from "../peers.js";
-import { RETRY_MAX_MS, RETRY_MIN_MS } from "../shell-recovery.js";
+import { RETRY_MIN_MS } from "../shell-recovery.js";
 import { cardAddress, holds, lanCards, macAddress, sendMagicPacket, usable, WAKE_PORT, wakeable, wakeHere, type SendPacket } from "../wake.js";
 import { hintedError } from "../worker-versions.js";
 import { connectDevice } from "./connect-device.js";
@@ -207,11 +207,24 @@ function sendFrom(senders: readonly Sender[], sleeper: string, here: readonly La
 /** How long cns run, cp, shell and forward wait for a device they woke, before their own limits apply. */
 export const WAKE_WAIT_MS = 30_000;
 
+/** The longest pause between tries at a woken device: cns shell's backoff, kept short so that the tries go on until the wait ends. */
+export const WAKE_RETRY_MAX_MS = 2_000;
+
 /**
  * Where openOrWake says what it does, what it calls once a wake packet went out (cns cp, which
- * wakes one device of two at most, counts so), and for tests, how it reaches senders and how long it waits.
+ * wakes one device of two at most, counts so), and for tests, how it reaches senders, how long it
+ * waits and its clock.
  */
-export interface WakeOnUse { say?: (message: string) => void; sent?: () => void; waitMs?: number; reach?: Reach; here?: () => LanCard[]; send?: SendPacket }
+export interface WakeOnUse {
+  say?: (message: string) => void;
+  sent?: () => void;
+  waitMs?: number;
+  reach?: Reach;
+  here?: () => LanCard[];
+  send?: SendPacket;
+  now?: () => number;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<unknown>;
+}
 
 /** Whether opening a link failed as nothing answered, or a relay closed it so: not a refusal by the device, such as a changed identity, nor a cancel. */
 const unanswered = (error: unknown, signal: AbortSignal) => !signal.aborted && (error instanceof AuthError ? error.code === "closed" : authExitCode(error) === 1);
@@ -220,17 +233,22 @@ const unanswered = (error: unknown, signal: AbortSignal) => !signal.aborted && (
  * `open` a link to paired device `name` for cns run, cp, shell or forward, borrowing the daemon's.
  * With `wake` (not --no-wake), when nothing answers, wake it as cns wake would, but only from this
  * device or through a paired device that lets this one run commands, once, and open a connection
- * of the command's own, with cns shell's backoff, until one opens or WAKE_WAIT_MS ends, saying so
- * on stderr. Its own, as the daemons' link to a device just woken may still be replaced, which
- * would end it under the command. Then it borrows the daemon's link once, for a device only its
- * own daemon's link reaches. Without anyone to send, or for any other failure, as for a device
- * removed here, it fails as `open` did.
+ * of the command's own, with cns shell's backoff capped at WAKE_RETRY_MAX_MS, until one opens or
+ * WAKE_WAIT_MS ends, the last try as it ends, saying so on stderr. Its own, as the daemons' link to
+ * a device just woken may still be replaced, which would end it under the command. Only when that
+ * last try is unanswered too does it borrow the daemon's link, for a device only its own daemon's
+ * link reaches. Without anyone to send, or for any other failure, as for a device removed here, it
+ * fails as `open` did.
  */
 export async function openOrWake<T>(name: string, open: (signal: AbortSignal, lend: boolean) => Promise<T>, signal: AbortSignal, wake: boolean, options: WakeOnUse = {}): Promise<T> {
   try { return await open(signal, true); }
   catch (error) {
     if (!wake || !unanswered(error, signal)) throw error;
-    const { say = (line: string) => { process.stderr.write(`cns: ${strictlyPrintable(line)}\n`); }, waitMs = WAKE_WAIT_MS, reach = reachWithin(CONNECT_MS, signal), here = lanCards, send = sendMagicPacket } = options;
+    const {
+      say = (line: string) => { process.stderr.write(`cns: ${strictlyPrintable(line)}\n`); },
+      waitMs = WAKE_WAIT_MS, reach = reachWithin(CONNECT_MS, signal), here = lanCards, send = sendMagicPacket,
+      now = Date.now, sleep = (ms: number, at: AbortSignal) => delay(ms, undefined, { signal: at }).catch(() => {}),
+    } = options;
     const cards = here();
     const peers = reachablePeers(() => {});
     let senders: Sender[] = [];
@@ -247,38 +265,37 @@ export async function openOrWake<T>(name: string, open: (signal: AbortSignal, le
       throw error;
     }
     options.sent?.();
-    const started = Date.now();
+    const started = now();
     const deadline = started + waitMs;
-    const awake = () => say(`${name} is awake: it answered ${seconds(Date.now() - started)} after the wake packet`);
     let last = error;
-    for (let wait = RETRY_MIN_MS; Date.now() < deadline; wait = Math.min(RETRY_MAX_MS, wait * 2)) {
-      await delay(Math.max(0, Math.min(wait, deadline - Date.now())), undefined, { signal }).catch(() => {});
-      signal.throwIfAborted();
-      const attempt = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]);
+    /** Open the link `lend` says, saying so; undefined when nothing answered. */
+    const reached = async (lend: boolean): Promise<{ opened: T } | undefined> => {
       try {
-        const opened = await open(attempt, false);
-        awake();
-        return opened;
+        const opened = await open(signal, lend);
+        say(`${name} is awake: it answered ${seconds(now() - started)} after the wake packet`);
+        return { opened };
       } catch (failed) {
         signal.throwIfAborted();
-        // One cut short by the wait's end says less than the last that failed on its own.
-        if (attempt.aborted) continue;
         if (!unanswered(failed, signal)) throw failed;
         last = failed;
+        return undefined;
       }
-    }
-    // A device that only its daemon's own link reaches, as one in WSL's mirrored networking with the relay
-    // off, has linked to this one's by now. Borrowed only now: this daemon has dialed the same addresses
-    // and relay all along without an answer, so nothing here replaces that link under the command.
-    try {
-      const opened = await open(signal, true);
-      awake();
-      return opened;
-    } catch (failed) {
+    };
+    // Each try runs as long as a dial does, never cut short by the wait's end, and the last starts as it ends.
+    for (let wait = RETRY_MIN_MS; ; wait = Math.min(WAKE_RETRY_MAX_MS, wait * 2)) {
+      const ending = now() + wait >= deadline;
+      await sleep(Math.max(0, ending ? deadline - now() : wait), signal);
       signal.throwIfAborted();
-      if (!unanswered(failed, signal)) throw failed;
-      last = failed;
+      const own = await reached(false);
+      if (own) return own.opened;
+      if (ending) break;
     }
-    throw hintedError(last, `${name} did not answer within ${seconds(waitMs)} of the wake packet. It may need longer, have Wake-on-LAN off, or not run cns (cns up there): cns peers shows it online once its daemon has linked again, then run this again; cns doctor ${name} shows how it is reached.`);
+    // Not even as the wait ended: then the daemon's link, which a device that only its daemon's own link
+    // reaches, as one in WSL's mirrored networking with the relay off, has made to this one's by now. A link
+    // that new may still be replaced, as a dial in flight opens, and the command then ends as on a dropped
+    // link; a device the command can dial itself is reached over its own connection, and never gets here.
+    const lent = await reached(true);
+    if (lent) return lent.opened;
+    throw hintedError(last, `${name} had not answered ${seconds(now() - started)} after the wake packet. It may need longer, have Wake-on-LAN off, or not run cns (cns up there): cns peers shows it online once its daemon has linked again, then run this again; cns doctor ${name} shows how it is reached.`);
   }
 }

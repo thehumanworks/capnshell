@@ -9,7 +9,7 @@ import { fingerprint, generateIdentity } from "../identity.js";
 import { revokeDevice, savePairedPeer, type LanCard, type Permission } from "../peers.js";
 import { wakeHere, type SendPacket } from "../wake.js";
 import { commandLine, type Device, type Reach } from "./upgrade.js";
-import { openOrWake, planWake, reportLine, wake, wakeArguments, wakeExitCode, type Outcome, type WakeOnUse } from "./wake.js";
+import { openOrWake, planWake, reportLine, wake, WAKE_RETRY_MAX_MS, wakeArguments, wakeExitCode, type Outcome, type WakeOnUse } from "./wake.js";
 
 const key = () => generateIdentity().publicKey;
 const card = (mac: string, cidr: string): LanCard => ({ mac, cidr });
@@ -322,7 +322,8 @@ test("when the woken device does not answer in time, the command fails with the 
   // Its own connection while it waits, then the daemon's link once more.
   assert.deepEqual([sleeping.lends[0], sleeping.lends.at(-1)], [true, true]);
   assert.ok(sleeping.lends.length >= 3 && sleeping.lends.slice(1, -1).every((lend) => !lend), String(sleeping.lends));
-  assert.equal((asleep.error as Error).message, "Timed out connecting to ws://192.168.1.23:47381. studio did not answer within 1 s of the wake packet. It may need longer, have Wake-on-LAN off, or not run cns (cns up there): cns peers shows it online once its daemon has linked again, then run this again; cns doctor studio shows how it is reached.");
+  // However long the last tries took past the wait: what it says is how long it was.
+  assert.match((asleep.error as Error).message, /^Timed out connecting to ws:\/\/192\.168\.1\.23:47381\. studio had not answered \d+ s after the wake packet\. It may need longer, have Wake-on-LAN off, or not run cns \(cns up there\): cns peers shows it online once its daemon has linked again, then run this again; cns doctor studio shows how it is reached\.$/);
   // A relay that closes a dial to a device it still lists, which does not answer, refused nothing:
   // that wakes it too, with one packet from each sender however often it closes, and what it was stays, for the exit status.
   const relayed = devices({ nas: () => ({ code: 0 }), pi: () => ({ code: 0 }) });
@@ -344,6 +345,35 @@ test("when the woken device does not answer in time, the command fails with the 
     "studio: not sent from nas: unreachable (Cannot connect to nas: connect ECONNREFUSED 192.168.1.9:47381). cns doctor nas shows how it is reached",
     "studio: not sent from pi: unreachable (Cannot connect to pi: connect ECONNREFUSED 192.168.1.9:47381). cns doctor pi shows how it is reached",
   ]);
+});
+
+test("a woken device is tried until the wait ends, the last try as it ends, so one that answers late in it is reached over the command's own connection, never a borrowed one", async (t) => {
+  await fleet(t);
+  const { reach } = devices({ nas: () => ({ code: 0 }), pi: () => ({ code: 0 }) });
+  let clock = 0;
+  const timing = { waitMs: 30_000, now: () => clock, sleep: async (ms: number) => { clock += ms; } };
+  for (const answersAt of [20_000, 29_900]) {
+    clock = 0;
+    const at: number[] = [];
+    // Each dial fails at once until the device answers; the daemon's link, once it has one, always opens.
+    const target = {
+      tries: 0,
+      lends: [] as boolean[],
+      async open(lend: boolean) {
+        at.push(clock);
+        target.lends.push(lend);
+        if (lend && ++target.tries > 1) return "borrowed";
+        if (lend || clock < answersAt) throw new Error("Cannot connect to studio: connect ECONNREFUSED 192.168.1.23:47381");
+        return "own";
+      },
+    };
+    const { value, lines } = await opening("studio", target, reach, timing);
+    assert.equal(value, "own", `${answersAt}: ${target.lends}`);
+    assert.ok(target.lends.slice(1).every((lend) => !lend), `${answersAt}: ${target.lends}`);
+    // Never more than WAKE_RETRY_MAX_MS apart, to the end of the wait.
+    assert.ok(at.at(-1)! <= Math.min(answersAt + WAKE_RETRY_MAX_MS, 30_000), `${answersAt}: tries at ${at}`);
+    assert.equal(lines.length, 2);
+  }
 });
 
 test("a woken device that only its daemon's link to this one's reaches, as one in WSL with the relay off, is reached over it once the wait ends, never before", async (t) => {
