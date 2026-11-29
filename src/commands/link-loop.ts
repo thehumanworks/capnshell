@@ -49,8 +49,8 @@ export interface Accepted<H extends Handle> {
   connect(handle: RpcStub<H>, sink: ForwardSink): PromiseLike<unknown>;
   /** The bytes the connection gets first, of the error when it cannot be carried: cns proxy's SOCKS reply. */
   reply?: (error?: unknown) => Uint8Array;
-  /** What to say when the device does not open it, or undefined to say nothing. */
-  failed?: (error: unknown) => string | undefined;
+  /** What to say when the device does not open it. */
+  failed?: (error: unknown) => string;
 }
 
 /** What cns forward or cns proxy does over the loop. */
@@ -161,8 +161,7 @@ export async function overLink<H extends Handle>(name: string, local: number, ho
       if (at !== linked || !at.link.open) return;
       const final = how.failure(error, false);
       if (final) return finish(final.code, final.message);
-      const line = target.failed ? target.failed(error) : `${name}: ${errorMessage(error)}`;
-      if (line) say(line);
+      say(target.failed ? target.failed(error) : `${name}: ${errorMessage(error)}`);
     }
   }
   server.on("connection", (socket: net.Socket) => { void accepted(socket); });

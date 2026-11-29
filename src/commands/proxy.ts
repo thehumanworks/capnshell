@@ -12,8 +12,6 @@ import { overLink } from "./link-loop.js";
 export const PROXY_PORT = 1080;
 /** How long a client has to send its SOCKS greeting and request. */
 export const REQUEST_MS = 10_000;
-/** Refused destinations remembered, each said once. */
-const SAID = 256;
 const networksSchema = z.array(z.string().max(64)).max(64);
 
 /** What a failure to reach the device's proxy means, or undefined when it is worth trying again. */
@@ -84,7 +82,6 @@ export function replyFor(error: unknown): number {
  */
 export async function proxy(name: string, options: { local?: string }): Promise<number> {
   const local = options.local === undefined ? PROXY_PORT : portOf(options.local, "--local");
-  const said = new Set<string>();
   return overLink<NetworkProxy>(name, local, {
     what: "proxy",
     instead: (other) => `cns proxy ${name} --local ${other}`,
@@ -112,13 +109,7 @@ export async function proxy(name: string, options: { local?: string }): Promise<
       return {
         connect: (handle, sink) => handle.connect(to.host, to.port, sink),
         reply: (error) => requestReply(error === undefined ? REPLY.ok : replyFor(error)),
-        failed(error) {
-          const reply = replyFor(error);
-          const key = `${reply} ${target}`;
-          if (said.has(key)) return undefined;
-          if (said.size < SAID) said.add(key);
-          return `${name} ${reply === REPLY.notAllowed ? "refused" : "could not reach"} ${target}: ${errorMessage(error)}`;
-        },
+        failed: (error) => `${name} ${replyFor(error) === REPLY.notAllowed ? "refused" : "could not reach"} ${target}: ${errorMessage(error)}`,
       };
     },
     turnAway(socket) {

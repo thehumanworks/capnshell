@@ -146,7 +146,6 @@ test("a browser-like client reaches a host on the device's network by name; publ
   assert.equal(nothing.reply, 5);
   await proxy.waitFor("cns: studio could not reach 10.77.0.9:1: nothing listens on 10.77.0.9:1 there.");
   assert.equal((await socks(local, "10.77.0.5", echo, 2)).reply, 7);
-  // Said once each, however often a browser tries.
   assert.equal((await socks(local, "93.184.215.14", 443)).reply, 2);
 
   // 32 connections at once, and the 33rd gets reply 1 and is said so.
@@ -169,7 +168,7 @@ test("a browser-like client reaches a host on the device's network by name; publ
   await within(closed, "the connection closing on revoke", () => proxy.output);
   assert.equal(await within(proxy.exited, "the proxy exiting on revoke", () => proxy.output), 4, proxy.output);
   assert.match(proxy.stderr, /cns: studio no longer lets this device use its local networks\. To allow it, run on studio: cns peer grant laptop proxy\n$/);
-  assert.equal(proxy.stderr.split("\n").filter((line) => line.includes("93.184.215.14")).length, 1, proxy.stderr);
+  assert.equal(proxy.stderr.split("\n").filter((line) => line.includes("93.184.215.14")).length, 2, proxy.stderr);
 
   // One entry for the session, with what it carried; each refused session is one line too: before the grant, and after the revoke.
   const entries = JSON.parse((await devices.cli(studio, ["audit", "--json", "--limit", "100"])).stdout) as Array<Record<string, unknown>>;

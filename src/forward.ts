@@ -470,7 +470,7 @@ export async function carry(forward: { connect(sink: ForwardSink): PromiseLike<u
   let opened: HeldConnection;
   try { opened = await forward.connect(sink) as HeldConnection; }
   catch (error) {
-    if (reply) tunnel.closeWith(reply(error), "The device did not open the connection.");
+    if (reply) tunnel.closeWith(reply(error ?? new Error("The device did not open the connection.")), "The device did not open the connection.");
     else tunnel.close("The device did not open the connection.");
     throw error;
   }
