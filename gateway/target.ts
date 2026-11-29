@@ -55,6 +55,7 @@ export function gatewayTarget(approved: () => readonly GatewayDevice[], identity
   let active = 0;
   return {
     label: "the gateway's devices",
+    unreachable: (name) => `To reach ${name}, the gateway must be paired with it or in a mesh with it, its daemon must run (cns up there), and this connector must be approved for it: cns gateway status, on an owner device, shows the gateway's devices and connectors.`,
     async open(signal: AbortSignal): Promise<Link> {
       signal.throwIfAborted();
       // Read for each call, so a device removed from the gateway is gone at once.

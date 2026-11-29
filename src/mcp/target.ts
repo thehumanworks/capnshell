@@ -8,10 +8,11 @@ import type { PtySessionInfo, PtySessionOptions, RunOptions, RunResult, ShellApi
 import { plain, type RemoteNamedPty } from "../terminal.js";
 
 /**
- * The file calls the file tools make, which the `files` grant covers on a paired device, and
- * the skill calls the skill tools make, which `skills` or `files` covers.
+ * The file calls the file tools and copy_files make, which the `files` grant covers on a paired
+ * device, and the skill calls the skill tools make, which `skills` or `files` covers.
  */
-export type PeerFiles = Pick<ShellApi, "stat" | "readdir" | "mkdir" | "glob" | "readFile" | "writeFile" | "skills" | "skillFiles" | "readSkillFile">;
+export type PeerFiles = Pick<ShellApi, "stat" | "readdir" | "mkdir" | "glob" | "readFile" | "writeFile" | "skills" | "skillFiles" | "readSkillFile"
+  | "writeFileAt" | "hashFile" | "renameFile">;
 
 /** The controller calls the tools make; terminals need a local TTY and are left out. */
 export type ToolController = Pick<PeerController, "peers" | "ptySessions" | "ptySession"> & {
@@ -43,6 +44,13 @@ export interface McpTarget {
   /** The working directory for commands and sessions that do not name one. */
   readonly cwd?: string;
   open(signal: AbortSignal): Promise<Link>;
+  /** What to run when the peer `name` cannot be reached through this target, for an error that names it. */
+  unreachable?(name: string): string;
+  /**
+   * `error`, from a call copy_files made, explained when it came from a local daemon too old to
+   * pass on the calls a copy writes with (writeFileAt, hashFile and renameFile); else `error`.
+   */
+  olderDaemon?(error: unknown): unknown;
 }
 
 /** The ID the one paired device of a `cns mcp DEVICE` server has. */
@@ -88,6 +96,9 @@ export function pairedTarget(expect: { name: string; publicKey: string; addresse
     label: expect.name,
     device: expect.name,
     cwd,
+    unreachable: (name) => name === expect.name || name === DEVICE_PEER
+      ? `cns doctor ${expect.name} shows how this device reaches it; its daemon must run there (cns up).`
+      : `This server reaches only ${expect.name}: to reach every device linked to the local daemon, serve cns mcp without a device name.`,
     open: limitCalls(async (signal) => {
       // Prove this device's identity and require the saved one on the other end.
       const identity = loadIdentity();
@@ -137,11 +148,11 @@ export function pairedTarget(expect: { name: string; publicKey: string; addresse
  * Explain a call the local daemon does not offer: it was started by an older cns, which
  * keeps running after cns is upgraded until the daemon restarts.
  */
-function olderDaemon(error: unknown, statePath: string | undefined): unknown {
+function olderDaemon(error: unknown, statePath: string | undefined, what = "file access"): unknown {
   if (!(error instanceof TypeError) || !/^'\w+' is not a function\.$/.test(error.message)) return error;
   const state = statePath === undefined ? "" : ` --state ${statePath}`;
   return new Error(
-    `The local daemon runs an older cns than this one and does not offer file access. Restart it with cns daemon restart${state}; ` +
+    `The local daemon runs an older cns than this one and does not offer ${what}. Restart it with cns daemon restart${state}; ` +
     "if it runs as a service and cns has moved, as an upgrade can do, run cns up --install instead.",
     { cause: error },
   );
@@ -179,6 +190,8 @@ export function daemonTarget(statePath?: string, cwd?: string): McpTarget {
   return {
     label: "the local daemon",
     cwd,
+    unreachable: (name) => `cns doctor ${name} shows how this device reaches it; its daemon must run there (cns up), and link to this one's.`,
+    olderDaemon: (error) => olderDaemon(error, statePath, "copies between devices"),
     open: limitCalls(async (signal) => {
       signal.throwIfAborted();
       const connection = await connectControl(statePath).catch((error: unknown) => {

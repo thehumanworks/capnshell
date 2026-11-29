@@ -397,6 +397,10 @@ test("cp takes a local path and a DEVICE:PATH, or two DEVICE:PATHs, scp style", 
   assert.deepEqual(parseOptions(["cp", "report.pdf", "studio:"]).copy?.destination, { device: "studio", path: "" });
   assert.equal(parseOptions(["cp", "-r", "site", "studio:/srv/"]).copy?.recursive, true);
   assert.equal(parseOptions(["cp", "studio:site", "out", "--recursive"]).copy?.recursive, true);
+  // -T, as in GNU cp: the destination is the copy itself.
+  assert.deepEqual(parseOptions(["cp", "-r", "-T", "site", "studio:/srv/www"]).copy,
+    { source: { path: "site" }, destination: { device: "studio", path: "/srv/www" }, recursive: true, noTargetDirectory: true });
+  assert.equal(parseOptions(["cp", "studio:a", "b", "--no-target-directory"]).copy?.noTargetDirectory, true);
   // Within one device, one connection serves both ends.
   const within = parseOptions(["cp", "studio:a", "studio:b"]);
   assert.deepEqual(within.copy, { source: { device: "studio", path: "a" }, destination: { device: "studio", path: "b" }, recursive: false });

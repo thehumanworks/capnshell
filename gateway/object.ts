@@ -11,7 +11,7 @@ import { errorMessage } from "../src/errors.js";
 import { fingerprint, type Identity, type PublicKey } from "../src/identity.js";
 import { LegacySessions } from "../src/mcp/legacy-sessions.js";
 import { openList, openLists, type MemberList } from "../src/mesh.js";
-import { createMcpServer, TOOL_NAMES, type ToolCall, type ToolName } from "../src/mcp/server.js";
+import { createMcpServer, TOOL_NAMES, type CopyLimits, type ToolCall, type ToolName } from "../src/mcp/server.js";
 import { decisionSchema, decodeInvite, type PairingApi } from "../src/pairing.js";
 import { expandGrants, type Permission } from "../src/peers.js";
 import { DEFAULT_RELAY } from "../src/relay-config.js";
@@ -75,6 +75,24 @@ const MAX_AUDIT = 10_000;
 export const DEFAULT_REQUESTS: readonly Permission[] = ["shell", "files", "sessions:create"];
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
+/**
+ * What copy_files moves through the gateway. wrangler.toml sets no [limits], so Cloudflare's
+ * defaults hold for this Durable Object, which runs every connector's tools: 30 s of CPU per
+ * request (limits.cpu_ms can raise it to 5 minutes) and 128 MB of memory for the isolate, which
+ * all connectors share; a request has no wall-clock limit while its client stays connected. The
+ * gateway opens each byte from one device's link and seals it again for the other's, with
+ * capnweb's base64 both ways: about 40 ms of CPU per MiB in Bun, so 128 MiB is some 5 s, well
+ * within 30, and two files at a time keep a few MiB in memory. As the MCP handler builds a
+ * server for each request, the copies at once are counted on one object for the Durable Object
+ * (Gateway's #copy), so two at a time hold for all its connectors together.
+ */
+export const GATEWAY_COPY: Readonly<CopyLimits> = {
+  maxBytes: 128 * 1024 * 1024,
+  parallelFiles: 2,
+  maxCopies: 2,
+  reason: "as the gateway runs in a Cloudflare Worker, with 30 s of CPU for each request and 128 MB of memory for all its connectors, and decrypts and encrypts again every byte it passes on",
+};
+
 const base64url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
 
 /**
@@ -120,6 +138,8 @@ export class Gateway extends DurableObject<Env> {
   #identity!: Identity;
   /** Per connector: its stateless handler and the sessions of 2025-era clients. */
   #servers = new Map<string, { modern: ReturnType<typeof createMcpHandler>; legacy: LegacySessions }>();
+  /** GATEWAY_COPY, as one object that every connector's servers share, so its copies at once are counted together. */
+  readonly #copy: CopyLimits = { ...GATEWAY_COPY };
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -375,6 +395,14 @@ export class Gateway extends DurableObject<Env> {
     });
   }
 
+  /** The MCP server for one request of the connector `props` describes: its tools and devices, and copies within GATEWAY_COPY. */
+  connectorServer(props: GrantProps): McpServer {
+    const devices = () => this.connectorDevices(props.devices);
+    return createMcpServer(this.connectorTarget(props.devices), {
+      tools: props.tools, onCall: (call) => this.#record(props, devices, call), copy: this.#copy,
+    });
+  }
+
   /** An MCP request from a connector, with the GrantProps the Worker verified. */
   override async fetch(request: Request): Promise<Response> {
     const header = request.headers.get(GRANT_HEADER);
@@ -385,10 +413,7 @@ export class Gateway extends DurableObject<Env> {
     }
     let server = this.#servers.get(props.grant);
     if (!server) {
-      const devices = () => this.connectorDevices(props.devices);
-      const build = (): McpServer => createMcpServer(this.connectorTarget(props.devices), {
-        tools: props.tools, onCall: (call) => this.#record(props, devices, call),
-      });
+      const build = (): McpServer => this.connectorServer(props);
       const onerror = (error: Error) => console.error(`MCP: ${errorMessage(error)}`);
       server = { modern: createMcpHandler(build, { legacy: "reject", onerror }), legacy: new LegacySessions(build, onerror) };
       this.#servers.set(props.grant, server);
