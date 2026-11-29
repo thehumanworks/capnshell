@@ -59,7 +59,7 @@ test("through the gateway, copy_files copies between devices approved for the co
 
   const all = await connector(t, object, "all");
   const tool = (await all.listTools()).tools.find((candidate) => candidate.name === "copy_files")!;
-  assert.match(tool.description!, /Here one call copies at most 128\.0 MiB of files, as the gateway runs in a Cloudflare Worker, with 30 s of CPU and 128 MB of memory for each request, .*: for more, run cns cp in a shell on a device paired with both peers\./);
+  assert.match(tool.description!, /Here one call copies at most 128\.0 MiB of files, and at most 2 copies run at once, as the gateway runs in a Cloudflare Worker, with 30 s of CPU for each request and 128 MB of memory for all its connectors, .*: for more, run cns cp in a shell on a device paired with both peers\.$/);
   const copied = await all.callTool(copyData);
   assert.notEqual(copied.isError, true, text(copied));
   assert.deepEqual(await readFile(path.join(beta.dir, "data.bin")), data);
@@ -73,8 +73,23 @@ test("through the gateway, copy_files copies between devices approved for the co
   const huge = await all.callTool({ name: "copy_files", arguments: { sourcePeer: "alpha", source: "huge.bin", destinationPeer: "beta", destination: "~/" } });
   assert.equal(huge.isError, true);
   assert.equal(text(huge), `alpha:${path.join(alpha.dir, "huge.bin")} is 200.0 MiB, more than the 128.0 MiB copy_files copies in one call here, ` +
-    "as the gateway runs in a Cloudflare Worker, with 30 s of CPU and 128 MB of memory for each request, and decrypts and encrypts again every byte it passes on. " +
-    `Nothing was copied. To copy it all, run cns cp alpha:${path.join(alpha.dir, "huge.bin")} beta:${beta.dir}/ in a shell on a device paired with both.`);
+    "as the gateway runs in a Cloudflare Worker, with 30 s of CPU for each request and 128 MB of memory for all its connectors, and decrypts and encrypts again every byte it passes on. " +
+    `Nothing was copied. To copy it all, run cns cp 'alpha:${path.join(alpha.dir, "huge.bin")}' 'beta:${path.join(beta.dir, "huge.bin")}' in a shell on a device paired with both.`);
   assert.equal(existsSync(path.join(beta.dir, "huge.bin")), false);
   assert.equal(existsSync(path.join(beta.dir, ".huge.bin.cns-part")), false);
+
+  // Two copies at once for the whole gateway: of three started together, from two connectors, each
+  // through servers of its own, one is refused, with what to do instead, and the other two copy.
+  const other = await connector(t, object, "all");
+  const started = await Promise.all([all, other, all].map((client, index) =>
+    client.callTool({ name: "copy_files", arguments: { sourcePeer: "alpha", source: "~/data.bin", destinationPeer: "beta", destination: `~/at-once-${index}.bin` } })));
+  const refusals = started.filter((result) => result.isError);
+  assert.deepEqual(refusals.map(text), ["copy_files runs at most 2 copies at once here, as the gateway runs in a Cloudflare Worker, with 30 s of CPU for each request and 128 MB of memory for all its connectors, " +
+    "and decrypts and encrypts again every byte it passes on, and 2 are running. Wait for one to finish and call copy_files again, or run cns cp, which has no such limit, in a shell on a device paired with both peers."]);
+  for (const [index, result] of started.entries()) {
+    assert.equal(existsSync(path.join(beta.dir, `at-once-${index}.bin`)), !result.isError, text(result));
+  }
+  // Once they ended, each gave back its place.
+  const after = await other.callTool({ name: "copy_files", arguments: { sourcePeer: "alpha", source: "~/data.bin", destinationPeer: "beta", destination: "~/after.bin" } });
+  assert.notEqual(after.isError, true, text(after));
 });
