@@ -46,6 +46,9 @@ const SHAPES: Record<string, { interfaces: Interfaces; local: string[] }> = {
       "vEthernet (WSL)": [card("172.29.48.1/20", "00:15:5d:01:02:03")],
       "VirtualBox Host-Only Network": [card("192.168.56.1/24", "0a:00:27:00:00:0c")],
       "OpenVPN TAP-Windows6": [card("10.8.0.6/24", "00:ff:12:34:56:78")],
+      // Wintun, as Tailscale and WireGuard use it, may give an all-zero MAC address: a tunnel, so it does not count.
+      Tailscale: [card("100.88.1.2/32", NO_MAC), card("fd7a:115c:a1e0::5/128", NO_MAC)],
+      "WireGuard wg-home": [card("10.66.66.2/24", NO_MAC), card("fd42:42:42::2/64", NO_MAC)],
       "Loopback Pseudo-Interface 1": loopback,
     },
     local: ["192.168.0.0/24", "172.29.48.0/20", "192.168.56.0/24", "10.8.0.0/24"],
@@ -109,6 +112,13 @@ test("public, CGNAT, link-local, multicast, NAT64 and tunnel addresses are on no
   assert.equal(refused("10.0.0.255"), "the broadcast address of 10.0.0.0/24.");
   assert.equal(refused("::ffff:10.0.0.255"), "the broadcast address of 10.0.0.0/24.");
   assert.equal(refused("172.17.255.255"), "the broadcast address of 172.17.0.0/16.");
+  // Cards whose networks overlap: an address is refused when it is the network or broadcast address of any of them.
+  const overlapping = { eth0: [card("10.0.0.5/8", "52:54:00:00:00:01")], br0: [card("10.1.0.1/24", "52:54:00:00:00:02")] };
+  const why = (address: string) => { const verdict = destination(address, 80, overlapping, itself); return "why" in verdict ? verdict.why : verdict.dial; };
+  assert.equal(why("10.1.0.0"), "the network address of 10.1.0.0/24.");
+  assert.equal(why("10.1.0.255"), "the broadcast address of 10.1.0.0/24.");
+  assert.equal(why("10.255.255.255"), "the broadcast address of 10.0.0.0/8.");
+  assert.equal(why("10.1.0.7"), "10.1.0.7");
 });
 
 test("the device itself, loopback and its own addresses, tunnels too, only on a port cns forward could reach", () => {

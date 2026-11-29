@@ -95,7 +95,8 @@ function entryIp(entry: os.NetworkInterfaceInfo): { ip: Ip; prefix: number } | u
 
 /**
  * The networks that count as local: on a card that is not internal and has a MAC address (so no
- * tunnel: utun, tun, wg and Tailscale have none), whose network lies within 10/8, 172.16/12 or
+ * tunnel: utun, tun, wg and Tailscale have none, or an all-zero one, as Wintun on Windows may
+ * give), whose network lies within 10/8, 172.16/12 or
  * 192.168/16 with a prefix of 30 bits at most, or within fc00::/7 with a prefix of /48 or longer.
  * So never link-local, CGNAT 100.64/10, global IPv6 or multicast. Each network once.
  */
@@ -141,10 +142,12 @@ export function destination(address: string, port: number, interfaces: Interface
   }
   const networks = localNetworks(interfaces).filter((network) => holds(network.base, network.prefix, ip));
   if (!networks.length) return { why: "on none of the local networks there." };
-  const network = networks[0]!;
-  if (sameIp(network.base, ip)) return { why: `the network address of ${networkText(network)}.` };
-  const host = (1n << BigInt(32 - network.prefix)) - 1n;
-  if (!ip.v6 && (ip.value & host) === host) return { why: `the broadcast address of ${networkText(network)}.` };
+  // Cards may overlap, as a bridge's /24 within a /8: refused as the network or broadcast address of any of them.
+  for (const network of networks) {
+    if (sameIp(network.base, ip)) return { why: `the network address of ${networkText(network)}.` };
+    const host = (1n << BigInt(32 - network.prefix)) - 1n;
+    if (!ip.v6 && (ip.value & host) === host) return { why: `the broadcast address of ${networkText(network)}.` };
+  }
   return { dial: formatIp(ip), networks };
 }
 
