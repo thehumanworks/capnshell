@@ -242,6 +242,39 @@ test("a link that does not come back fails the copy with what to run, and one th
   try { await assert.rejects(copy(again, "big.bin", localSide(), path.join(here, "other.bin")), AuthError); } finally { again.close(); }
 });
 
+test("the time to reach a device again runs from the drop until bytes cross again, and bounds each try", async () => {
+  const here = await folder();
+  const home = await folder();
+  const source = path.join(here, "big.bin");
+  await writeFile(source, randomBytes(12 * MiB + 5));
+  let clock = 0;
+  const timed = { now: () => clock, sleep: async (ms: number) => { clock += ms; } };
+  // A link that comes back each time, only to drop before a byte crosses, gets no more than the minute.
+  const flapping = studio(home, { dropAt: Array.from({ length: 20 }, (_, index) => index + 1), onConnect: async () => { clock += 10_000; } });
+  const flapped = await relinkingSide("studio", flapping.connect, { ...flapping.relink, ...timed });
+  try {
+    await assert.rejects(copy(localSide(), source, flapped, "flapping.bin"),
+      { message: "The link to studio did not come back within 1 minute (it dropped again each time before any bytes crossed). Run it again." });
+  } finally { flapped.close(); }
+  assert.equal(flapping.links(), 7);
+  // Two outages of 45 seconds each, with bytes crossing between them: each gets its own minute.
+  clock = 0;
+  const schedule = [...Array<boolean>(7).fill(true), false, ...Array<boolean>(7).fill(true), false];
+  const twice = studio(home, { dropAt: [1, 3], onConnect: async () => { if (schedule.shift()) throw new Error("Cannot connect to studio: connection refused"); } });
+  const to = await relinkingSide("studio", twice.connect, { ...twice.relink, ...timed });
+  try { await copy(localSide(), source, to, "twice.bin"); } finally { to.close(); }
+  assert.deepEqual(await readFile(path.join(home, "twice.bin")), await readFile(source));
+  assert.ok(clock > 90_000, `${clock} ms passed`);
+  // A try that hangs, waiting on an answer that never comes, ends when the time does.
+  const hung = studio(home, { dropAt: [1], onConnect: () => new Promise<void>(() => {}) });
+  const waiting = await relinkingSide("studio", hung.connect, { ...hung.relink, retryMs: 300 });
+  const started = Date.now();
+  try {
+    await assert.rejects(copy(localSide(), source, waiting, "hung.bin"), { message: "The link to studio did not come back within 1 second (studio did not answer). Run it again." });
+  } finally { waiting.close(); }
+  assert.ok(Date.now() - started < 5000);
+});
+
 test("only a device that refuses this one, or one removed here, ends the retrying: a closed connection is tried again", async () => {
   for (const code of ["closed", "protocol", "refused"] as const) assert.equal(lasting(new AuthError(code, "The connection closed.")), false, code);
   for (const code of ["not-paired", "identity-changed", "invalid-proof"] as const) assert.equal(lasting(new AuthError(code, "No.")), true, code);

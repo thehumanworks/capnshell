@@ -296,8 +296,9 @@ export interface RelinkOptions {
   final(error: unknown): boolean;
   /** Said after the reason when the link did not come back: what to run then. */
   hint: string;
-  /** How a wait between tries is made, for tests. */
+  /** How a wait between tries is made, and the time read, for tests. */
   sleep?(ms: number, signal: AbortSignal): Promise<void>;
+  now?(): number;
 }
 
 /** A wait that ends early, without failing, when `signal` aborts. */
@@ -306,6 +307,21 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
   const timer = setTimeout(done, ms);
   signal.addEventListener("abort", done, { once: true });
 });
+
+/** `opening`, or `late()` once `signal` aborts first; a link that opens after that is closed. */
+function within<T extends { close(): void }>(opening: Promise<T>, signal: AbortSignal, late: () => Error): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => {
+      reject(late());
+      opening.then((link) => link.close(), () => {});
+    };
+    if (signal.aborted) return stop();
+    signal.addEventListener("abort", stop, { once: true });
+    opening.then(
+      (link) => { signal.removeEventListener("abort", stop); resolve(link); },
+      (error: unknown) => { signal.removeEventListener("abort", stop); reject(error); });
+  });
+}
 
 /** A duration in whole minutes from one minute, else seconds. */
 const duration = (ms: number) => {
@@ -337,27 +353,34 @@ export async function relinkingSide(device: string, connect: (signal: AbortSigna
   let current: Linked | undefined = await connect(closing.signal);
   let reopening: Promise<void> | undefined;
   let failure: { error: unknown } | undefined;
-  /** When the link first dropped, until a call succeeds again: a link that comes back only to drop gets no more time. */
+  const now = options.now ?? Date.now;
+  /**
+   * When the link first dropped, until bytes cross again: a link that comes back only to drop
+   * again before any do gets no more time.
+   */
   let since: number | undefined;
   const reconnect = async () => {
     options.say(`the link to ${device} was lost; trying to reach it again for up to ${duration(options.retryMs)} (Ctrl-C stops)`);
-    since ??= Date.now();
+    since ??= now();
     const deadline = since + options.retryMs;
-    for (let wait = RETRY_MIN_MS; ; wait = Math.min(RETRY_MAX_MS, wait * 2)) {
+    let error: unknown = new Error("it dropped again each time before any bytes crossed");
+    for (let wait = RETRY_MIN_MS; now() < deadline; wait = Math.min(RETRY_MAX_MS, wait * 2)) {
+      // Each try ends by the deadline, even one that is waiting on an answer.
+      const attempt = AbortSignal.any([closing.signal, AbortSignal.timeout(Math.max(1, deadline - now()))]);
       try {
-        const link = await connect(closing.signal);
+        const link = await within(connect(attempt), attempt, () => new Error(`${device} did not answer`));
         if (closing.signal.aborted) { link.close(); throw new Error("The copy ended."); }
         current = link;
-        break;
-      } catch (error) {
-        if (options.final(error) || closing.signal.aborted) throw error;
-        if (Date.now() + wait > deadline) {
-          throw new Error(`The link to ${device} did not come back within ${duration(options.retryMs)} (${strictlyPrintable(errorMessage(error))}). ${options.hint}`, { cause: error });
-        }
-        await sleep(wait, closing.signal);
+        options.say(`reconnected to ${device}; continuing`);
+        return;
+      } catch (failed) {
+        if (options.final(failed) || closing.signal.aborted) throw failed;
+        error = failed;
       }
+      if (now() + wait >= deadline) break;
+      await sleep(wait, closing.signal);
     }
-    options.say(`reconnected to ${device}; continuing`);
+    throw new Error(`The link to ${device} did not come back within ${duration(options.retryMs)} (${strictlyPrintable(errorMessage(error))}). ${options.hint}`, { cause: error });
   };
   /** Wait for a link in place of `at`, which dropped: open one unless that has started. */
   const again = (at: Linked | undefined): Promise<void> => {
@@ -370,13 +393,14 @@ export async function relinkingSide(device: string, connect: (signal: AbortSigna
     }
     return reopening!;
   };
-  const use = async <T>(operation: (files: RemoteFiles) => PromiseLike<T>): Promise<T> => {
+  /** Do `operation` on the current link; `moves`: it moves bytes, so its success gives the next drop a new budget. */
+  const use = async <T>(operation: (files: RemoteFiles) => PromiseLike<T>, moves = false): Promise<T> => {
     if (failure) throw failure.error;
     const at = current;
     if (!at) throw new LinkLost(`The link to ${device} is being opened again.`, () => again(undefined));
     try {
       const result = await operation(at.files);
-      since = undefined;
+      if (moves) since = undefined;
       return result;
     } catch (error) {
       if (await dropped(at, error)) throw new LinkLost(`The link to ${device} was lost.`, () => again(at));
@@ -387,8 +411,8 @@ export async function relinkingSide(device: string, connect: (signal: AbortSigna
     stat: (target: string) => use((link) => link.stat(target)),
     readdir: (directory: string) => use((link) => link.readdir(directory)),
     mkdir: (directory: string) => use((link) => link.mkdir(directory)),
-    readFile: (file: string, read: ReadFileOptions) => use((link) => link.readFile(file, read)),
-    writeFileAt: (file: string, data: Uint8Array, write: WriteAtOptions) => use((link) => link.writeFileAt(file, data, write)),
+    readFile: (file: string, read: ReadFileOptions) => use((link) => link.readFile(file, read), true),
+    writeFileAt: (file: string, data: Uint8Array, write: WriteAtOptions) => use((link) => link.writeFileAt(file, data, write), true),
   } as unknown as RemoteFiles;
   return {
     ...remoteSide(device, files, current.info),
