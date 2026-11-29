@@ -467,6 +467,10 @@ test("mise not on the daemon's PATH is recorded with what to run, never thrown",
   assert.equal(last.reason, "mise not found on the daemon's PATH");
   assert.match(last.next!, /^If mise installed cns here, run cns up --install from a shell where mise works, so that the daemon's service gets that shell's PATH; or upgrade by hand: mise use -g github:thehumanworks\/capnshell@2\.20\.0, then cns daemon restart\. .*cns upgrade --auto off\.$/);
   assert.equal(audited[0]?.outcome, "failed");
+  // The scheduled task on Windows passes no environment, so cns up --install gives it no PATH.
+  updateAuto((current) => ({ ...current!, last: undefined }));
+  await upgrader({ at: night, findMise: () => undefined, platform: "win32" }).checker.check();
+  assert.match(readAuto()!.last!.next!, /^If mise installed cns here, add mise's folder to your user PATH, then run cns daemon restart; or upgrade by hand: /);
 });
 
 /** PATH, SHELL and HOME as the test sets them, put back after it. */

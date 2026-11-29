@@ -137,11 +137,20 @@ export function isDue(settings: AutoSettings | undefined, now: number): boolean 
 }
 
 /**
- * mise, as cns upgrade finds it on a paired device: on the daemon's PATH, which cns up --install
- * gives its service from the shell it ran in. Undefined when it is not there, which the check
- * records with what to run.
+ * mise, as cns upgrade finds it on a paired device: on the daemon's PATH. Undefined when it is not
+ * there, which the check records with what to run.
  */
 export const findMise = (): string | undefined => Bun.which("mise", { PATH: process.env.PATH ?? process.env.Path ?? "" }) ?? undefined;
+
+/**
+ * How mise gets onto the daemon's PATH: launchd and systemd services keep the PATH cns up --install
+ * ran with, while the scheduled task on Windows passes none, so the daemon has the account's own.
+ */
+export function misePathStep(platform: NodeJS.Platform): string {
+  return platform === "win32"
+    ? "add mise's folder to your user PATH, then run cns daemon restart"
+    : "run cns up --install from a shell where mise works, so that the daemon's service gets that shell's PATH";
+}
 
 /**
  * This device, for the steps cns upgrade takes: its commands run in the shell its paired devices'
@@ -327,7 +336,7 @@ export class AutoUpgrader {
     if (!mise) {
       this.#finish(started, {
         outcome: "failed", from, to: target, reason: "mise not found on the daemon's PATH",
-        next: `If mise installed cns here, run cns up --install from a shell where mise works, so that the daemon's service gets that shell's PATH; or upgrade by hand: mise use -g ${MISE_TOOL}@${target}, then cns daemon restart. If cns came another way, upgrade it that way, or run cns upgrade --auto off.`,
+        next: `If mise installed cns here, ${misePathStep(this.#parts.platform)}; or upgrade by hand: mise use -g ${MISE_TOOL}@${target}, then cns daemon restart. If cns came another way, upgrade it that way, or run cns upgrade --auto off.`,
       });
       return;
     }

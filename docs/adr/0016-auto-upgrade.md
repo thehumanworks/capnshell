@@ -47,7 +47,8 @@ service manager (launchd, systemd, Task Scheduler, Home Manager).
   nobody in particular owns. Whether mise installed the cns is mise's own answer
   (`mise ls --installed --json`, `mise tool NAME --json`), never a folder's name, so tool
   aliases work. No mise is a recorded `failed: mise not found on the daemon's PATH`, with
-  `cns up --install` from a shell where mise works as what to run.
+  `cns up --install` from a shell where mise works as what to run; on Windows, whose task
+  passes no environment, mise's folder added to the user `PATH`, then `cns daemon restart`.
 - **Left alone.** A daemon that runs from `/nix/store` is never handed to mise; each check is
   `left alone` with the Nix steps, and `--auto status` says so up front. Other installs get
   what `cns upgrade` would report for them.
