@@ -929,3 +929,30 @@ test("a copy that skips links names each one, in a directory, as its source and 
   assert.equal(await copy(side, path.join(here, "site"), side, path.join(here, "followed"), { recursive: true }), 0);
   assert.equal(await readFile(path.join(here, "followed", "link"), "utf8"), "outside");
 });
+
+test("a copy that skips links writes through no directory at the destination that is one, its own or one it merges into", { skip: !posix }, async () => {
+  const here = await folder();
+  const side = localSide();
+  const site = path.join(here, "site");
+  await mkdir(path.join(site, "docs"), { recursive: true });
+  await writeFile(path.join(site, "a"), "a");
+  await writeFile(path.join(site, "docs", "d"), "d");
+  const elsewhere = path.join(here, "elsewhere");
+  await mkdir(elsewhere);
+  await mkdir(path.join(here, "www"));
+  await symlink(elsewhere, path.join(here, "www", "docs"));
+  await symlink(elsewhere, path.join(here, "linked"));
+  const skipped: string[] = [];
+  const skipping = { recursive: true, noTargetDirectory: true, links: "skip" as const, skipped: (entry: string, reason: string) => { skipped.push(`${entry}: ${reason}`); } };
+  assert.equal(await copy(side, site, side, path.join(here, "www"), skipping), 1);
+  assert.equal(await copy(side, site, side, path.join(here, "linked"), skipping), 1);
+  assert.deepEqual(await readdir(elsewhere), []);
+  assert.deepEqual((await readdir(path.join(here, "www"))).sort(), ["a", "docs"]);
+  assert.deepEqual(skipped, [
+    `${path.join(site, "docs")}: ${path.join(here, "www", "docs")} is a link, which this copy does not write through`,
+    `${site}: ${path.join(here, "linked")} is a link, which this copy does not write through`,
+  ]);
+  // By default, as cns cp copies, a merge goes through it.
+  assert.equal(await copy(side, site, side, path.join(here, "www"), { recursive: true, noTargetDirectory: true }), 0);
+  assert.deepEqual(await readdir(elsewhere), ["d"]);
+});

@@ -365,6 +365,29 @@ test("copy_files follows no link: one in a folder, a source that is one and a de
   assert.equal(await readFile(path.join(root, "secret.txt"), "utf8"), "outside");
 });
 
+test("merged into a folder with overwrite, copy_files writes through no folder there that is a link, the copy's own or one inside it", { skip: !posix }, async (t) => {
+  const root = await temporaryDirectory(t);
+  const site = path.join(root, "site");
+  await mkdir(path.join(site, "docs"), { recursive: true });
+  await writeFile(path.join(site, "index.html"), "page");
+  await writeFile(path.join(site, "docs", "guide.md"), "guide");
+  const elsewhere = path.join(root, "elsewhere");
+  await mkdir(elsewhere);
+  await mkdir(path.join(root, "www"));
+  await symlink(elsewhere, path.join(root, "www", "docs"));
+  await symlink(elsewhere, path.join(root, "linked"));
+  const client = await peersClient(t, [granted("alpha"), granted("beta")]);
+  const throughLink = (source: string, link: string) => ({ path: `alpha:${source}`, reason: `beta:${link} is a link, which this copy does not write through` });
+  const merge = { recursive: true, noTargetDirectory: true, overwrite: true };
+
+  const merged = succeeded(await client.callTool(copyArgs(site, path.join(root, "www"), merge)));
+  assert.deepEqual([merged.files, merged.skipped], [1, [throughLink(path.join(site, "docs"), path.join(root, "www", "docs"))]]);
+  assert.equal(await readFile(path.join(root, "www", "index.html"), "utf8"), "page");
+  const own = succeeded(await client.callTool(copyArgs(site, path.join(root, "linked"), merge)));
+  assert.deepEqual([own.files, own.skipped], [0, [throughLink(site, path.join(root, "linked"))]]);
+  assert.deepEqual(await readdir(elsewhere), []);
+});
+
 test("a file that grows while it is copied is stopped once what crossed passes the size limit, not only what was found", async (t) => {
   const root = await temporaryDirectory(t);
   const log = path.join(root, "log.txt");

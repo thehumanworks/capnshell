@@ -596,7 +596,7 @@ const copyOutput = z.object({
     note: z.string().optional().describe("Why a hash is missing, such as: hash not available: studio runs an older cns."),
   })).describe(`The files copied, at most ${MAX_HASHED_FILES}, by path. Equal sha256 and sourceSha256 show the bytes are the same on both peers.`),
   skipped: z.array(z.object({ path: z.string(), reason: z.string() }))
-    .describe(`What was not copied, at most ${MAX_COPY_NOTES}: links, as the source, in a directory or as a destination file, and special files.`),
+    .describe(`What was not copied, at most ${MAX_COPY_NOTES}: links, as the source, in a directory, or at the destination as a file or a directory there, and special files.`),
   notes: z.array(z.string()).describe("How some files were copied, such as written in place where no partial copy could be made."),
   elapsedMs: z.number(),
 });
@@ -615,7 +615,8 @@ function copyDescription(limits: CopyLimits | undefined): string {
     "Use it, not read_file and write_file, to move files; it copies binary files too. A destination that is a directory, or ends with /, " +
     "receives the source under its own name, unless noTargetDirectory. Where the copy's path exists, nothing is copied unless overwrite: " +
     "with it, a file there is replaced, and a directory is merged into the one there, its files of the same name replaced and its others kept. " +
-    "Links are not followed: a source that is one, one in a directory and a destination file that is one are skipped and listed, as special files are. " +
+    "Links are not followed: a source that is one, one in a directory, and a file or a directory at the destination that is one, as in a merge, " +
+    "are skipped and listed, as special files are. " +
     "It needs the files grant on both peers. Each file is written beside its destination and renamed into place once whole. " +
     `The call stops after timeoutMs, ${duration(DEFAULT_COPY_TIMEOUT_MS)} by default; its error names the call that continues what it left. ` +
     `For a longer copy, run cns cp in a shell on a device paired with both peers, which follows links to files and continues from what a stopped copy left.${capped}`;

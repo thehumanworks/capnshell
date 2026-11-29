@@ -685,7 +685,8 @@ export interface CopyOptions {
   noTargetDirectory?: boolean;
   /**
    * Links: followed to the files they point to (the default), or with "skip" not copied, and each
-   * told to `skipped`: one in a directory, a source that is one, and a destination file that is one.
+   * told to `skipped`: one in a directory, a source that is one, and at the destination a file or
+   * a directory that is one, which is not written through.
    */
   links?: "follow" | "skip";
   /** Told where on `to` the source goes, and what the source is, before anything is copied; what it throws ends the copy there. */
@@ -743,6 +744,11 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
   const files = pool(options.parallel ?? PARALLEL_FILES);
   // Directories are walked in order and created before their entries; their files are copied a few at a time.
   const walk = async (directory: string, into: string): Promise<void> => {
+    // A directory there that is a link, as in a copy merged into an existing one, would take this one's files elsewhere.
+    if (options.links === "skip" && (await relinked(() => to.stat(into)))?.link) {
+      skip(directory, `${to.prefix}${into} is a link, which this copy does not write through`);
+      return;
+    }
     await relinked(() => to.mkdir(into));
     const entries = await relinked(() => from.list(directory));
     if (entries.length >= MAX_DIRECTORY_ENTRIES) {

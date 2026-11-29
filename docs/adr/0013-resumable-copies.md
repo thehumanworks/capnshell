@@ -164,9 +164,9 @@ writes it back.
   its files of the same name, so a retry is a choice, not an accident; the tool is not marked
   idempotent.
 - **Links are skipped.** `cns cp` copies a link to a file as the file. `copy_files` follows no
-  link, whether the source, an entry of a folder or a destination file, and lists each in
-  `skipped`, so an agent sees what was left out and no copy goes out of the folder it named or
-  writes through a link there.
+  link, whether the source, an entry of a folder, or a file or folder at the destination, as in a
+  merge, and lists each in `skipped`, so an agent sees what was left out and no copy goes out of
+  the folder it named or writes through a link there.
 - **The gateway's limit.** The gateway's Durable Object has Cloudflare's default limits, as its
   `wrangler.toml` sets none: 30 s of CPU per request and 128 MB of memory shared by every connector.
   It decrypts and encrypts again every byte it passes on, so `copy_files` there copies at most
