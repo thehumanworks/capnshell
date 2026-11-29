@@ -29,7 +29,7 @@ export async function autoUpgrade(mode: AutoMode, options: { state?: string } = 
     for (const line of describeAuto(readAuto(), daemon)) console.log(line);
     return 0;
   }
-  const { settings, changed } = setAuto(mode === "on");
+  const { settings, changed, retry } = setAuto(mode === "on");
   if (mode === "off") {
     console.log(changed
       ? `Auto-upgrade is now off for ${here}: its daemon no longer upgrades cns itself. cns upgrade --auto on turns it on again.`
@@ -40,6 +40,7 @@ export async function autoUpgrade(mode: AutoMode, options: { state?: string } = 
   const lines = describeAuto(settings, daemon);
   // The first line says it is on; the rest what the daemon makes of it and when it checks.
   console.log(changed ? lines[0]!.replace(/^Auto-upgrade is on (.*) since [^:]*\d\d:\d\d:/, "Auto-upgrade is now on $1:") : lines[0]!.replace(/^Auto-upgrade is on /, "Auto-upgrade was already on "));
+  if (retry) console.log(`The next check tries cns ${retry} again, which the daemon did not come back on after the last restart for it; restart.log beside its state file says why.`);
   for (const line of lines.slice(1)) console.log(line);
   return 0;
 }

@@ -43,6 +43,11 @@ const settingsSchema = z.object({
   last: z.object({ at: z.number(), outcome: z.enum(AUTO_OUTCOMES), from: version, to: version.optional(), reason: note.optional(), next: note.optional() }).optional(),
   /** The last time a check upgraded cns: when the daemon came back on the release. */
   lastUpgrade: z.object({ at: z.number(), from: version, to: version }).optional(),
+  /**
+   * A release the daemon did not come back on after a check restarted it: checks leave it alone,
+   * as each try would end open shells again, until a newer one, or cns upgrade --auto on.
+   */
+  heldBack: version.optional(),
   /** A check whose release mise installed, handed to the restart: the daemon that comes up next says how it went. */
   pending: z.object({ id: z.string().regex(/^[0-9a-f]{16}$/), at: z.number(), pid: z.int(), from: version, to: version, path: z.string().max(4096) }).optional(),
 });
@@ -84,15 +89,21 @@ export function updateAuto(change: (current: AutoSettings | undefined) => AutoSe
   return next ?? current;
 }
 
-/** Turn it on or off for this device. Returns the setting and whether that changed it; off with nothing saved stays without a file. */
-export function setAuto(enabled: boolean, now = Date.now()): { settings: AutoSettings | undefined; changed: boolean } {
+/**
+ * Turn it on or off for this device. Returns the setting, whether that changed it, and the release
+ * held back that turning it on lets the next check try again (retry); off with nothing saved stays
+ * without a file.
+ */
+export function setAuto(enabled: boolean, now = Date.now()): { settings: AutoSettings | undefined; changed: boolean; retry?: string } {
   let changed = false;
+  let retry: string | undefined;
   const settings = updateAuto((current) => {
-    if ((current?.enabled ?? false) === enabled) return undefined;
-    changed = true;
-    return { ...current, enabled, changedAt: now };
+    changed = (current?.enabled ?? false) !== enabled;
+    retry = enabled ? current?.heldBack : undefined;
+    if (!changed && !retry) return undefined;
+    return { ...current, enabled, changedAt: changed ? now : current!.changedAt, ...retry ? { heldBack: undefined } : {} };
   });
-  return { settings, changed };
+  return { settings, changed, ...retry ? { retry } : {} };
 }
 
 // The schedule. Times are local, as a person reads "between 03:00 and 05:00 here".
@@ -267,12 +278,12 @@ export class AutoUpgrader {
         outcome: "failed", from: pending.from, to: pending.to,
         reason: `mise installed cns ${pending.to} (${pending.path}), but the daemon did not restart on it within ${RESTART_MS / MINUTE} minutes`,
         next: `${log} says what happened. Run ${pending.path} daemon restart to restart it on the new cns.`,
-      }, pending.id);
+      }, pending.id, pending.to);
       settings = this.#read();
     }
     // A restart under way has its time before another check starts.
     if (!settings || !isDue(settings, now) || (settings.pending && now < settings.pending.at + RESTART_MS)) return;
-    this.#busy = this.#attempt(now).finally(() => { this.#busy = undefined; });
+    this.#busy = this.#attempt(now, settings).finally(() => { this.#busy = undefined; });
     await this.#busy;
   }
 
@@ -286,11 +297,11 @@ export class AutoUpgrader {
       outcome: "failed", from: pending.from, to: pending.to,
       reason: `mise installed cns ${pending.to} (${pending.path}), but the daemon came back on ${describeVersion(version)}`,
       next: `Run ${pending.path} status, which says how to restart the daemon on it.`,
-    }, pending.id);
+    }, pending.id, pending.to);
   }
 
   /** One check: learn the latest release and, when it is newer, upgrade to it with the steps cns upgrade takes. */
-  async #attempt(started: number): Promise<void> {
+  async #attempt(started: number, settings: AutoSettings): Promise<void> {
     const { version: from, executable } = this.#parts;
     let target: string;
     try { target = await this.#parts.latest(); }
@@ -299,6 +310,11 @@ export class AutoUpgrader {
       return;
     }
     if (compareVersions(from, target) >= 0) { this.#finish(started, { outcome: "current", from, to: target }); return; }
+    const held = settings.heldBack;
+    if (held && compareVersions(target, held) <= 0) {
+      this.#finish(started, { outcome: "skipped", from, to: target, reason: `cns ${held} is held back, as the daemon did not come back on it after a check restarted it`, next: `A newer release is tried; cns upgrade --auto on tries ${held} again.` });
+      return;
+    }
     // The daemon knows what it runs: Nix's is never handed to mise.
     if (installPath(executable) === "nix") {
       this.#finish(started, { outcome: "left alone", from, to: target, reason: "Nix manages cns here", next: nixSteps(this.#parts.platform) });
@@ -334,13 +350,17 @@ export class AutoUpgrader {
     } finally { device.close(); }
   }
 
-  /** Keep how a check ended, in the setting, the audit log and the daemon's log; a check handed to the restart (`id`) ends that. */
-  #finish(started: number, record: AutoRecord, id?: string): void {
+  /**
+   * Keep how a check ended, in the setting, the audit log and the daemon's log; a check handed to
+   * the restart (`id`) ends that, and `held` is a release the daemon did not come back on.
+   */
+  #finish(started: number, record: AutoRecord, id?: string, held?: string): void {
     const now = this.#parts.now();
     const last = { at: started, ...record };
     try {
       updateAuto((current) => current && {
         ...current, last, pending: undefined,
+        ...held ? { heldBack: held } : record.outcome === "upgraded" ? { heldBack: undefined } : {},
         ...record.outcome === "upgraded" && record.to ? { lastUpgrade: { at: now, from: record.from, to: record.to } } : {},
       });
     } catch (error) { this.#host.say(`Auto-upgrade: cannot save how the check went (${errorMessage(error)}).`); }
@@ -402,6 +422,7 @@ export function describeAuto(settings: AutoSettings | undefined, daemon: DaemonF
   if (installPath(executable) === "nix") lines.push(`Nix manages cns here, so each check leaves it alone. ${nixSteps(platform)}`);
   if (!daemon.running) lines.push("No daemon runs here, so nothing checks: cns up starts it.");
   else if (!daemon.upgradesItself) lines.push(`The daemon runs ${describeVersion(daemon.version)}, which does not upgrade itself: cns daemon restart moves it onto this cns, ${CNS_VERSION}.`);
+  if (settings.heldBack) lines.push(`Held back:    cns ${settings.heldBack}, as the daemon did not come back on it after a restart. A newer release is tried; cns upgrade --auto on tries it again.`);
   if (settings.pending) lines.push(`Upgrading:    mise installed cns ${settings.pending.to} at ${localTime(settings.pending.at)}, and the daemon is restarting on it.`);
   lines.push(`Checks:       once a day between ${WINDOW} here; a device asleep then checks within an hour of waking, once a day has passed since its last check.`);
   lines.push(`Last check:   ${settings.last ? `${localTime(settings.last.at)}, ${describeRecord(settings.last)}` : "none yet."}`);

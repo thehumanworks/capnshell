@@ -272,9 +272,10 @@ test("a restart that brings back the old cns, or none at all, is recorded as fai
   assert.equal(readAuto()?.last?.reason, `mise installed cns 2.20.0 (${fresh}), but the daemon came back on cns 2.19.0`);
   assert.equal(readAuto()?.last?.next, `Run ${fresh} status, which says how to restart the daemon on it.`);
   assert.equal(same.audited[0]?.error, `mise installed cns 2.20.0 (${fresh}), but the daemon came back on cns 2.19.0`);
+  assert.equal(readAuto()?.heldBack, "2.20.0");
   same.checker.stop();
   // The daemon that handed off the restart is still the one that runs, ten minutes on.
-  updateAuto((current) => current && { ...current, last: undefined, pending: { id: "0123456789abcdef", at: night, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh } });
+  updateAuto((current) => current && { ...current, last: undefined, heldBack: undefined, pending: { id: "0123456789abcdef", at: night, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh } });
   const stuck = upgrader({ at: night + RESTART_MS - MINUTE });
   await stuck.checker.check();
   assert.ok(readAuto()?.pending, "still within its time");
@@ -283,6 +284,38 @@ test("a restart that brings back the old cns, or none at all, is recorded as fai
   assert.equal(readAuto()?.pending, undefined);
   assert.match(readAuto()!.last!.next!, /restart\.log says what happened\. Run .*2\.20\.0\/cns daemon restart to restart it on the new cns\.$/);
   assert.equal(stuck.asked(), 0, "and no new check that day");
+  assert.equal(readAuto()?.heldBack, "2.20.0");
+});
+
+test("a release the daemon did not come back on is held back: a newer one is tried, or it again after cns upgrade --auto on", async (t) => {
+  await configured(t);
+  const on = local(2026, 11, 29, 14);
+  updateAuto(() => enabled(on, { heldBack: "2.20.0", last: { at: local(2026, 11, 30, 3, 30), outcome: "failed", from: "2.19.0", to: "2.20.0", reason: "the daemon came back on cns 2.19.0" } }));
+  // The next night 2.20.0 is still the latest: nothing runs, and status says why.
+  const here = fakeDevice();
+  const next = upgrader({ at: local(2026, 12, 1, 3, 30), device: here.device });
+  await next.checker.check();
+  assert.deepEqual(here.commands, []);
+  assert.equal(readAuto()?.last?.outcome, "skipped");
+  assert.equal(readAuto()?.last?.reason, "cns 2.20.0 is held back, as the daemon did not come back on it after a check restarted it");
+  assert.equal(next.audited[0]?.outcome, "skipped");
+  assert.equal(readAuto()?.heldBack, "2.20.0");
+  assert.match(describeAuto(readAuto(), { running: true, upgradesItself: true }).join("\n"), /^Held back: {4}cns 2\.20\.0, as the daemon did not come back on it after a restart\. A newer release is tried; cns upgrade --auto on tries it again\.$/m);
+  // A newer release is tried; its mise step fails here, which holds nothing back.
+  const newer = fakeDevice({ answers: { "mise use -g": { code: 1, stderr: "mise ERROR stop here" } } });
+  await upgrader({ at: local(2026, 12, 2, 3, 30), device: newer.device, release: "2.21.0" }).checker.check();
+  assert.ok(newer.commands.includes(`mise use -g '${MISE_TOOL}@2.21.0'`), newer.commands.join("\n"));
+  assert.equal(readAuto()?.heldBack, "2.20.0");
+  // cns upgrade --auto on, while on, lets the next check try 2.20.0 again.
+  const again = setAuto(true, local(2026, 12, 2, 12));
+  assert.deepEqual([again.changed, again.retry, again.settings?.heldBack, again.settings?.changedAt], [false, "2.20.0", undefined, on]);
+  const retried = fakeDevice();
+  await upgrader({ at: local(2026, 12, 3, 3, 30), device: retried.device }).checker.check();
+  assert.match(retried.commands.at(-1)!, /daemon restart/);
+  // The daemon comes up on it: nothing is held back.
+  updateAuto((current) => current && { ...current, heldBack: "2.20.0" });
+  upgrader({ at: local(2026, 12, 3, 3, 31), version: "2.20.0", executable: fresh }).checker.start();
+  assert.deepEqual([readAuto()?.last?.outcome, readAuto()?.heldBack], ["upgraded", undefined]);
 });
 
 test("already current: the release is asked for and nothing else runs", async (t) => {
