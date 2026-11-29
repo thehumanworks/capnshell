@@ -1,6 +1,6 @@
 ---
 name: cns-troubleshoot
-description: Diagnose cns failures between the user's devices - a device offline or unreachable, commands that time out or are slow, exit statuses 3 and 5, a daemon still running an old version after an upgrade, relay registration errors. Use when a cns command fails or hangs, cns peers shows a device offline, or cns behaves like an older release.
+description: Diagnose cns failures between the user's devices - a device offline or unreachable, commands that time out or are slow, exit statuses 3 and 5, a daemon still running an old version after an upgrade, relay registration errors, a relay or gateway Worker left on an old version. Use when a cns command fails or hangs, cns peers shows a device offline, or cns behaves like an older release.
 ---
 
 # Troubleshooting cns
@@ -12,7 +12,7 @@ cns --version           # this cns
 cns status              # this device: its daemon's version, relay, live links
 cns peers               # each device: online/offline, CONNECTION (direct/relay), VERSION
 cns doctor studio       # every saved address of studio: ok, unreachable or a refusal
-cns doctor              # this device: identity, daemon, relay registration, addresses
+cns doctor              # this device: identity, daemon, relay registration, addresses, Worker versions
 ```
 
 Follow what they print: when something is wrong they name the command that fixes it.
@@ -40,6 +40,7 @@ it returns before the daemon restarts, and the link comes back within seconds.
 | Exit 124 | `--timeout` passed. Raise it, or use a named session and `cns screen --until`. |
 | `is not a function`, or a new feature missing after an upgrade | The daemon, here or there, still runs the old cns. See below. |
 | `Relay: ... (registering)` that never turns `registered` | The service cannot reach or verify the relay: read its log (`journalctl --user -u cns` on Linux, `~/.cns/service.log` on macOS and Windows). Never set `NODE_TLS_REJECT_UNAUTHORIZED=0`. |
+| Every dial through the relay fails, as with `Expected 101 status code: 404`, or `cns doctor` warns that the relay or the gateway is older than this cns needs | The Worker was not deployed again after a change cns relies on. A 404 alone usually means the device is offline; the warning, and the advice a failed dial adds, come only when the Worker's version is too old. Its owner deploys it by hand with the command the warning names (`cd relay && npx wrangler@4.151.3 deploy`, or `gateway`), then checks with `curl https://cns.nothuman.work/relay` or `curl https://gateway.cns.nothuman.work/` (in Windows PowerShell 5.1, `Invoke-RestMethod` with the same address, and `;` in place of `&&`). Tell the user; do not deploy it yourself. A `not checked` note under `Workers:` (offline, a captive portal, or a relay `CNS_RELAY` names) is not a fault. |
 | `Local daemon connection timed out` | Local loopback trouble, as with WSL mirrored networking. Do not delete `~/.cns`; see docs/adr/0003-local-control-loopback.md. |
 | Tab completes device names but not a device's sessions or paths | Completion asks a device only through this device's daemon link, within 300 ms, and never dials. It needs `cns up` here, the device `online` in `cns peers` (a `relay` link can be too slow), and the `sessions` or `files` grant there. Installing it per shell: `cns completion --help`; editing the user's shell profile is theirs to approve. |
 
