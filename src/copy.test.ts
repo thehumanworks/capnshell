@@ -629,6 +629,34 @@ test("a partial copy is put in place only when it is the file this copy wrote, a
   assert.equal((await readdir(here)).some((name) => name.includes("gone.bin")), false);
 });
 
+test("a copy into a folder another user owns and this one may write never fills that user's partial copy", { skip: !posix || process.geteuid?.() !== 0 }, async () => {
+  // As nobody, into root's folder that anyone may write, where root left a partial copy anyone may write.
+  const there = await folder();
+  const shared = await folder();
+  await chmod(dir, 0o755);
+  await chmod(shared, 0o777);
+  const source = path.join(there, "secret.txt");
+  await writeFile(source, "nobody's secret");
+  await chmod(source, 0o600);
+  await chown(source, 65534, 65534);
+  const trap = path.join(shared, partName("secret.txt"));
+  await writeFile(trap, "");
+  await chmod(trap, 0o666);
+  const notes: string[] = [];
+  process.setegid!(65534);
+  process.seteuid!(65534);
+  try {
+    await copy(localSide(), source, localSide(), shared, { note: (message) => { notes.push(message); } });
+  } finally {
+    process.seteuid!(0);
+    process.setegid!(0);
+  }
+  assert.equal(await readFile(trap, "utf8"), "");
+  assert.equal(await readFile(path.join(shared, "secret.txt"), "utf8"), "nobody's secret");
+  assert.equal((await stat(path.join(shared, "secret.txt"))).uid, 65534);
+  assert.deepEqual(notes, [`${path.join(shared, "secret.txt")} is written in place, so if this copy stops it starts over: ${trap} is not a file of this user's`]);
+});
+
 test("a file in a folder where no partial copy can be made is written in place, here and on a device, as said", { skip: !posix }, async () => {
   const there = await folder();
   const source = path.join(there, "big.bin");

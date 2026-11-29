@@ -570,7 +570,7 @@ test("a partial copy is never written or renamed through a link, nor when it has
   assert.equal(await readFile(victim, "utf8"), "precious");
 });
 
-test("a partial copy is one the call creates, or this user's or its folder owner's, never another user's", { skip: windows || process.geteuid?.() !== 0 }, async (t) => {
+test("a partial copy is one the call creates or this user's, never another user's, even its folder owner's", { skip: windows || process.geteuid?.() !== 0 }, async (t) => {
   // Root gives files to nobody (65534) here, as another user's would be.
   const api = apiFor(t);
   const dir = await temporaryDirectory(t);
@@ -593,13 +593,14 @@ test("a partial copy is one the call creates, or this user's or its folder owner
   await writeFile(ours, "ours");
   await api.writeFileAt(ours, encode("!"), { offset: 4, part: true });
   assert.equal(await readFile(ours, "utf8"), "ours!");
-  // So is the folder owner's, who may replace anything in it anyway, as a file system that gives every file one owner shows them.
-  const mapped = path.join(elsewhere, partName("mapped"));
-  await writeFile(mapped, "mapped");
-  await chown(mapped, 65534, 65534);
-  await api.writeFileAt(mapped, encode("!"), { offset: 6, part: true });
-  await api.renameFile(mapped, path.join(elsewhere, "mapped"));
-  assert.equal(await readFile(path.join(elsewhere, "mapped"), "utf8"), "mapped!");
+  // Not the folder owner's either: a folder this user may write could hold one, to catch what it copies.
+  const owners = path.join(elsewhere, partName("owners"));
+  await writeFile(owners, "owners");
+  await chown(owners, 65534, 65534);
+  const owned = `${owners} is in the way of the partial copy: it is not a file of this user's.`;
+  await assert.rejects(api.writeFileAt(owners, encode("!"), { offset: 6, part: true }), { message: owned });
+  await assert.rejects(api.renameFile(owners, path.join(elsewhere, "owners")), { message: owned });
+  assert.equal(await readFile(owners, "utf8"), "owners");
   // One the call creates is its own, whoever the file system says owns it, here as if not this user (12345).
   const fresh = path.join(elsewhere, partName("fresh"));
   await (await openRegular(fresh, constants.O_RDWR | constants.O_CREAT, { own: true, uid: 12345, refused })).close();

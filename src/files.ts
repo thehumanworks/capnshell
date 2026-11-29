@@ -31,8 +31,8 @@ const writeAtOptionsSchema = z.strictObject({
   mode: z.int().min(0).max(0o777).optional(),
   /**
    * The file is a partial copy (cns cp): never written through a link, and only a regular file with
-   * no other name that this call creates, or that is this user's or its folder owner's (openRegular),
-   * which renameFile then puts in place.
+   * no other name that this call creates or that is this user's (openRegular), which renameFile then
+   * puts in place.
    */
   part: z.boolean().default(false),
 });
@@ -111,10 +111,8 @@ export interface OpenRegularOptions {
   /** Permission bits for a file `flags` creates, less the umask. */
   mode?: number;
   /**
-   * Only a file with no other name that this call creates, or that is this user's or its folder
-   * owner's, who may replace anything in the folder anyway: so a file another user put in a shared
-   * folder such as /tmp is not written to. A file system that gives every file one owner, as FAT,
-   * exFAT, NTFS or sshfs mounts can, gives a file and its folder the same one.
+   * Only a file with no other name that this call creates, or that is this user's: so a file another
+   * user put in a folder both may write, as /tmp, is not written to, even by its folder's owner.
    */
   own?: boolean;
   /** The error for a file that is not one to open. */
@@ -155,8 +153,8 @@ export async function openRegular(file: string, flags: number, { mode = 0o666, o
     const found = await handle.stat();
     const after = noFollow ? undefined : await look(file);
     const another = [before, after].some((seen) => seen !== undefined && (seen.dev !== found.dev || seen.ino !== found.ino));
-    const theirs = async () => !created && uid !== undefined && found.uid !== uid && found.uid !== (await stat(path.dirname(file))).uid;
-    if (!found.isFile() || another || (own && (found.nlink > 1 || await theirs()))) throw refused();
+    const theirs = !created && uid !== undefined && found.uid !== uid;
+    if (!found.isFile() || another || (own && (found.nlink > 1 || theirs))) throw refused();
     return handle;
   } catch (error) {
     await handle.close();
@@ -366,10 +364,10 @@ export async function hashFile(file: string, length?: number, { stopped = () => 
 
 /**
  * Put a partial copy (cns cp) in place: rename `from`, which must be partName(`to`)'s name beside
- * `to`, over `to`. `from` must be a regular file with no other name, this user's or its folder
- * owner's (openRegular), and `to` nothing yet or a regular file this user may write, never a link or
- * a directory. The copy is synced to disk first, checked against `size`, and given `to`'s permission
- * bits, or for a new file `from`'s within `mode`.
+ * `to`, over `to`. `from` must be a regular file with no other name and this user's (openRegular),
+ * and `to` nothing yet or a regular file this user may write, never a link or a directory. The copy
+ * is synced to disk first, checked against `size`, and given `to`'s permission bits, or for a new
+ * file `from`'s within `mode`.
  */
 export async function renameFile(from: string, to: string, options: RenameOptions = {}): Promise<void> {
   const part = path.resolve(pathSchema.parse(from));
