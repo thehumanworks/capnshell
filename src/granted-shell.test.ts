@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { MessageChannel } from "node:worker_threads";
 import { newMessagePortRpcSession, RpcTarget } from "capnweb";
 import type { AuditEntry, AuditLog } from "./audit.js";
+import { partName } from "./files.js";
 import { GrantedShell } from "./granted-shell.js";
 import { expandGrants } from "./peers.js";
 import { PtyRegistry, ShellApi, type PtyExit } from "./shell.js";
@@ -232,6 +233,13 @@ test("a granted shell records what the peer does, by name and fingerprint, with 
   await shell.mkdir(path.join(dir, "made"));
   assert.deepEqual(recorded("file.write").map((entry) => entry.target), [copy, path.join(dir, "whole.txt")]);
   assert.deepEqual(recorded("file.mkdir").map((entry) => entry.target), [path.join(dir, "made")]);
+  // cns cp's two calls: a hash, as a read is, and a rename, by the file it replaces, with why one was refused.
+  await shell.hashFile(file, 4);
+  await shell.writeFileAt(path.join(dir, partName("copy.txt")), new Uint8Array(3), { offset: 0, truncate: true, part: true });
+  await shell.renameFile(path.join(dir, partName("copy.txt")), copy, { size: 3 });
+  await assert.rejects(async () => { await shell.renameFile(path.join(dir, "notes.txt"), copy); }, /beside its file/);
+  assert.deepEqual(recorded("file.hash").map((entry) => entry.target), [file]);
+  assert.deepEqual(recorded("file.rename").map((entry) => [entry.target, /beside its file/.test(entry.error ?? "")]), [[copy, false], [copy, true]]);
 
   // A session's start, each attach but nothing typed through it, its kill and its end.
   const session = await shell.startPtySession("work", { command: "sleep 30", secrets: ["API_KEY"] });
@@ -262,6 +270,12 @@ test("a granted shell records what the peer does, by name and fingerprint, with 
   assert.deepEqual(entries.slice(-3).map((entry) => [entry.action, entry.target, /^Permission denied/.test(entry.error ?? "")]),
     [["file.read", "/etc/hosts", true], ["skill.read", "pdf/SKILL.md", true], ["run", "id", true]]);
   assert.equal(started().length, 4, "a refused command never started");
+  // cns cp's calls need files too, and a refused one changes nothing.
+  await writeFile(path.join(dir, partName("notes.txt")), "part");
+  assert.throws(() => reader.hashFile(file), /Permission denied: files not granted to laptop/);
+  assert.throws(() => reader.renameFile(path.join(dir, partName("notes.txt")), file), /Permission denied: files not granted to laptop/);
+  assert.deepEqual(entries.slice(-2).map((entry) => [entry.action, entry.target, /^Permission denied/.test(entry.error ?? "")]), [["file.hash", file, true], ["file.rename", file, true]]);
+  assert.equal(await readFile(file, "utf8"), "0123456789");
   // What a refusal keeps is cut short, so that refusals cannot cheaply push older entries out.
   const long = `/${"x".repeat(9000)}`;
   assert.throws(() => reader.readFile(long), /files not granted/);

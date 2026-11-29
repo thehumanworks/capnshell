@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type SpawnOptionsWithoutStdio } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
-import { chmod, cp, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -105,6 +105,26 @@ export async function cnsAs(root: string, version: string): Promise<string[]> {
   await cp(path.join(PROJECT_ROOT, "src"), path.join(dir, "src"), { recursive: true });
   const manifest = JSON.parse(await readFile(path.join(PROJECT_ROOT, "package.json"), "utf8"));
   await writeFile(path.join(dir, "package.json"), JSON.stringify({ ...manifest, version }));
+  await symlink(path.join(PROJECT_ROOT, "node_modules"), path.join(dir, "node_modules"), "junction");
+  return [process.execPath, path.join(dir, "src", "cli.ts")];
+}
+
+/** Whether this repository's history holds `commit`: a shallow clone may not. */
+export function holdsCommit(commit: string): boolean {
+  return spawnSync("git", ["-C", PROJECT_ROOT, "cat-file", "-e", `${commit}^{commit}`]).status === 0;
+}
+
+/**
+ * The cns of `commit`, as an earlier release really is, taken from this repository's history (see
+ * holdsCommit) with this checkout's dependencies; returns the command that runs it, for launchCli.
+ */
+export async function cnsAt(root: string, commit: string): Promise<string[]> {
+  const dir = path.join(root, `cns-${commit.slice(0, 12)}`);
+  await mkdir(dir, { recursive: true });
+  const archive = spawnSync("git", ["-C", PROJECT_ROOT, "archive", "--format=tar", commit, "src", "package.json"], { maxBuffer: 512 * 1024 * 1024 });
+  if (archive.status !== 0) throw new Error(`git archive ${commit} failed: ${archive.stderr}`);
+  const unpacked = spawnSync("tar", ["-x", "-C", dir], { input: archive.stdout });
+  if (unpacked.status !== 0) throw new Error(`tar could not unpack ${commit}: ${unpacked.stderr}`);
   await symlink(path.join(PROJECT_ROOT, "node_modules"), path.join(dir, "node_modules"), "junction");
   return [process.execPath, path.join(dir, "src", "cli.ts")];
 }

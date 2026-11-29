@@ -15,12 +15,18 @@ export const infoSchema = z.object({
   hostname: z.string().max(256), cwd: z.string().max(32768), pid: z.int().positive(),
   // Older releases send none. A value that is not a version is dropped rather than refused, so it cannot break a link.
   version: z.unknown().optional().transform((value) => reportedVersion(value)),
+  // Older releases send none either; what is not a call's name is dropped the same way.
+  features: z.unknown().optional().transform((value) => Array.isArray(value)
+    ? value.filter((name): name is string => typeof name === "string" && /^[A-Za-z][\w.-]{0,63}$/.test(name)).slice(0, 64)
+    : undefined),
 });
 
 /** One more encrypted connection, to a paired device, for a command that uses two: cns cp DEVICE:PATH OTHER:PATH. */
 export interface DeviceConnection {
   remote: RpcStub<ShellApi>;
   info: ShellInfo;
+  /** The link has ended. */
+  lost(): boolean;
   close(): void;
 }
 
@@ -45,7 +51,7 @@ export async function connectDevice(expect: ExpectedPeer, signal: AbortSignal): 
     const reported = await remote.info();
     let info: ShellInfo;
     try { info = infoSchema.parse(reported); } finally { reported[Symbol.dispose]?.(); }
-    return { remote, info, close };
+    return { remote, info, lost: () => !link.open, close };
   } catch (error) {
     close();
     throw error;
