@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { appendFile, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, chown, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -425,6 +425,34 @@ test("a copy here replaces the destination whole, keeping its permission bits, a
     assert.equal(await readFile(path.join(here, "real.sh"), "utf8"), "new\n");
     assert.deepEqual((await readdir(here)).sort(), ["fresh.sh", "kept.sh", "link.sh", "real.sh"]);
   } finally { from.close(); }
+});
+
+test("a copy here over a file this user may not write is refused before anything is copied, as writing it in place was", { skip: !posix }, async () => {
+  const here = await folder();
+  const there = await folder();
+  await writeFile(path.join(there, "x.bin"), "new");
+  const target = path.join(here, "x.bin");
+  await writeFile(target, "kept");
+  await chmod(target, 0o444);
+  // Root may write any file, so as root this runs as nobody, whose the folder and the file are.
+  const root = process.geteuid?.() === 0;
+  if (root) {
+    await chmod(dir, 0o755);
+    await chown(here, 65534, 65534);
+    await chown(target, 65534, 65534);
+    process.setegid!(65534);
+    process.seteuid!(65534);
+  }
+  try {
+    await assert.rejects(copy(localSide(), path.join(there, "x.bin"), localSide(), here), { message: `EACCES: permission denied, open '${target}'` });
+  } finally {
+    if (root) {
+      process.seteuid!(0);
+      process.setegid!(0);
+    }
+  }
+  assert.deepEqual(await readdir(here), ["x.bin"]);
+  assert.equal(await readFile(target, "utf8"), "kept");
 });
 
 test("a pipe is written in place, never replaced, and a directory is refused before anything is copied", { skip: !posix }, async () => {

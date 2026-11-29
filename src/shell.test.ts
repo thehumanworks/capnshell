@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, chown, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -484,6 +484,43 @@ test("renameFile puts a partial copy in place beside its file and nowhere else, 
   await api.renameFile(part, target);
   assert.equal(await readFile(target, "utf8"), "newer");
   if (!windows) assert.equal((await stat(target)).mode & 0o777, 0o600);
+});
+
+test("renameFile replaces only a file writeFileAt could write: not another user's, nor a read-only one", { skip: windows }, async (t) => {
+  const api = apiFor(t);
+  const dir = await temporaryDirectory(t);
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const readOnly = path.join(dir, "read-only");
+  await writeFile(readOnly, "kept");
+  await chmod(readOnly, 0o444);
+  const targets = [readOnly];
+  // Root may write any file, so as root this runs as nobody, whose the folder and the read-only file are and root's file is not.
+  const root = process.geteuid?.() === 0;
+  if (root) {
+    const roots = path.join(dir, "root's");
+    await writeFile(roots, "kept");
+    await chmod(roots, 0o644);
+    targets.push(roots);
+    await chown(dir, 65534, 65534);
+    await chown(readOnly, 65534, 65534);
+    process.setegid!(65534);
+    process.seteuid!(65534);
+  }
+  try {
+    for (const target of targets) {
+      await assert.rejects(api.writeFileAt(target, encode("evil"), { truncate: true }), { code: "EACCES" });
+      // A rename needs only the folder to be writable: renameFile is refused as the write is.
+      const part = path.join(dir, partName(path.basename(target)));
+      await api.writeFileAt(part, encode("evil"), { offset: 0, truncate: true, part: true });
+      await assert.rejects(api.renameFile(part, target), { code: "EACCES", message: `EACCES: permission denied, open '${target}'` });
+      assert.equal(await readFile(target, "utf8"), "kept");
+    }
+  } finally {
+    if (root) {
+      process.seteuid!(0);
+      process.setegid!(0);
+    }
+  }
 });
 
 test("a partial copy is never written or renamed through a link, nor when it has another name", { skip: windows }, async (t) => {

@@ -4,7 +4,7 @@ import path from "node:path";
 import type { RemoteFiles } from "../console.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import {
-  hashFile, inTheWay, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
+  hashFile, inTheWay, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "../files.js";
 import { explainDenial } from "../peers.js";
 import { MAX_WRITE_BYTES, type ShellInfo } from "../shell.js";
@@ -193,6 +193,8 @@ export function localSide(): Side {
     async partFor(file) {
       const found = await lstat(file).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
       if (found?.isDirectory()) throw new Error(`Cannot copy a file over the directory ${file}; move it away or name another destination.`);
+      // Only a file this user may write, as when it was written in place, and before anything is copied.
+      if (found?.isFile()) await writable(file);
       // Only a regular file is replaced. A link, a pipe or a device is written in place, as before:
       // renaming over a link would replace the link, not its file, and over a device the device.
       return !found || found.isFile() ? path.join(path.dirname(file), partName(path.basename(file))) : undefined;

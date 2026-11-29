@@ -129,7 +129,8 @@ export async function openRegular(file: string, flags: number, { mode = 0o666, o
   catch (error) { throw error instanceof Error && "code" in error && (error.code === "ELOOP" || error.code === "EMLINK") ? refused() : error; }
   try {
     const found = await handle.stat();
-    const uid = process.getuid?.();
+    // Its owner is who created it: this process's effective user.
+    const uid = process.geteuid?.();
     const another = before !== undefined && (before.dev !== found.dev || before.ino !== found.ino);
     if (!found.isFile() || another || (own && (found.nlink > 1 || (uid !== undefined && found.uid !== uid)))) throw refused();
     return handle;
@@ -137,6 +138,15 @@ export async function openRegular(file: string, flags: number, { mode = 0o666, o
     await handle.close();
     throw error;
   }
+}
+
+/**
+ * Refuse a file this user may not write, as writing it would be, by opening it to write without
+ * changing it. Replacing a file needs only its folder to be writable, so a partial copy is put in
+ * place only over a file it could have been written into.
+ */
+export async function writable(file: string): Promise<void> {
+  await (await openRegular(file, constants.O_WRONLY, { refused: () => new Error(`Cannot replace ${file}: it is not a regular file.`) })).close();
 }
 
 /**
@@ -326,7 +336,7 @@ export async function hashFile(file: string, length?: number): Promise<FileHash>
 /**
  * Put a partial copy (cns cp) in place: rename `from`, which must be partName(`to`)'s name beside
  * `to`, over `to`. `from` must be a regular file this user owns with no other name, and `to`
- * nothing yet or a regular file, never a link or a directory. The copy is synced to disk first,
+ * nothing yet or a regular file this user may write, never a link or a directory. The copy is synced to disk first,
  * checked against `size`, and given `to`'s permission bits, or for a new file `from`'s within `mode`.
  */
 export async function renameFile(from: string, to: string, options: RenameOptions = {}): Promise<void> {
@@ -339,6 +349,8 @@ export async function renameFile(from: string, to: string, options: RenameOption
   if (existing && !existing.isFile()) {
     throw new Error(`Cannot replace ${target}: it is ${existing.isDirectory() ? "a directory" : existing.isSymbolicLink() ? "a link" : "not a regular file"}.`);
   }
+  // Not another user's file, nor a read-only one, which writeFileAt would be refused.
+  if (existing) await writable(target);
   const handle = await openRegular(part, constants.O_RDWR, { own: true, refused: () => inTheWay(part) });
   try {
     await handle.sync();
