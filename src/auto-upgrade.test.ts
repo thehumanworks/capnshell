@@ -368,6 +368,24 @@ test("named sessions that a restart would end leave the daemon as it is, and it 
   assert.equal(readAuto()?.pending?.to, "2.20.0");
 });
 
+test("cns upgrade --auto off while mise works: the daemon is not restarted", async (t) => {
+  await configured(t);
+  updateAuto(() => enabled(local(2026, 11, 29, 14)));
+  const here = fakeDevice();
+  const turningOff = (at: string): Device => {
+    const device = here.device(at);
+    return { ...device, run: async (command, ms) => { if (command.startsWith("mise use -g")) setAuto(false); return await device.run(command, ms); } };
+  };
+  const { checker, audited } = upgrader({ at: local(2026, 11, 30, 3, 30), device: turningOff });
+  await checker.check();
+  assert.ok(here.commands.every((command) => !/daemon restart|up --install/.test(command)), here.commands.join("\n"));
+  const settings = readAuto()!;
+  assert.deepEqual([settings.enabled, settings.pending, settings.last?.outcome], [false, undefined, "skipped"]);
+  assert.equal(settings.last?.reason, `cns upgrade --auto off came while mise installed cns 2.20.0 (${fresh})`);
+  assert.equal(settings.last?.next, `The daemon still runs cns 2.19.0: ${fresh} daemon restart moves it onto 2.20.0.`);
+  assert.deepEqual(audited.map((entry) => entry.phase ?? entry.outcome), ["skipped"]);
+});
+
 test("a failed mise step is recorded with what to run here, and nothing restarts", async (t) => {
   await configured(t);
   const on = local(2026, 11, 29, 14);

@@ -334,9 +334,19 @@ export class AutoUpgrader {
       if (ready.result !== "ready") { this.#finish(started, recordOf(ready, from, target)); return; }
       // Kept before the restart, which ends this daemon: the daemon that comes up next says how it went.
       const id = randomBytes(8).toString("hex");
-      try { updateAuto((current) => current && { ...current, pending: { id, at: started, from, to: ready.to, path: ready.path } }); }
-      catch (error) {
+      let on = false;
+      try {
+        updateAuto((current) => {
+          on = current?.enabled === true;
+          return on ? { ...current!, pending: { id, at: started, from, to: ready.to, path: ready.path } } : undefined;
+        });
+      } catch (error) {
         this.#finish(started, { outcome: "failed", from, to: ready.to, reason: `mise installed cns ${ready.to} (${ready.path}), but cns cannot save that it restarts on it (${errorMessage(error)})`, next: `Run ${ready.path} daemon restart.` });
+        return;
+      }
+      // Turned off while mise worked: no restart, which the owner no longer asked for.
+      if (!on) {
+        this.#finish(started, { outcome: "skipped", from, to: ready.to, reason: `cns upgrade --auto off came while mise installed cns ${ready.to} (${ready.path})`, next: `The daemon still runs cns ${from}: ${ready.path} daemon restart moves it onto ${ready.to}.` });
         return;
       }
       this.#host.audit({ start: iso(started), phase: "start", id, peer: THIS_DEVICE, fingerprint: null, action: "upgrade", target: `cns ${from} to ${ready.to}` });
