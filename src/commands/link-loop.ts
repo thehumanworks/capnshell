@@ -77,8 +77,12 @@ export interface Carrying<H extends Handle> {
   accept(socket: net.Socket): Promise<Accepted<H> | undefined>;
 }
 
-/** What a kept forward is doing, as cns forward --list shows it: carrying over a link, waiting for one, or refused and why. */
-export type LoopState = { state: "listening"; via: string } | { state: "waiting" } | { state: "error"; why: string; code?: number };
+/**
+ * What a kept forward is doing, as cns forward --list shows it: carrying over a link, waiting for
+ * one, or refused and why. A forward waiting is listed with why the device last refused the
+ * daemon's link, when it did; the loop never sets that.
+ */
+export type LoopState = { state: "listening"; via: string } | { state: "waiting"; why?: string } | { state: "error"; why: string; code?: number };
 
 /** A paired device, as the loop reaches it. */
 export type LoopDevice = { name: string; publicKey: string; addresses: readonly string[] };

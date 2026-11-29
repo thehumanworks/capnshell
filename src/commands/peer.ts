@@ -162,8 +162,14 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
   const links = new Map<string, { stop: () => void; publicKey: PublicKey }>();
   /** The standing daemon link to a paired device, if any, answered yet or not; one command's connection does not count. */
   const linkTo = (publicKey: PublicKey) => [...sessions.values()].find((session) => session.peer?.publicKey === publicKey && session.peer.daemon);
+  /**
+   * Why each paired device last refused this daemon's dial, as after it removed this one, by its
+   * key, until a link to it answers: cns forward --list shows it beside a forward waiting for it.
+   */
+  const dialRefusals = new Map<PublicKey, string>();
   /** Drop every link and dial loop for a device: its commands end and its handles are revoked. */
   function forget(publicKey: PublicKey) {
+    dialRefusals.delete(publicKey);
     for (const session of [...sessions.values()]) if (session.peer?.publicKey === publicKey) remove(session);
     for (const link of [...links.values()]) if (link.publicKey === publicKey) link.stop();
     // Its queued commands are cancelled, never sent to whatever is paired under its name next.
@@ -201,6 +207,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       return entry && { name: entry.name, publicKey: entry.publicKey, addresses: entry.addresses };
     },
     online: (publicKey) => !stopping && !!linkTo(publicKey)?.info,
+    refused: (publicKey) => dialRefusals.get(publicKey),
     standing(publicKey) {
       const session = linkTo(publicKey);
       if (!session?.info || stopping) return undefined;
@@ -372,6 +379,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
           void learnFromPeer(session);
           void exchangeMeshes(session).then(() => exchangeSecrets(session));
           queue?.linked(session.peer.publicKey);
+          dialRefusals.delete(session.peer.publicKey);
           forwards?.linked(session.peer.publicKey);
         }
         if (command) await stop(await runOneShot(command, controller, id, cancelled.signal));
@@ -649,6 +657,8 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       try {
         ({ channel, url } = await connectFirst(turn.addresses, identity, { expect: current.publicKey, mode: "daemon", signal: cancelled.signal }));
       } catch (error) {
+        // Refused, not only unanswered: kept for cns forward --list, which cleans it.
+        if (error instanceof AuthError && error.code !== "protocol" && error.code !== "closed") dialRefusals.set(current.publicKey, errorMessage(error));
         if (afterDialFailure(error instanceof AuthError ? error.code : undefined, turn.upgrade, current.mesh !== undefined) === "stop") {
           announce(`${name}: ${(error as Error).message}`);
           return stop();

@@ -110,7 +110,7 @@ async function ask<T>(call: () => Promise<T>): Promise<T> {
 /** What a kept forward does now, in a few words. */
 export function keptState(forward: KeptForward): string {
   if (forward.state === "listening") return `listening, via ${forward.via}`;
-  if (forward.state === "waiting") return `waiting for the link to ${forward.device}`;
+  if (forward.state === "waiting") return `waiting for the link to ${forward.device}${forward.why === undefined ? "" : `; the daemon's last try to link was refused: ${forward.why}`}`;
   return `error: ${forward.why}`;
 }
 

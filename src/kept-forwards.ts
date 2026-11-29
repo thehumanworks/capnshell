@@ -66,6 +66,8 @@ export interface KeptHost {
   paired(publicKey: string): LoopDevice | undefined;
   /** Whether the daemon has a standing link to the device that has answered. */
   online(publicKey: string): boolean;
+  /** Why the device last refused the daemon's dial to it, until a link to it answers: the device's words, maybe. */
+  refused(publicKey: string): string | undefined;
   /** That link, for one forward to use until it closes it, or undefined without one. */
   standing(publicKey: string): DeviceLink | undefined;
   /** A line for the daemon's log. */
@@ -171,11 +173,22 @@ export class KeptForwards {
   /** cns forward --keep: listen now, and keep the forward unless the device refuses it at once. */
   keep(request: unknown): Promise<KeepResult> { return this.#serially(() => this.#keep(request)); }
 
-  /** Every kept forward, by the port it listens on here, with what it does now. */
+  /**
+   * Every kept forward, by the port it listens on here, with what it does now: one waiting for
+   * the link, with why the device last refused it, as after it removed this one.
+   */
   list(): KeptForward[] {
     this.#readable();
     this.changed();
-    return [...this.#running.values()].filter((running) => running.saved).sort((a, b) => a.kept.local - b.kept.local).map(listing);
+    return [...this.#running.values()].filter((running) => running.saved).sort((a, b) => a.kept.local - b.kept.local).map((running) => this.#listing(running));
+  }
+
+  /** The forward as --list and --keep show it. */
+  #listing(running: Running): KeptForward {
+    const listed = listing(running);
+    if (listed.state !== "waiting") return listed;
+    const refused = this.#host.refused(running.kept.publicKey);
+    return refused === undefined ? listed : { ...listed, why: clean(refused) };
   }
 
   /** cns forward --stop DEVICE PORT: end it, and keep it no longer. */
@@ -203,7 +216,7 @@ export class KeptForwards {
     const { name } = device;
     const other = local + 10000 <= 65535 ? local + 10000 : local - 10000;
     const kept = [...this.#running.values()].find((running) => running.kept.publicKey === publicKey && running.kept.port === port);
-    if (kept?.saved && kept.kept.local === local) return { kept: listing(kept), already: true };
+    if (kept?.saved && kept.kept.local === local) return { kept: this.#listing(kept), already: true };
     if (kept) throw new Error(`Port ${port} on ${name} is kept already, on 127.0.0.1:${kept.kept.local}. To move it: cns forward --stop ${kept.kept.device} ${port}, then cns forward ${name} ${port} --local ${local} --keep`);
     const taken = this.#running.get(local);
     if (taken) throw new Error(`127.0.0.1:${local} is kept already, for port ${taken.kept.port} on ${taken.kept.device}. Pick another: cns forward ${name} ${port} --local ${other} --keep, or stop that one first: cns forward --stop ${taken.kept.device} ${taken.kept.port}`);
@@ -227,7 +240,7 @@ export class KeptForwards {
       throw new Error(`Cannot save the kept forward in ${this.#host.file}: ${errorMessage(error)}`, { cause: error });
     }
     this.#host.say(`${label(running.kept)}: kept, with cns forward --keep.`);
-    return { kept: listing(running) };
+    return { kept: this.#listing(running) };
   }
 
   async #stop(device: unknown, port: unknown): Promise<KeptForward> {

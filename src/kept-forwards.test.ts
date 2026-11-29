@@ -89,11 +89,12 @@ async function keeper(t: TestContext, device: ReturnType<typeof fakeDevice>, dir
   const directory = dir ?? await mkdtemp(path.join(os.tmpdir(), "cns-kept-"));
   if (!dir) t.after(() => rm(directory, { recursive: true, force: true }));
   const log: string[] = [];
-  const pairing = { paired: true };
+  const pairing: { paired: boolean; refused?: string } = { paired: true };
   const forwards = new KeptForwards({
     file: keptForwardsFile(path.join(directory, "daemon.json")),
     paired: (publicKey) => pairing.paired && publicKey === device.publicKey ? device.device : undefined,
     online: () => device.online,
+    refused: () => pairing.refused,
     standing: () => device.standing(),
     say: (message) => log.push(message),
   });
@@ -179,6 +180,11 @@ test("a kept forward waits for the link, comes back with it, survives a restart 
   assert.equal(await echoed(local, "up"), "up");
   device.drop();
   await until(() => stateOf(first.forwards, local)?.state === "waiting", "waiting once the link is lost");
+  assert.equal((stateOf(first.forwards, local) as { why?: string }).why, undefined);
+  // The device refuses the daemon's dial, as after it removed this one: --list says why, cleaned.
+  first.pairing.refused = "The peer refused the connection: Not paired with this device.\x1b[2J";
+  assert.equal((stateOf(first.forwards, local) as { why?: string }).why, "The peer refused the connection: Not paired with this device.?[2J");
+  first.pairing.refused = undefined;
   device.back();
   first.forwards.linked(device.publicKey);
   await until(() => stateOf(first.forwards, local)?.state === "listening", "listening once the link is back");

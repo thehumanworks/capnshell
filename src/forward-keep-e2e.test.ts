@@ -194,4 +194,14 @@ test("cns forward --keep says a refusal at once and keeps nothing, and --stop en
     assert.equal(result.code, 1, result.output);
     assert.match(result.stderr, message);
   }
+
+  // studio removes this device: the forward waits for a link studio refuses, and --list says why, not only "waiting".
+  const again = await devices.cli(laptop, ["forward", "studio", port, "--local", local, "--keep", "--state", laptop.state]);
+  assert.equal(again.code, 0, again.output);
+  const unpaired = await devices.cli(studio, ["peer", "remove", "laptop", "--state", studio.state]);
+  assert.equal(unpaired.code, 0, unpaired.output);
+  const [waiting] = await until(laptop, (forwards) => forwards[0]?.state === "waiting" && forwards[0].why !== undefined, "the refusal beside waiting");
+  assert.match((waiting as { why: string }).why, /Not paired with this device/);
+  const table = await devices.cli(laptop, ["forward", "--list", "--state", laptop.state]);
+  assert.match(table.stdout, new RegExp(`studio +${port} +127\\.0\\.0\\.1:${local} +waiting for the link to studio; the daemon's last try to link was refused: The peer refused the connection: Not paired with this device\\.`));
 });
