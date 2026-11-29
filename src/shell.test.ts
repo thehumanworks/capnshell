@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { chmod, lstat, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { Terminal as Screen } from "@xterm/headless";
+import { globFiles } from "./files.js";
 import {
   FINISHED_SESSION_MS, MAX_EXEC_CHUNK_BYTES, MAX_FILE_CHUNK_BYTES, MAX_FORKS, MAX_NAMED_PTYS, MAX_OUTPUT_BYTES, MAX_PTY_BACKLOG_BYTES, MAX_PTY_INPUT_BYTES, MAX_SCREEN_HISTORY,
   MAX_TIMEOUT_MS, MAX_WRITE_BYTES, HANDLES_REVOKED, PtyRegistry, ShellApi, type ExecInput, type ExecSink, type PtyExit,
@@ -271,6 +272,24 @@ test("releasing a shell settles exec while its sink has not answered", { skip: w
   const result = await pending;
   assert.ok(Date.now() - started < 8000);
   assert.ok(result.signal !== null || result.exitCode !== 0);
+});
+
+test("a glob ends once nobody waits for it, or after looking at its budget of entries, and never enters a link or junction", async (t) => {
+  const dir = await temporaryDirectory(t);
+  const outside = await temporaryDirectory(t);
+  await writeFile(path.join(outside, "inside.txt"), "x");
+  // A junction needs no administrator on Windows, unlike a link to a directory; elsewhere it is a link.
+  await symlink(outside, path.join(dir, "junction"), "junction");
+  for (let index = 0; index < 300; index++) await mkdir(path.join(dir, `d${index}`, "x"), { recursive: true });
+  assert.deepEqual(await globFiles("**/inside.txt", dir), []);
+  // The shell that asked closes, as when the connection or the borrower of a fork goes: the walk ends.
+  const api = new ShellApi();
+  const walking = api.glob("**/nothing", dir);
+  api[Symbol.dispose]();
+  await assert.rejects(walking, /This shell session is closed/);
+  // 601 entries: within a budget of 1000, not of 100.
+  assert.deepEqual(await globFiles("**/nothing", dir, {}, { entries: 1000 }), []);
+  await assert.rejects(globFiles("**/nothing", dir, {}, { entries: 100 }), /^Error: The search stopped after looking at 100 entries under .+: search a smaller folder, or leave large ones out\.$/);
 });
 
 test("file operations describe, list, create, glob, read and replace files with validation", async (t) => {
