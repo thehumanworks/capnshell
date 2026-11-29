@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -163,7 +163,11 @@ test("a read is of the file as it is now, and is cut off when the file changes u
 
 test("on a Mac's or Windows' device, two saves to names that differ in case take turns, and partial copies stay hidden in any case", async (t) => {
   for (const platform of ["linux", "darwin"]) {
-    const { ask, calls, at } = await drive(t, platform);
+    const { ask, calls, at, dir } = await drive(t, platform);
+    // Whether the folder the test runs in tells cases apart, as Linux's do, and a Mac's and Windows' usually do not.
+    await writeFile(at("probe"), "");
+    const cased = await stat(at("PROBE")).then(() => false, () => true);
+    await rm(at("probe"));
     let send!: ReadableStreamDefaultController<Uint8Array>;
     const first = ask("PUT", "/A.txt", {}, new ReadableStream<Uint8Array>({ start(controller) { send = controller; } }));
     send.enqueue(new TextEncoder().encode("first"));
@@ -171,10 +175,12 @@ test("on a Mac's or Windows' device, two saves to names that differ in case take
     const second = ask("PUT", "/a.txt", {}, "second");
     await new Promise((resolve) => setTimeout(resolve, 50));
     send.close();
-    assert.deepEqual([(await first).status, (await second).status], [201, 201]);
-    // The device here tells the two apart, so both are kept; on darwin the second waited for the first to be put in place.
+    // As linux, each save found its name free as it began. As darwin, the second waited for the first,
+    // and replaced it where the folder here takes the two names for one.
+    assert.deepEqual([(await first).status, (await second).status], [201, platform === "darwin" && !cased ? 204 : 201], `${platform}, cases told apart: ${cased}`);
     const order = calls.map((call) => call.replace(/^(\w+) .*?([Aa])\.txt.*$/, "$1 $2"));
     assert.deepEqual(order, platform === "darwin" ? ["writeFileAt A", "renameFile A", "writeFileAt a", "renameFile a"] : ["writeFileAt a", "renameFile a", "writeFileAt A", "renameFile A"], platform);
+    if (cased) assert.deepEqual((await readdir(dir)).sort(), ["A.txt", "a.txt"]);
     await writeFile(at(".B.txt.CNS-PART"), "partial");
     const listed = await (await ask("PROPFIND", "/", { Depth: "1" })).text();
     assert.equal(listed.includes(".B.txt.CNS-PART"), platform === "linux", platform);
