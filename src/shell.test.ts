@@ -424,6 +424,16 @@ test("hashFile hashes a regular file here, all of it or its start, and refuses a
   // A file shorter than asked for says how much it held.
   assert.deepEqual(await api.hashFile(file, bytes.length + 10), { sha256: sha256(bytes), bytes: bytes.length });
   assert.deepEqual(await api.hashFile(file, 0), { sha256: sha256(new Uint8Array()), bytes: 0 });
+  // No further than the size the file reports, as readFile reads: /proc/PID/environ reports none,
+  // so it hashes as empty, and its start cannot be worked out a byte at a time.
+  if (process.platform === "linux") {
+    const environ = `/proc/${process.pid}/environ`;
+    assert.equal((await stat(environ)).size, 0);
+    assert.ok((await readFile(environ)).length > 0);
+    assert.equal((await api.readFile(environ)).data.length, 0);
+    assert.deepEqual(await api.hashFile(environ, 1), { sha256: sha256(new Uint8Array()), bytes: 0 });
+    assert.deepEqual(await api.hashFile(environ), { sha256: sha256(new Uint8Array()), bytes: 0 });
+  }
   await assert.rejects(api.hashFile("data.bin"), /absolute/);
   await assert.rejects(api.hashFile(file, -1), /0|too small/);
   await assert.rejects(api.hashFile(file, 1.5), /int/);

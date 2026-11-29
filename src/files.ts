@@ -293,7 +293,9 @@ export async function writeFileAt(file: string, data: Uint8Array, options: Write
 
 /**
  * The SHA-256 of a regular file's first `length` bytes, or of all of it, read in parts so that a
- * large file is not held at once. A link or anything but a regular file is refused, and a hash
+ * large file is not held at once. As with readFile, no more is read than the size the opened file
+ * reports, so a `length` beyond it hashes only up to it, and a file that reports none, such as
+ * /proc/PID/environ, hashes as empty. A link or anything but a regular file is refused, and a hash
  * that takes longer than HASH_TIME_LIMIT_MS is stopped. cns cp asks for it to check that a partial
  * copy holds what its source starts with, without either crossing the link.
  */
@@ -302,13 +304,15 @@ export async function hashFile(file: string, length?: number): Promise<FileHash>
   const wanted = lengthSchema.parse(length);
   const handle = await openRegular(target, constants.O_RDONLY, { refused: () => new Error(`Cannot hash ${target}: it is a link, or not a regular file.`) });
   try {
+    const { size } = await handle.stat();
+    const end = Math.min(wanted ?? size, size);
     const hasher = createHash("sha256");
     const buffer = Buffer.alloc(MAX_FILE_CHUNK_BYTES);
     const deadline = Date.now() + HASH_TIME_LIMIT_MS;
     let bytes = 0;
-    while (wanted === undefined || bytes < wanted) {
+    while (bytes < end) {
       if (Date.now() > deadline) throw new Error(`Hashing ${target} took longer than ${HASH_TIME_LIMIT_MS / 60_000} minutes, so it was stopped.`);
-      const { bytesRead } = await handle.read(buffer, 0, wanted === undefined ? buffer.length : Math.min(buffer.length, wanted - bytes), bytes);
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, end - bytes), bytes);
       if (!bytesRead) break;
       hasher.update(buffer.subarray(0, bytesRead));
       bytes += bytesRead;
