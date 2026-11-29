@@ -776,8 +776,8 @@ export async function status(options: StatusOptions): Promise<void> {
   console.log(`Paired:      ${paired.length} device${paired.length === 1 ? "" : "s"}${paired.length ? `: ${paired.map((peer) => peer.name).join(", ")}` : ""}`);
   console.log(links.length ? `Links:       ${links.map((link) => `${link.name} (${link.address}, ${link.hostname}, ${link.version ? `cns ${link.version}` : "older cns"})`).join(", ")}` : "Links:       none");
   // Said only once turned on, or when its setting cannot be read: off, the default, adds no line.
-  const upgrades = typeof autoUpgrade.error === "string" ? `cannot read its setting: ${strictlyPrintable(autoUpgrade.error)}` : autoUpgrade.enabled === true ? autoSummary(autoUpgrade)?.replace(/^Auto-upgrade: /, "") : undefined;
-  if (upgrades) console.log(`Auto-upgrade: ${upgrades} cns upgrade --auto status says more.`);
+  if (typeof autoUpgrade.error === "string") console.log(`Auto-upgrade: cannot read its setting: ${strictlyPrintable(autoUpgrade.error)}`);
+  else if (autoUpgrade.enabled === true) console.log(`${autoSummary(autoUpgrade)} cns upgrade --auto status says more.`);
 }
 
 /**
