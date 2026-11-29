@@ -5,6 +5,7 @@ import { INVITE_PREFIX } from "../pairing.js";
 import { OWNER_HEADER, ownerProof } from "../owner-proof.js";
 import { TOOL_NAMES, type ToolName } from "../mcp/server.js";
 import { CNS_VERSION, describeVersion, reportedVersion, versionOrder } from "../version.js";
+import { WRANGLER } from "../worker-versions.js";
 
 /**
  * `cns gateway`: administer the gateway (gateway/), the MCP server Claude's connectors use to
@@ -103,7 +104,7 @@ export function gatewayDrift(build: GatewayBuild): string | undefined {
   const missing = lacking(build);
   const runs = order === "same" ? `The gateway runs cns ${CNS_VERSION}` : `The gateway runs ${describeVersion(build.version)}, not this cns's ${CNS_VERSION}`;
   const what = missing.length ? `, so it cannot grant ${missing.join(", ")}` : ", so it may lack tools this cns has";
-  return `${runs}${what}. Redeploy it from this release: cd gateway && npx wrangler deploy (gateway/README.md).`;
+  return `${runs}${what}. Redeploy it from this release: cd gateway && npx ${WRANGLER} deploy (gateway/README.md).`;
 }
 
 const when = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ");
