@@ -34,7 +34,10 @@ export const THIS_DEVICE = "this device";
 
 export type AutoOutcome = (typeof AUTO_OUTCOMES)[number];
 const version = z.string().refine((value) => reportedVersion(value) !== undefined, "not a version");
-const note = z.string().max(4000);
+/** The most of a reason or a next step a check keeps, so that a long one, such as many sessions' names, never stops it saving. */
+const NOTE_MAX = 1000;
+const note = z.string().max(NOTE_MAX);
+const clip = (text: string | undefined) => text !== undefined && text.length > NOTE_MAX ? `${text.slice(0, NOTE_MAX - 1)}…` : text;
 const settingsSchema = z.object({
   enabled: z.boolean(),
   /** When it was turned on or off, in milliseconds since the epoch. */
@@ -61,6 +64,8 @@ export function readAuto(): AutoSettings | undefined {
   let text: string | undefined;
   try { text = settingFiles.read(SETTING); }
   catch (error) {
+    // A link is not followed to a file someone else may control.
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") throw new Error(`${autoFile()} is a symbolic link, and cns keeps this setting only in a file of its own. Delete the link, then run cns upgrade --auto on, or off.`, { cause: error });
     const fix = process.platform === "win32" ? "" : ` To make it private, run: chmod 600 '${autoFile().replaceAll("'", "'\\''")}'`;
     throw new Error(`${errorMessage(error).replace(/\.?$/, ".")}${/private file/.test(errorMessage(error)) ? fix : ""}`, { cause: error });
   }
@@ -362,7 +367,8 @@ export class AutoUpgrader {
    * Keep how a check ended, in the setting, the audit log and the daemon's log; a check handed to
    * the restart (`id`) ends that, and `held` is a release the daemon did not come back on.
    */
-  #finish(started: number, record: AutoRecord, id?: string, held?: string): void {
+  #finish(started: number, whole: AutoRecord, id?: string, held?: string): void {
+    const record = { ...whole, reason: clip(whole.reason), next: clip(whole.next) };
     const last = { at: started, ...record };
     try {
       updateAuto((current) => current && {

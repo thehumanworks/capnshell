@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -143,6 +143,12 @@ test("cns upgrade --auto on and off are kept in a private file", async (t) => {
   }
   await writeFile(autoFile(), "{ not json", { mode: 0o600 });
   assert.throws(() => readAuto(), /cns cannot read .*auto-upgrade .*To start over, delete it and run cns upgrade --auto on, or off\./);
+  if (process.platform !== "win32") {
+    // A link to the setting is not followed, and says what to do.
+    await rename(autoFile(), `${autoFile()}-elsewhere`);
+    await symlink(`${autoFile()}-elsewhere`, autoFile());
+    assert.throws(() => readAuto(), /auto-upgrade is a symbolic link, and cns keeps this setting only in a file of its own\. Delete the link, then run cns upgrade --auto on, or off\.$/);
+  }
 });
 
 test("the check is due once a night in the window, or once a day has passed since the last, as after a night asleep", () => {
@@ -359,6 +365,14 @@ test("named sessions that a restart would end leave the daemon as it is, and it 
   // The next check is the next night's.
   assert.equal(firstDue(readAuto()!, night + MINUTE), local(2026, 12, 1, 3, 0));
   assert.match(describeAuto(readAuto(), { running: true, upgradesItself: true }).join("\n"), /, skipped: restarting the daemon would end its named sessions build, agent-1\. It tries again the next day\./);
+  // A great many sessions: the reason is cut short, and the check is kept.
+  await rm(autoFile());
+  updateAuto(() => enabled(on));
+  const crowded = fakeDevice({ sessions: Array.from({ length: 100 }, (_, index) => `agent-working-on-a-long-branch-name-${String(index).padStart(3, "0")}`) });
+  await upgrader({ at: night, device: crowded.device }).checker.check();
+  assert.equal(readAuto()?.last?.outcome, "skipped");
+  assert.equal(readAuto()!.last!.reason!.length, 1000);
+  assert.ok(readAuto()!.last!.reason!.endsWith("\u2026"));
   // Sessions that outlive the restart go on running through it.
   await rm(autoFile());
   updateAuto(() => enabled(on));
