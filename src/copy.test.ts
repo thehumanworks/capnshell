@@ -554,32 +554,63 @@ test("a partial copy is put in place only when it is the file this copy wrote, a
   assert.equal((await readdir(here)).some((name) => name.includes("gone.bin")), false);
 });
 
-test("a file in a folder where no partial copy can be made is written in place", async () => {
-  const here = await folder();
+test("a file in a folder where no partial copy can be made is written in place, here and on a device, as said", { skip: !posix }, async () => {
   const there = await folder();
   const source = path.join(there, "big.bin");
   const bytes = randomBytes(5 * MiB);
   await writeFile(source, bytes);
-  const local = localSide();
-  const refusing: Side = {
-    ...local,
-    openWrite: (file, mode, options) => options?.partOf
-      ? Promise.reject(Object.assign(new Error(`EACCES: permission denied, open '${file}'`), { code: "EACCES" }))
-      : local.openWrite(file, mode, options),
-  };
-  await writeFile(path.join(here, "big.bin"), "old");
-  await copy(localSide(), source, refusing, here);
-  assert.deepEqual(await readFile(path.join(here, "big.bin")), bytes);
-  assert.deepEqual(await readdir(here), ["big.bin"]);
-  // Where this user is not root, as a folder it may not write to holding a file it may.
-  if (posix && process.getuid?.() !== 0) {
-    const locked = path.join(here, "locked");
-    await mkdir(locked);
-    await writeFile(path.join(locked, "big.bin"), "old");
+  // A folder this user may not write, holding a file it may: as root, this runs as nobody, whose the file is and the folder is not.
+  const locked = await folder();
+  const target = path.join(locked, "big.bin");
+  await writeFile(target, "old");
+  const root = process.geteuid?.() === 0;
+  if (root) {
+    await chmod(dir, 0o755);
+    await chown(target, 65534, 65534);
+  } else {
     await chmod(locked, 0o555);
-    try { await copy(localSide(), source, localSide(), locked); } finally { await chmod(locked, 0o755); }
-    assert.deepEqual(await readFile(path.join(locked, "big.bin")), bytes);
   }
+  const device = studio(locked, { continues: true });
+  const studioSide = await relinkingSide("studio", device.connect, device.relink);
+  const notes: string[] = [];
+  const note = (message: string) => { notes.push(message); };
+  if (root) {
+    process.setegid!(65534);
+    process.seteuid!(65534);
+  }
+  try {
+    await copy(localSide(), source, localSide(), locked, { note });
+    assert.deepEqual(await readFile(target), bytes);
+    await writeFile(target, "old");
+    await copy(localSide(), source, studioSide, "", { note });
+    assert.deepEqual(await readFile(target), bytes);
+  } finally {
+    studioSide.close();
+    if (root) {
+      process.seteuid!(0);
+      process.setegid!(0);
+    } else {
+      await chmod(locked, 0o755);
+    }
+  }
+  assert.deepEqual(await readdir(locked), ["big.bin"]);
+  const why = `no partial copy can be made beside it (EACCES: permission denied, open '${path.join(locked, partName("big.bin"))}')`;
+  assert.deepEqual(notes, [
+    `${target} is written in place, so if this copy stops it starts over: ${why}`,
+    `studio:${target} is written in place, so if this copy stops it starts over: ${why}`,
+  ]);
+});
+
+test("a source that cannot be read, as one a device refuses, leaves the destination as it was, without a partial copy", async () => {
+  const there = await folder();
+  const here = await folder();
+  await writeFile(path.join(there, "big.bin"), "new");
+  await writeFile(path.join(here, "big.bin"), "old");
+  const refused = "EACCES: permission denied, open '/elsewhere/big.bin'";
+  const unreadable: Side = { ...localSide(), openRead: async () => ({ read: () => Promise.reject(new Error(refused)), close: async () => {} }) };
+  await assert.rejects(copy(unreadable, path.join(there, "big.bin"), localSide(), here), { message: refused });
+  assert.deepEqual(await readdir(here), ["big.bin"]);
+  assert.equal(await readFile(path.join(here, "big.bin"), "utf8"), "old");
 });
 
 test("a partial file that is a link, or not this user's, is never written through: its file is written in place, as said", { skip: !posix }, async () => {

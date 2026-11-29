@@ -116,7 +116,12 @@ const PART = /^\..+\.cns-part$/;
  */
 const openPart = (file: string, mode: number, at: number) => openRegular(file, constants.O_RDWR | (at ? 0 : constants.O_CREAT), {
   mode: (mode | 0o200) & 0o777, own: true, refused: () => new NoPart(`${file} is not a file of this user's`),
-});
+}).catch((error: unknown) => { throw unmade(file, error); });
+
+/** A partial copy this user may not create or open, as in a folder it may not write: its file may still be written in place. */
+const unmade = (file: string, error: unknown) => /^(EACCES|EPERM)\b/.test(errorMessage(error))
+  ? new NoPart(`no partial copy can be made beside it (${errorMessage(error)})`, { cause: error })
+  : error;
 
 /** This device's files, as this process sees them. */
 export function localSide(): Side {
@@ -281,7 +286,7 @@ export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellI
           started = true;
           return call(async () => {
             try { await files.writeFileAt(file, data, first ? { offset: 0, truncate: true, mode: partOf ? (mode | 0o200) & 0o777 : mode, ...part } : { offset, ...part }); }
-            catch (error) { throw partOf ? theirs(file, error) : error; }
+            catch (error) { throw partOf ? unmade(file, theirs(file, error)) : error; }
           });
         },
         async close() {},
@@ -524,10 +529,11 @@ async function continuable(from: Side, source: string, size: number, to: Side, p
 async function transfer(from: Side, source: string, to: Side, file: string, mode: number, at: number, partOf: string | undefined, size: number, confirmed: (end: number) => void) {
   const reader = await from.openRead(source);
   try {
+    let offset = at;
+    // Read before the destination is opened, so a source that cannot be read leaves it as it was.
+    let next = Promise.resolve(await reader.read(offset));
     const writer = await to.openWrite(file, mode & 0o777, { at, partOf });
     try {
-      let offset = at;
-      let next = reader.read(offset);
       for (;;) {
         const { data, eof } = await next;
         if (!eof && data.byteLength) {
@@ -575,13 +581,8 @@ async function copyFile(from: Side, source: string, described: Described, to: Si
       await transfer(from, source, to, into, described.mode, done, part && target, described.size, (end) => { progress?.moved(end - done); done = end; holds(); });
       break;
     } catch (error) {
-      // A file this user may write, in a folder where it may not create one: written in place, as before, and not continued.
-      if (part && !done && /^(EACCES|EPERM)\b/.test(errorMessage(error))) {
-        part = undefined;
-        into = target;
-        continue;
-      }
-      // A partial copy that is not this user's, as another's in a shared folder: the same, and said.
+      // No partial copy can be made, or it is not this user's, as another's in a shared folder: the
+      // file is written in place, as before, and not continued.
       if (part && error instanceof NoPart) {
         note?.(`${to.prefix}${target} is written in place, so if this copy stops it starts over: ${error.message}`);
         parts?.delete(`${to.prefix}${part}`);
