@@ -283,8 +283,9 @@ export async function overLink<H extends Handle>(name: string, local: number, ho
           continue;
         }
         if (keeping && !(final instanceof Gone)) {
-          // Refused: said once, and asked again once a program connects, at most every
-          // RETRY_MAX_MS, so a refusal fills neither log while nothing uses the port.
+          // Refused: said once, and asked again once a program connects, after a pause that
+          // doubles from RETRY_MIN_MS to RETRY_MAX_MS with each refusal in a row, so a refusal
+          // fills neither log while nothing uses the port.
           const why = final?.message ?? errorMessage(error);
           if (why !== refused) tell(why);
           refused = why;

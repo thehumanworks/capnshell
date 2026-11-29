@@ -45,15 +45,18 @@ local commands an authenticated control endpoint, and keeps queued commands on d
 - **States.** `--list` shows `listening` (with `via` a direct link or the relay), `waiting` for
   the link, or `error` and why. A port in use here as the daemon starts is retried with the
   backoff of `cns shell` (0.5 s doubling to 15 s), and never stops the daemon. A device that
-  refuses the forward or a connection is said once in the log; the loop asks again only once a
-  program connects, at most every 15 seconds, so a refusal fills neither device's log (the
+  refuses the forward or a connection is said once in the log. A refused connection closes,
+  and the next one is asked for as it comes, as with `cns forward`. A refused forward is asked
+  for again only once a program connects, and no sooner than a pause that starts at 0.5 s and
+  doubles with each refusal in a row up to 15 s, so a refusal fills neither device's log (the
   device writes an audit line for each refusal) while nothing uses the port. A link lost while
   the forward was asked for is waited for again, not taken for a refusal.
 - **`--keep` itself.** It listens at once and refuses, with the command to run: a port in use
   here, a port here that another kept forward has, a second forward to the same port on the
   same device, more than 64 kept forwards. When the daemon is linked to the device, it waits up
   to 5 s for the device's answer: a refusal is said and nothing is kept (exit 4 for a missing
-  grant, as `cns forward`). The same forward again says it is kept already, exit 0.
+  grant, 3 when the device no longer accepts this one or was removed here meanwhile, as
+  `cns forward`, else 1). The same forward again says it is kept already, exit 0.
 - **`--stop DEVICE PORT`** takes the forward out of the file first, then ends it: one that
   cannot be taken out stays kept, and running.
 

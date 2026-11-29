@@ -180,7 +180,8 @@ cns forward --stop studio 5432       # end it when the user no longer needs it
 - It needs this device's daemon (`cns up`); without one it exits 1 and says so. It listens on
   127.0.0.1 only, with the same grant, checked for each connection, and the same limits.
 - It exits 4, keeping nothing, when the device refuses the port, with the `cns peer grant` to
-  run there; 1 when the port here is in use or kept already, with a `--local` to use instead.
+  run there; 3 when the device no longer accepts this one; 1 when the port here is in use or
+  kept already, with a `--local` to use instead.
 - A kept forward never wakes a sleeping device: it waits for the link. Check `--list` before
   connecting; an `error:` line says why and what to run. A device removed here (`cns peer
   remove`) stops its kept forwards. Do not keep a forward the user did not ask to keep: it

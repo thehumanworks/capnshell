@@ -118,7 +118,8 @@ export function keptState(forward: KeptForward): string {
  * `cns forward DEVICE PORT --keep [--local LOCALPORT]`: hand the forward to this device's daemon,
  * which listens on 127.0.0.1:LOCALPORT, carries each connection over its standing link to the
  * device, and keeps it, across link losses and its own restarts, until --stop. Returns the exit
- * status: 0 once kept, 4 when the device refused this one the port, so it was not kept, else 1.
+ * status: 0 once kept; when it was not kept, 4 when the device refused this one the port, 3 when
+ * it no longer accepts this one or was removed here meanwhile, else 1.
  */
 export async function keepForward(name: string, portText: string, options: { local?: string; state?: string }): Promise<number> {
   const port = portOf(portText, "PORT");

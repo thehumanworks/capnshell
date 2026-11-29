@@ -633,8 +633,9 @@ export function createCli(): Command {
       "own restarts, in a private file beside its state, until cns forward --stop DEVICE PORT. It never",
       "wakes DEVICE: a device asleep is reached once it wakes. cns forward --list shows each one: listening,",
       "waiting for the link, or error and why, such as a port in use here, which it tries again. A device",
-      "removed here, or paired again as another device, stops its forwards. Exit 4 when DEVICE refused this",
-      "device the port, which then is not kept, else 1 when it is not kept.",
+      "removed here, or paired again as another device, stops its forwards. When --keep keeps nothing, it",
+      "exits 4 when DEVICE refused this device the port, 3 when DEVICE no longer accepts this device or was",
+      "removed here meanwhile, else 1.",
       "Examples: cns forward studio 5432    cns forward studio 3000 --local 13000",
       "          cns forward studio 5432 --keep    cns forward --list    cns forward --stop studio 5432",
     ].join("\n"))
