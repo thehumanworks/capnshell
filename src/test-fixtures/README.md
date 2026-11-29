@@ -18,3 +18,10 @@ nix shell --inputs-from . nixpkgs#openssl -c openssl req \
   -keyout src/test-fixtures/relay-key.pem \
   -out src/test-fixtures/relay-cert.pem
 ```
+
+# A simulated home network
+
+`proxy-network.ts` is preloaded into the device's daemon in `src/proxy-e2e.test.ts`, with
+`BUN_OPTIONS=--preload`, as a test machine has no second host on a private network for
+`cns proxy` to reach. It replaces the daemon's network cards, resolves `nas.lan`, and routes
+connections to 10.77.0.0/24 to services on 127.0.0.1. Nothing outside that test loads it.

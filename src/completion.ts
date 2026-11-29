@@ -30,7 +30,7 @@ export const MAX_NAME = 255;
 /** What each operand of a command is, by the command's words after cns. A kind ending in ... is every operand from there on. */
 const OPERANDS: Record<string, readonly string[]> = {
   run: ["device"], shell: ["device"], sessions: ["device"], keys: ["device", "session"], screen: ["device", "session"], kill: ["device", "session"],
-  cp: ["copy..."], open: ["copy"], find: ["pattern", "device..."], ui: ["target"], mcp: ["device"], doctor: ["device"], upgrade: ["device"], wake: ["device"], forward: ["device"],
+  cp: ["copy..."], open: ["copy"], find: ["pattern", "device..."], ui: ["target"], mcp: ["device"], doctor: ["device"], upgrade: ["device"], wake: ["device"], forward: ["device"], proxy: ["device"],
   "peer remove": ["device"], "peer grant": ["device"], "peer revoke": ["device"], "peer address": ["device"],
 };
 /** What an option's value is, by the option's name. */

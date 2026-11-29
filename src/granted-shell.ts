@@ -3,8 +3,8 @@ import { RpcTarget } from "capnweb";
 import { z } from "zod";
 import { clip, type AuditEntry, type AuditLog } from "./audit.js";
 import { errorMessage } from "./errors.js";
-import { portSchema, type ForwardSink, type PortForward } from "./forward.js";
-import { describeGrants, type Grant, type LanCard, type Permission } from "./peers.js";
+import { portSchema, type ForwardSink, type NetworkProxy, type PortForward } from "./forward.js";
+import { describeGrants, PROXY, type Grant, type LanCard, type Permission } from "./peers.js";
 import { envSchema, MAX_ENV_VARIABLES } from "./platform.js";
 import { programExited, sessionOwner, type SessionAttachment, type SessionHandle, type SessionHost } from "./pty.js";
 import {
@@ -324,6 +324,23 @@ export class GrantedShell extends RpcTarget {
       return new GrantedForward(inner, check);
     }, { starts: true, after: () => inner.ended.then((stats) => ({ end: new Date().toISOString(), ...stats })) });
   }
+  /**
+   * cns proxy to hosts on this device's local networks needs `proxy`, or `shell`, which reaches
+   * them anyway; each connection is checked again. The device itself is reached only on a port
+   * cns forward could reach. A proxy is recorded when it starts and when it ends, with its
+   * connections, bytes, refusals and first destinations, never per connection.
+   */
+  proxy() {
+    let inner: NetworkProxy;
+    return audited(this.#record, { action: "net.proxy", target: "local networks" }, () => {
+      const check = () => { if (!this.#grants.current.includes("shell")) require(this.#grants, this.#peer, [PROXY]); };
+      const itself = (port: number) => this.#grants.current.includes("shell") || this.#grants.current.includes(`port:${port}`) ? undefined
+        : `port ${port} is not one. To allow it, run there: cns peer grant ${this.#peer} port:${port}`;
+      check();
+      inner = this.#shell.proxy(itself);
+      return new GrantedProxy(inner, check);
+    }, { starts: true, after: () => inner.ended.then((stats) => ({ end: new Date().toISOString(), ...stats })) });
+  }
   /** Closing the view closes the shell behind it: its commands end and its handles are revoked. */
   [Symbol.dispose]() { this.#shell[Symbol.dispose](); }
 }
@@ -338,6 +355,20 @@ class GrantedForward extends RpcTarget {
     this.#check = check;
   }
   connect(sink: ForwardSink) { this.#check(); return this.#inner.connect(sink); }
+  [Symbol.dispose]() { this.#inner[Symbol.dispose](); }
+}
+
+/** A proxy as a paired device holds it: each connection checks the grant again. */
+class GrantedProxy extends RpcTarget {
+  #inner: NetworkProxy;
+  #check: () => void;
+  constructor(inner: NetworkProxy, check: () => void) {
+    super();
+    this.#inner = inner;
+    this.#check = check;
+  }
+  networks() { this.#check(); return this.#inner.networks(); }
+  connect(host: string, port: number, sink: ForwardSink) { this.#check(); return this.#inner.connect(host, port, sink); }
   [Symbol.dispose]() { this.#inner[Symbol.dispose](); }
 }
 

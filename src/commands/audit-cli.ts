@@ -36,7 +36,8 @@ function result(entry: AuditEntry, live: boolean): string {
 
 /** The target as people read it: a command with where it ran, the secrets and variable names it got, and why it failed. */
 function target(entry: AuditEntry): string {
-  const program = entry.action === "session.start" ? `${entry.target}: ${entry.command ?? "(login shell)"}` : entry.target;
+  const program = entry.action === "session.start" ? `${entry.target}: ${entry.command ?? "(login shell)"}`
+    : entry.action === "net.proxy" && typeof entry.connections === "number" ? `${entry.target}: ${entry.connections} connections, ${Number(entry.refused) || 0} refused` : entry.target;
   const given = ([["secrets", entry.secrets], ["variables", entry.variables]] as const)
     .flatMap(([label, names]) => Array.isArray(names) && names.length ? [`${label} ${names.join(", ")}`] : []);
   const why = entry.error ?? (typeof entry.reason === "string" ? entry.reason : undefined);

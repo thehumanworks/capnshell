@@ -85,7 +85,7 @@ test("commands and options come from the program, without hidden ones", async ()
 });
 
 test("paired devices complete wherever a command names one", async () => {
-  for (const words of [["run", ""], ["shell", ""], ["sessions", ""], ["screen", ""], ["kill", ""], ["doctor", ""], ["upgrade", ""], ["wake", ""], ["mcp", ""], ["ui", ""], ["peer", "remove", ""], ["peer", "grant", ""], ["run", "--device", ""], ["wake", "studio", "--via", ""], ["audit", "--peer", ""], ["mesh", "join", "--via", ""], ["forward", ""], ["forward", "-D", ""]]) {
+  for (const words of [["run", ""], ["shell", ""], ["sessions", ""], ["screen", ""], ["kill", ""], ["doctor", ""], ["upgrade", ""], ["wake", ""], ["mcp", ""], ["ui", ""], ["peer", "remove", ""], ["peer", "grant", ""], ["run", "--device", ""], ["wake", "studio", "--via", ""], ["audit", "--peer", ""], ["mesh", "join", "--via", ""], ["forward", ""], ["forward", "-D", ""], ["proxy", ""], ["proxy", "-D", ""]]) {
     assert.deepEqual(await at(words), ["nas", "stash", "studio"], words.join(" "));
   }
   assert.deepEqual(await at(["run", "st"]), ["stash", "studio"]);
@@ -95,6 +95,7 @@ test("paired devices complete wherever a command names one", async () => {
   assert.deepEqual(await at(["run", "studio", "--", ""]), []);
   assert.deepEqual(await at(["forward", "studio", ""]), []);
   assert.deepEqual(await at(["forward", "-D", "studio", ""]), []);
+  assert.deepEqual(await at(["proxy", "studio", ""]), []);
   assert.deepEqual(await at(["pair", ""]), []);
   // cns find PATTERN DEVICE...: every operand after the pattern.
   assert.deepEqual(await at(["find", ""]), []);
