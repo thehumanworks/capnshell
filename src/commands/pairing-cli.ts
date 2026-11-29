@@ -30,7 +30,7 @@ import { holderDirectory, HOLDERS, socketsTooLong } from "../held-sessions.js";
 import { knownLatestRelease } from "../releases.js";
 import { describeService, installService, installedService, installedServiceRuns, lingering, registeredTask, runTask, startInstalledService, serviceEnvironment, serviceFailed, serviceFile, serviceKind, serviceLog, serviceName, serviceOverrides, SETTING_VARIABLES, startService, TaskGone, taskGone, taskName, uninstallService, type ServiceKind } from "../service.js";
 import { windowsUserSid } from "../config.js";
-import { builtInRelayHint, checkWorkers, usesGateway } from "../worker-versions.js";
+import { builtInRelayHint, checkWorkers, usesGateway, type RelayHints } from "../worker-versions.js";
 
 /** How long the invited device waits for the inviting person to decide. */
 const PROPOSAL_WAIT_MS = 10 * 60 * 1000;
@@ -877,8 +877,11 @@ async function doctorSelf(options: DoctorOptions): Promise<void> {
   }
 }
 
-/** `cns doctor [NAME]`: with a name, how, and whether, this device reaches a paired device right now; without, a check of this device. */
-export async function doctor(name: string | undefined, options: DoctorOptions): Promise<void> {
+/**
+ * `cns doctor [NAME]`: with a name, how, and whether, this device reaches a paired device right now; without, a check of this device.
+ * `hints` advises on a relay attempt that failed (builtInRelayHint, but in tests).
+ */
+export async function doctor(name: string | undefined, options: DoctorOptions, hints: RelayHints = builtInRelayHint): Promise<void> {
   if (options.dryRun && !options.fix) throw new Error("--dry-run goes with --fix: cns doctor --fix --dry-run shows what --fix would change.");
   if (options.fix && name !== undefined) throw new Error(`cns doctor --fix checks and fixes this device only. For ${name}, run: cns run ${name} -- cns doctor --fix`);
   if (options.fix && options.json) throw new Error("cns doctor --fix prints what it changes as text: leave out --json.");
@@ -909,7 +912,7 @@ export async function doctor(name: string | undefined, options: DoctorOptions): 
   /** The cns version the device runs, from the first address that answers; undefined for one too old to say. */
   let version: string | undefined;
   let answered = false;
-  /** How dialing through a relay failed, for builtInRelayHint. */
+  /** How dialing through a relay failed, for `hints`. */
   let relayFailure: { address: string; error: unknown } | undefined;
   // The saved addresses and, when none is a relay, the built-in relay, as commands dial them.
   const addresses = dialAddresses(entry, builtInRelay());
@@ -944,7 +947,7 @@ export async function doctor(name: string | undefined, options: DoctorOptions): 
   report.attempts = attempts;
   for (const attempt of attempts) lines.push(`  ${attempt.address}${isRelayAddress(attempt.address) ? (entry.addresses.includes(attempt.address) ? " [relay]" : " [built-in relay]") : ""}: ${attempt.result}${attempt.detail ? ` (${attempt.detail})` : ""}`);
   // A relay that answers 404 or closes the link may be one deployed before what this cns needs.
-  const relayHint = relayFailure && await builtInRelayHint(relayFailure.error, [relayFailure.address]);
+  const relayHint = relayFailure && await hints(relayFailure.error, [relayFailure.address]);
   if (relayHint) { report.relayAdvice = relayHint; lines.push(`  ${relayHint}`); }
   if (answered) {
     report.version = version ?? null;

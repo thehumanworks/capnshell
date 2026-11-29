@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import manifest from "../package.json" with { type: "json" };
-import { AuthError } from "./auth.js";
+import { AuthError, authExitCode } from "./auth.js";
+import { doctor as doctorCommand } from "./commands/pairing-cli.js";
 import { openSocket } from "./connect.js";
+import { openDeviceLink } from "./device-link.js";
+import { generateIdentity } from "./identity.js";
+import { savePairedPeer } from "./peers.js";
 import { selfCheck, type SelfFacts } from "./self-check.js";
 import { launchCli, unusedPort } from "./test-support.js";
 import { CNS_VERSION, compareVersions } from "./version.js";
-import { checkWorker, checkWorkers, MIN_GATEWAY, MIN_RELAY, redeployAdvice, relayDialHints, statedVersion, usesGateway, withHint, type WorkerCheck } from "./worker-versions.js";
+import { checkWorker, checkWorkers, hintedError, MIN_GATEWAY, MIN_RELAY, redeployAdvice, relayDialHints, statedVersion, usesGateway, withHint, type WorkerCheck } from "./worker-versions.js";
 
 const KEY = "K".repeat(43);
 
@@ -206,6 +210,73 @@ test("a dial through a current relay that fails gets no hint, and asks the relay
   const started = Date.now();
   assert.equal(await relayDialHints(slow.ws, 5000)(closed, [`${slow.ws}/v1/dial/${KEY}`], AbortSignal.timeout(200)), undefined);
   assert.ok(Date.now() - started < 2000);
+});
+
+test("a hint goes on a new error with the original as its cause: a DOMException is never written to, and an AuthError keeps its code and exit status", () => {
+  const dom = new DOMException("The network is down", "NetworkError");
+  // Setting message on a DOMException throws in Bun, which would replace the dial's own error.
+  assert.throws(() => { (dom as { message: string }).message = "x"; }, TypeError);
+  const hinted = hintedError(dom, "Hint.");
+  assert.deepEqual([hinted.message, hinted.cause, dom.message], ["The network is down. Hint.", dom, "The network is down"]);
+  for (const error of [new AuthError("closed", "The connection closed."), new AuthError("not-paired", "This device is not paired with it."), new Error("Permission denied: shell is not granted.")]) {
+    const kept = hintedError(error, "Hint.");
+    assert.equal(kept.message, `${error.message} Hint.`);
+    assert.equal(kept instanceof AuthError, error instanceof AuthError);
+    assert.equal((kept as AuthError).code, (error as AuthError).code);
+    assert.equal(authExitCode(kept), authExitCode(error));
+    assert.equal(kept.cause, error);
+  }
+});
+
+/** A home and configuration directory of the test's own, so that no daemon, identity or record of this machine's is found. */
+async function ownHome(t: TestContext): Promise<string> {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "cns-hint-")));
+  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, CNS_CONFIG_DIR: process.env.CNS_CONFIG_DIR };
+  Object.assign(process.env, { HOME: dir, USERPROFILE: dir, CNS_CONFIG_DIR: dir });
+  t.after(async () => {
+    for (const [name, value] of Object.entries(previous)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+    await rm(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+test("a command's dial that fails at an old relay carries the advice in its error, once per process", async (t) => {
+  await ownHome(t);
+  const relay = fakeWorker(t, { page: "cns relay\n" });
+  const hints = relayDialHints(relay.ws);
+  const device = { name: "studio", publicKey: KEY, addresses: [`${relay.ws}/v1/dial/${KEY}`] };
+  const identity = generateIdentity();
+  const dial = () => openDeviceLink(device, identity, AbortSignal.timeout(10_000), hints).then(() => assert.fail("it connected"), (error: unknown) => error as Error);
+  const first = await dial();
+  assert.match(first.message, /Expected 101 status code: 404\. The relay at http:\/\/127\.0\.0\.1:\d+ prints no version, .*: cd relay && npx wrangler@4\.151\.3 deploy\. /);
+  assert.match((first.cause as Error).message, /Expected 101 status code: 404$/);
+  const second = await dial();
+  assert.match(second.message, /Expected 101 status code: 404$/);
+  assert.deepEqual(relay.asked, { [`/v1/dial/${KEY}`]: 2, "/": 1 });
+});
+
+test("cns doctor NAME adds the advice, in its lines and its JSON, when the attempt through an old relay fails", async (t) => {
+  const dir = await ownHome(t);
+  const relay = fakeWorker(t, { page: "cns relay\n" });
+  savePairedPeer("studio", { publicKey: KEY, addresses: [`${relay.ws}/v1/dial/${KEY}`], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: ["shell"] } });
+  const run = async (json: boolean, hints = relayDialHints(relay.ws)) => {
+    const printed: string[] = [];
+    const [log, exitCode] = [console.log, process.exitCode];
+    console.log = (...values: unknown[]) => { printed.push(values.join(" ")); };
+    try { await doctorCommand("studio", { json, state: path.join(dir, "daemon.json") }, hints); }
+    // doctor sets 5, as nothing answered: put back what the test runner had, which undefined does not.
+    finally { console.log = log; process.exitCode = exitCode ?? 0; }
+    return printed.join("\n");
+  };
+  const advice = redeployAdvice({ worker: "relay", url: relay.http, result: "older", version: null });
+  const text = await run(false);
+  assert.ok(text.includes(`/v1/dial/${KEY} [relay]: unreachable (`), text);
+  assert.ok(text.includes(`\n  ${advice}`), text);
+  assert.equal((JSON.parse(await run(true)) as { relayAdvice?: string }).relayAdvice, advice);
+  // Once given in this process, it is not given again.
+  const hints = relayDialHints(relay.ws);
+  assert.ok((await run(false, hints)).includes(advice));
+  assert.ok(!(await run(false, hints)).includes(advice));
 });
 
 /** cns doctor through the CLI, in a configuration directory of its own, with these variables. */

@@ -158,6 +158,9 @@ export function usesGateway(peers: readonly Pick<PeerEntry, "name" | "addresses"
   return peers.some((peer) => peer.gateway === true || (/^gateway(-\d+)?$/.test(peer.name) && !peer.addresses.length && !peer.grants.outgoing.length));
 }
 
+/** What relayDialHints gives: the advice for a dial of `addresses` that failed with `error`, or undefined. */
+export type RelayHints = (error: unknown, addresses: readonly string[], signal?: AbortSignal) => Promise<string | undefined>;
+
 /** Whether a dial's failure may be the relay's doing: anything but the device refusing this one, which it can do only once reached, or a cancel. */
 function mayBeRelayFault(error: unknown): boolean {
   if (error instanceof AuthError) return error.code === "closed";
@@ -171,7 +174,7 @@ function mayBeRelayFault(error: unknown): boolean {
  * direct address's failure, which hides the relay's 404 when it comes later), and once per
  * process, within `timeoutMs` and the caller's signal: a dial that works waits for nothing.
  */
-export function relayDialHints(relay: string, timeoutMs = CHECK_MS): (error: unknown, addresses: readonly string[], signal?: AbortSignal) => Promise<string | undefined> {
+export function relayDialHints(relay: string, timeoutMs = CHECK_MS): RelayHints {
   const prefix = `${relay.replace(/\/+$/, "")}/v1/dial/`;
   let check: Promise<WorkerCheck> | undefined;
   let given = false;
@@ -195,4 +198,16 @@ export const builtInRelayHint = /* @__PURE__ */ relayDialHints(DEFAULT_RELAY);
 /** `message` with a hint after it, as one sentence follows another. */
 export function withHint(message: string, hint: string): string {
   return `${message}${/[.!?]$/.test(message) ? "" : "."} ${hint}`;
+}
+
+/**
+ * A dial's error with a hint after its message, as a new error with the original as its cause, so
+ * that nothing is set on the original, which a DOMException refuses. It keeps what callers read
+ * from it: the original's text first, and an AuthError's class and code, which pick the exit status.
+ */
+export function hintedError(error: unknown, hint: string): Error {
+  const message = withHint(error instanceof Error ? error.message : String(error), hint);
+  const hinted = error instanceof AuthError ? new AuthError(error.code, message) : new Error(message);
+  hinted.cause = error;
+  return hinted;
 }
