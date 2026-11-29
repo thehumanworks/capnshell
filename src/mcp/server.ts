@@ -2,6 +2,7 @@ import path from "node:path";
 import { McpServer, type CallToolResult, type ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { DEFAULT_UNTIL_MS, describeExit, formatSessions } from "../session-text.js";
+import { copy, duration, PARALLEL_FILES, remoteSide, size, type Side } from "../commands/copy.js";
 import { errorMessage } from "../errors.js";
 import { CNS_VERSION, describeVersion, reportedVersion, versionOrder } from "../version.js";
 import { explainDenial } from "../peers.js";
@@ -13,7 +14,7 @@ import {
   type PtyExit, type PtyScreen, type PtySessionInfo, type ShellInfo,
 } from "../shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
-import type { PeerSummary } from "../console.js";
+import type { PeerSummary, RemoteFiles } from "../console.js";
 import type { Link, McpTarget, PeerFiles } from "./target.js";
 
 /** Agents rarely mean to wait forever, and some clients give up silently. */
@@ -28,6 +29,7 @@ const instructions = `cns runs commands and terminal programs on other machines 
 - For interactive programs, REPLs, TUIs, servers and watchers, use a named session: start_session, then send_keys and read_screen, then kill_session. Sessions keep running between calls until killed, and other clients of the same peer can see them. A session whose program has ended keeps its final screen for an hour, then the peer removes it.
 - To wait for a program, pass until to read_screen or send_keys rather than sleeping.
 - For files on a peer, use read_file, write_file, list_directory and glob rather than cat, echo or ls through run_command. Paths are in the peer's own syntax; relative ones start from the default working directory.
+- To move a file or directory from one peer to another, use copy_files, not read_file and write_file: the bytes go from peer to peer, and only counts, sizes and hashes come back.
 - Peers keep agent skills in ~/.agents/skills: list_skills shows each one's name and description, read_skill reads its SKILL.md and then the files it points to, and search_skills finds text in them. When a task matches a skill's description, read that skill first and follow it.
 - For mesh secrets, such as API keys and tokens, list_secrets shows the names a peer holds. Pass names as secrets to run_command or start_session: the peer sets them as the program's environment variables, and their values never appear in results unless the program prints them. Do not print them.
 - Name a peer by the name list_peers gives it. A paired device keeps its name, but its ID (such as p4) changes whenever it reconnects, so pass an ID only for a peer that has no name. When several peers are connected, pass peer to choose one.`;
@@ -204,8 +206,8 @@ function describeView(sessionName: string, view: View, options: { until?: string
   return `[${status} · ${view.screen.cols}x${view.screen.rows}${title}]\n${view.screen.text}`;
 }
 
-/** Report elapsed time while a call runs, when the client asked for progress. */
-function reportProgress(ctx: ServerContext, activity: string): () => void {
+/** Report elapsed time while a call runs, when the client asked for progress; a function says what is done by then. */
+function reportProgress(ctx: ServerContext, activity: string | ((seconds: number) => string)): () => void {
   const token = ctx.mcpReq._meta?.progressToken;
   if (token === undefined) return () => {};
   const started = Date.now();
@@ -213,7 +215,7 @@ function reportProgress(ctx: ServerContext, activity: string): () => void {
     const seconds = Math.round((Date.now() - started) / 1000);
     ctx.mcpReq.notify({
       method: "notifications/progress",
-      params: { progressToken: token, progress: seconds, message: `${activity} for ${seconds} s` },
+      params: { progressToken: token, progress: seconds, message: typeof activity === "string" ? `${activity} for ${seconds} s` : activity(seconds) },
     }).catch(() => { /* The request has ended. */ });
   }, PROGRESS_MS);
   return () => clearInterval(timer);
@@ -224,7 +226,7 @@ function reportProgress(ctx: ServerContext, activity: string): () => void {
  * connection, which ends the remote work it started. Failures become error
  * results the agent can read, as the MCP spec asks for tool execution errors.
  */
-async function invoke(target: McpTarget, ctx: ServerContext, activity: string | undefined,
+async function invoke(target: McpTarget, ctx: ServerContext, activity: string | ((seconds: number) => string) | undefined,
   work: (link: Link) => Promise<{ text: string; structured: Record<string, unknown> }>): Promise<CallToolResult> {
   const signal = ctx.mcpReq.signal;
   let link: Link | undefined;
@@ -314,6 +316,8 @@ interface FileCall {
   peerId: string;
   /** What to call the peer in results: its name, else its ID. */
   label: string;
+  /** The peer's handshake: its platform, home, version and the calls it answers. */
+  info: ShellInfo;
   files: PeerFiles;
   paths: typeof path.posix;
   resolve(file: string | undefined): string;
@@ -339,7 +343,7 @@ async function callOn(link: Link, target: McpTarget, summary: PeerSummary): Prom
     if (file.startsWith("~/") || (paths === path.win32 && file.startsWith("~\\"))) return paths.join(info.cwd, file.slice(2));
     return paths.resolve(base, file);
   };
-  return { peerId, label: summary.peer?.name ?? peerId, files: await link.controller.files(peerId), paths, resolve };
+  return { peerId, label: summary.peer?.name ?? peerId, info, files: await link.controller.files(peerId), paths, resolve };
 }
 
 const isMissing = (error: unknown) => /^ENOENT\b/.test(errorMessage(error)) || (error instanceof Error && "code" in error && error.code === "ENOENT");
@@ -526,10 +530,107 @@ async function searchSkillFile(copy: SkillCopy, file: SkillFile, expression: Reg
     : []);
 }
 
+/** How long copy_files runs when the call does not say. */
+export const DEFAULT_COPY_TIMEOUT_MS = 5 * 60 * 1000;
+/** The longest copy_files runs: a longer copy belongs to cns cp, which also waits for a dropped link. */
+export const MAX_COPY_TIMEOUT_MS = 60 * 60 * 1000;
+/** Files a copy_files result lists with their hashes; it counts the rest. */
+export const MAX_HASHED_FILES = 100;
+/** Skipped entries, and notes on how files were copied, that a copy_files result lists. */
+const MAX_COPY_NOTES = 20;
+
+/** What copy_files may copy in one call where this server runs, such as in the gateway (gateway/object.ts). */
+export interface CopyLimits {
+  /** The most bytes of files one call copies: a file that would take a copy past it is not started. */
+  maxBytes?: number;
+  /** Files of a directory copied at once. */
+  parallelFiles?: number;
+  /** Why there is a limit, as a clause for the description and errors: "as the gateway runs in ...". */
+  reason?: string;
+}
+
+const copyInput = z.strictObject({
+  source: filePath.describe("The file or directory to copy, on sourcePeer, in its own syntax. Relative paths and ~ start from the default working directory and the peer user's home."),
+  sourcePeer: z.string().min(1).max(64).describe("The peer that holds the source: its name from list_peers, such as studio."),
+  destination: filePath.describe("Where on destinationPeer to copy it, in its own syntax. A directory there, or a path ending with / (or \\ on Windows), receives the source under its own name; otherwise the copy takes this name, replacing a file there."),
+  destinationPeer: z.string().min(1).max(64).describe("The peer to copy it to: its name from list_peers. It may be sourcePeer, to copy within one peer."),
+  recursive: z.boolean().optional().describe("Copy a directory and everything in it, as cns cp -r does; a directory is refused without it."),
+  timeoutMs: z.int().min(1000).max(MAX_COPY_TIMEOUT_MS).optional()
+    .describe(`Stop the copy after this many milliseconds. Default ${DEFAULT_COPY_TIMEOUT_MS}. A file cut short is kept as a partial copy, which calling again, or cns cp, continues.`),
+});
+const copyOutput = z.object({
+  source: z.object({ peer: z.string(), path: z.string() }),
+  destination: z.object({ peer: z.string(), path: z.string().describe("The file, or the directory, that the source was copied to.") }),
+  files: z.int().describe("Files copied."),
+  bytes: z.int().describe("Their total size in bytes."),
+  hashed: z.array(z.object({
+    path: z.string().describe("The copy on the destination peer."),
+    bytes: z.int(),
+    sha256: z.string().nullable().describe("The copy's SHA-256, as the destination peer worked it out after the copy; null when it could not."),
+    sourceSha256: z.string().nullable().describe("The source's SHA-256, as the source peer worked it out; null when it could not."),
+    note: z.string().optional().describe("Why a hash is missing, such as: hash not available: studio runs an older cns."),
+  })).describe(`The files copied, at most ${MAX_HASHED_FILES}, by path. Equal sha256 and sourceSha256 show the bytes are the same on both peers.`),
+  unlisted: z.int().describe("Files copied beyond those listed in hashed, and not hashed."),
+  skipped: z.array(z.object({ path: z.string(), reason: z.string() }))
+    .describe(`Entries of a directory that were not copied, at most ${MAX_COPY_NOTES}: links to directories, broken links and special files.`),
+  notes: z.array(z.string()).describe("How some files were copied, such as written in place where no partial copy could be made."),
+  elapsedMs: z.number(),
+});
+
+/** What copy_files says of itself; `limits` adds the limit where this server has one. */
+function copyDescription(limits: CopyLimits | undefined): string {
+  const capped = limits?.maxBytes === undefined ? "" :
+    ` Here one call copies at most ${size(limits.maxBytes)} of files${limits.reason ? `, ${limits.reason}` : ""}: for more, run cns cp in a shell on a device paired with both peers.`;
+  return "Copy a file, or with recursive a directory and everything in it, from one peer to another, as cns cp SOURCE_PEER:PATH DESTINATION_PEER:PATH does, " +
+    "without the bytes passing through this conversation: they go from one peer to the other through this server, and the result gives only " +
+    `the number of files, their total size and, for up to ${MAX_HASHED_FILES} files, the SHA-256 the destination works out after the copy beside the source's. ` +
+    "Use it, not read_file and write_file, to move files; it copies binary files too. A destination that is a directory, or ends with /, " +
+    "receives the source under its own name; a file there is replaced. Links to files are copied as files; links to directories and special files are skipped. " +
+    "It needs the files grant on both peers. Each file is written beside its destination and renamed into place once whole. " +
+    `The call stops after timeoutMs, ${duration(DEFAULT_COPY_TIMEOUT_MS)} by default; for a longer copy, run cns cp in a shell on a device paired with both peers, ` +
+    `which continues from what a stopped copy left.${capped}`;
+}
+
+/** `value` as one word for a shell, quoted when it needs to be. */
+const shellWord = (value: string) => /^[\w@%+=:,./~-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+const count = (files: number) => `${files} ${files === 1 ? "file" : "files"}`;
+
+/** Why `name` cannot be one end of a copy, with what to run where the target knows it. */
+const unreachable = (target: McpTarget, name: string, error: unknown) =>
+  new Error(`Cannot reach ${name}: ${errorMessage(error)}${target.unreachable ? ` ${target.unreachable(name)}` : ""}`, { cause: error });
+
+/** The peers `names` name, as file calls: one for a peer named twice, so a copy within it is one side. */
+async function copyEnds(link: Link, target: McpTarget, names: readonly string[]): Promise<FileCall[]> {
+  const ids: string[] = [];
+  for (const name of names) ids.push(await link.peer(name).catch((error: unknown) => { throw unreachable(target, name, error); }));
+  const summaries = await link.controller.peers();
+  const calls = new Map<string, FileCall>();
+  for (const [index, id] of ids.entries()) {
+    if (calls.has(id)) continue;
+    const summary = summaries.find((candidate) => candidate.id === id);
+    if (!summary) throw unreachable(target, names[index]!, new Error("it did not answer."));
+    calls.set(id, await callOn(link, target, summary));
+  }
+  return ids.map((id) => calls.get(id)!);
+}
+
+/** A peer's files as the copy engine uses them (copy.ts), with paths resolved as the other file tools resolve them. */
+const copySide = (call: FileCall): Side => ({ ...remoteSide(call.label, call.files as unknown as RemoteFiles, call.info), resolve: call.resolve });
+
+/** `file`'s SHA-256 as its peer works it out, never by reading it here; or why there is none. */
+async function hashOn(call: FileCall, file: string): Promise<{ sha256: string | null; note?: string }> {
+  if (!(Array.isArray(call.info.features) && call.info.features.includes("hashFile"))) {
+    const version = reportedVersion(call.info.version);
+    return { sha256: null, note: `hash not available: ${call.label} runs an older cns${version ? `, ${version}` : ""}` };
+  }
+  try { return { sha256: (await plain(call.files.hashFile(file))).sha256 }; }
+  catch (error) { return { sha256: null, note: `hash not available on ${call.label}: ${explainDenial(errorMessage(error), call.label)}` }; }
+}
+
 /** Every tool the server offers. */
 export const TOOL_NAMES = [
   "list_peers", "run_command", "start_session", "send_keys", "read_screen", "list_sessions", "kill_session",
-  "read_file", "write_file", "list_directory", "glob", "list_skills", "read_skill", "search_skills", "list_secrets",
+  "read_file", "write_file", "list_directory", "glob", "copy_files", "list_skills", "read_skill", "search_skills", "list_secrets",
 ] as const;
 export type ToolName = typeof TOOL_NAMES[number];
 
@@ -550,6 +651,8 @@ export interface McpServerOptions {
   onCall?: (call: ToolCall) => void;
   /** Variables of this process that run_command and start_session may set for their programs, by name (cns mcp --env). */
   env?: readonly string[];
+  /** What copy_files may copy in one call, as the gateway limits it; no limit by default. */
+  copy?: CopyLimits;
 }
 
 /** `names`' values in this process, for a program on a peer. */
@@ -843,6 +946,117 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     if (paths.length) lines.push(clip(paths.join("\n")).text);
     return { text: lines.join("\n"), structured: { peer: call.peerId, path: directory, paths, truncated } };
   }));
+
+  server.registerTool("copy_files", {
+    title: "Copy files between peers",
+    description: copyDescription(options.copy),
+    inputSchema: copyInput,
+    outputSchema: copyOutput,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, async (args, ctx) => {
+    let moved = 0;
+    return invoke(target, ctx, (seconds) => `Copied ${size(moved)} in ${seconds} s`, async (link) => {
+      const started = Date.now();
+      const [fromCall, toCall] = await copyEnds(link, target, [args.sourcePeer, args.destinationPeer]);
+      const from = copySide(fromCall!);
+      const to = fromCall === toCall ? from : copySide(toCall!);
+      const recursive = args.recursive ?? false;
+      const source = from.resolve(args.source);
+      const typed = to.resolve(args.destination);
+      // As typed, so that cns cp copies to the same place: a trailing separator asks for a directory.
+      const destination = to.directoryIntent(args.destination) && !/[\\/]$/.test(typed) ? `${typed}${to.paths.sep}` : typed;
+      const instead = `run cns cp ${recursive ? "-r " : ""}${shellWord(`${fromCall!.label}:${source}`)} ${shellWord(`${toCall!.label}:${destination}`)} in a shell on a device paired with both`;
+      const limit = options.copy?.maxBytes ?? Infinity;
+      const done: Array<{ source: string; target: string; bytes: number }> = [];
+      const skipped: Array<{ path: string; reason: string }> = [];
+      const notes: string[] = [];
+      const parts = new Set<string>();
+      let root = destination;
+      let admitted = 0;
+      let refused: { source: string; bytes: number } | undefined;
+      let timedOut = false;
+      const timeoutMs = args.timeoutMs ?? DEFAULT_COPY_TIMEOUT_MS;
+      // Closing the call's connections ends the copy where it is, as cancelling the call does.
+      const timer = setTimeout(() => { timedOut = true; link.close(); }, timeoutMs);
+      const total = () => done.reduce((sum, file) => sum + file.bytes, 0);
+      const inPlace = () => done.length ? `${count(done.length)} (${size(total())}) ${done.length === 1 ? "is" : "are"} in place at ${toCall!.label}:${root}` : "No file was copied";
+      const kept = () => !parts.size ? "" : parts.size === 1
+        ? `; the partial copy at ${[...parts][0]} is kept, which copy_files or cns cp continues`
+        : `; partial copies of ${parts.size} files are kept beside them, which copy_files or cns cp continues`;
+      try {
+        try {
+          await copy(from, args.source, to, args.destination, {
+            recursive, parts, parallel: options.copy?.parallelFiles,
+            into: (path) => { root = path; },
+            starting: (file, bytes) => {
+              if (admitted + bytes > limit) {
+                refused = { source: file, bytes };
+                throw new Error(`${file} would take the copy past ${size(limit)}`);
+              }
+              admitted += bytes;
+            },
+            copied: (file, path, bytes) => { done.push({ source: file, target: path, bytes }); },
+            progress: { total() {}, moved: (bytes) => { moved += bytes; }, kept: (bytes) => { moved += bytes; } },
+            skipped: (entry, reason) => { skipped.push({ path: entry, reason }); },
+            note: (message) => { notes.push(message); },
+          });
+        } catch (error) {
+          if (timedOut) {
+            throw new Error(`The copy did not finish within ${duration(timeoutMs)}. ${inPlace()}${kept()}. For a copy that takes this long, ${instead}, or call copy_files again with a larger timeoutMs.`, { cause: error });
+          }
+          if (refused) {
+            const over = done.length ? ", which would take this copy past" : ", more than";
+            throw new Error(`${fromCall!.label}:${refused.source} is ${size(refused.bytes)}${over} the ${size(limit)} copy_files copies in one call here${options.copy?.reason ? `, ${options.copy.reason}` : ""}. ` +
+              `${done.length ? `${inPlace()}; the rest was not copied` : "Nothing was copied"}. To copy it all, ${instead}.`, { cause: error });
+          }
+          if (!done.length && !parts.size) throw error;
+          throw new Error(`${errorMessage(error)} ${inPlace()}${kept()}.`, { cause: error });
+        }
+        done.sort((a, b) => a.target < b.target ? -1 : a.target > b.target ? 1 : 0);
+        const listed = done.slice(0, MAX_HASHED_FILES);
+        const hashed: z.infer<typeof copyOutput>["hashed"] = [];
+        // Each peer hashes its own copy, so the bytes are compared without crossing again.
+        for (let start = 0; start < listed.length; start += PARALLEL_FILES) {
+          hashed.push(...await Promise.all(listed.slice(start, start + PARALLEL_FILES).map(async (file) => {
+            const [held, original] = await Promise.all([hashOn(toCall!, file.target), hashOn(fromCall!, file.source)]);
+            const note = held.note ?? original.note;
+            return { path: file.target, bytes: file.bytes, sha256: held.sha256, sourceSha256: original.sha256, ...note ? { note } : {} };
+          })));
+        }
+        if (timedOut) throw new Error(`${inPlace()}, but their hashes did not come within ${duration(timeoutMs)}. Call copy_files again with a larger timeoutMs to copy and hash them again.`);
+        const differ = hashed.filter((file) => file.sha256 !== null && file.sourceSha256 !== null && file.sha256 !== file.sourceSha256);
+        if (differ.length) {
+          throw new Error(`${inPlace()}, but the SHA-256 of ${differ.length === 1 ? differ[0]!.path : `${differ.length} of them, such as ${differ[0]!.path},`} there differs from its source's on ${fromCall!.label}: ` +
+            "the source changed while it was copied, or something else wrote to the copy. Call copy_files again to copy it again.");
+        }
+        const unlisted = done.length - listed.length;
+        const matched = hashed.filter((file) => file.sha256 !== null && file.sha256 === file.sourceSha256).length;
+        const elapsedMs = Date.now() - started;
+        const lines = [`Copied ${count(done.length)} (${size(total())}) from ${fromCall!.label}:${source} to ${toCall!.label}:${root} in ${(elapsedMs / 1000).toFixed(1)} s.`];
+        if (hashed.length && matched === hashed.length) {
+          lines[0] += unlisted
+            ? ` The SHA-256 of each of the ${hashed.length} files listed matches on both peers; the other ${unlisted} were not hashed.`
+            : ` The SHA-256 of ${hashed.length === 1 ? "the file" : "each file"} matches on both peers.`;
+        } else if (hashed.length) {
+          lines[0] += ` The SHA-256 of ${matched} of the ${hashed.length} files listed matches on both peers; the others could not be compared.`;
+        }
+        for (const file of hashed) lines.push(`${file.sha256 ?? "(no hash)"}  ${size(file.bytes)}  ${file.path}${file.note ? `  [${file.note}]` : ""}`);
+        if (unlisted) lines.push(`[${count(unlisted)} more copied, not listed or hashed here]`);
+        for (const entry of skipped.slice(0, MAX_COPY_NOTES)) lines.push(`[skipped ${entry.path}: ${entry.reason}]`);
+        if (skipped.length > MAX_COPY_NOTES) lines.push(`[${skipped.length - MAX_COPY_NOTES} more entries skipped]`);
+        for (const note of notes.slice(0, MAX_COPY_NOTES)) lines.push(`[${note}]`);
+        return {
+          text: clip(lines.join("\n")).text,
+          structured: {
+            source: { peer: fromCall!.label, path: source }, destination: { peer: toCall!.label, path: root },
+            files: done.length, bytes: total(), hashed, unlisted, skipped: skipped.slice(0, MAX_COPY_NOTES), notes: notes.slice(0, MAX_COPY_NOTES), elapsedMs,
+          },
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+  });
 
   server.registerTool("list_skills", {
     title: "List skills",
