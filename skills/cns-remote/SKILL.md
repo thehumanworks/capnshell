@@ -85,12 +85,14 @@ cns cp ./build.tar.gz studio:/tmp/
 cns cp studio:logs/app.log ./app.log      # relative or ~/ remote paths start at the remote home
 cns cp -r ./site studio:/srv/
 cns cp -r studio:~/photos nas:~/backup/   # device to device, through this one
+cns cp -r -T ./site studio:/srv/www       # into www itself, never www/site
 ```
 
 `cp` needs the `files` grant on each device it uses. A destination that is a directory, or
-ends in `/`, gets the source under its own name. An existing file is replaced by a new one that
-keeps its permission bits (not its owner, hard links, ACLs or extended attributes); a link, pipe
-or device there is written in place, and a directory there is refused.
+ends in `/`, gets the source under its own name, unless `-T`, which makes the destination the
+copy itself. An existing file is replaced by a new one that keeps its permission bits (not its
+owner, hard links, ACLs or extended attributes); a link, pipe or device there is written in
+place, and a directory there is refused.
 
 - Each file is written to a hidden `.NAME.cns-part` beside NAME, on this device or on a paired
   one, and renamed to NAME once it is whole, so NAME is never half-written.
@@ -229,9 +231,15 @@ To move a file or folder from one device to another, call `copy_files` (`sourceP
 `source`, `destinationPeer`, `destination`, `recursive` for a folder) rather than reading it
 with `read_file` and writing it back: it copies as `cns cp studio:PATH nas:PATH` does, the
 bytes never enter your context, and it returns the file count, total size and each file's
-SHA-256 on both devices, which match when the bytes do. It needs `files` on both. It stops
-after `timeoutMs` (5 minutes by default) and, through the gateway, at 128 MiB per call; its
-error then names the `cns cp` to run in a shell instead, which continues a file it cut short.
+SHA-256 on both devices, which match when the bytes do. It needs `files` on both. Where the
+copy's path exists it copies nothing unless you pass `overwrite: true`, which replaces a file
+and merges a folder into the one there, replacing its files of the same name. It follows no
+link: links are skipped and listed in `skipped`. `noTargetDirectory: true` copies a folder to
+the destination itself, as `cns cp -T` does. It stops after `timeoutMs` (5 minutes by
+default) and, through the gateway, at 128 MiB per call, with two copies at once for the whole
+gateway; its error then names the `copy_files` call, or the `cns cp` to run in a shell, that
+finishes the copy where it went: make that call as it says, not the first one again, which
+would copy a folder into the copy.
 `list_skills`, `read_skill` and `search_skills` work like `cns skills` (see the cns-skills
 skill). `list_secrets` and the `secrets` argument of `run_command` and `start_session` give
 a program mesh secrets by name (see the cns-secrets skill). An `env` argument appears only

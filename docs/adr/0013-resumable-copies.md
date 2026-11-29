@@ -154,9 +154,24 @@ writes it back.
   runs an older cns` and is written in place, as above. Hashes that differ fail the call.
 - **No waiting for a dropped link.** A call has one link and a deadline, `timeoutMs` (5 minutes by
   default, at most an hour). When either ends, the call fails, keeping the partial copies, which
-  calling again or `cns cp` continues; `cns cp` is what the error names for a long copy.
+  the call it names, or `cns cp`, continues; `cns cp` is what the error names for a long copy.
+- **A retry lands where the copy went.** A copy creates its folder before its files, so the same
+  call made again would find that folder and copy into it, nesting the source inside. The call
+  and the `cns cp` an error names are built from where the copy went: a folder under its own
+  name is copied into the folder that holds it again, and one under a new name to itself with
+  `noTargetDirectory`, which `cns cp -T` also offers, as GNU `cp -T` does. A copy whose path
+  exists is refused unless `overwrite`, which merges a folder into the one there and replaces
+  its files of the same name, so a retry is a choice, not an accident; the tool is not marked
+  idempotent.
+- **Links are skipped.** `cns cp` copies a link to a file as the file. `copy_files` follows no
+  link, whether the source, an entry of a folder or a destination file, and lists each in
+  `skipped`, so an agent sees what was left out and no copy goes out of the folder it named or
+  writes through a link there.
 - **The gateway's limit.** The gateway's Durable Object has Cloudflare's default limits, as its
   `wrangler.toml` sets none: 30 s of CPU per request and 128 MB of memory shared by every connector.
   It decrypts and encrypts again every byte it passes on, so `copy_files` there copies at most
   128 MiB per call, two files at a time (`GATEWAY_COPY`): a file that would pass it is not started,
-  and the error names the `cns cp` to run instead.
+  one that grows past it while it is copied is stopped once what crossed passes it, and the error
+  names the `cns cp` to run instead. Two copies run at once for the whole gateway: the MCP handler
+  builds a server for each request, so they are counted on one object that the Durable Object
+  holds for all its connectors.
