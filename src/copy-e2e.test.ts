@@ -4,11 +4,52 @@ import net from "node:net";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { connectControl } from "./commands/daemon.js";
-import { launchCli, settledLink, testDevices, unusedPort } from "./test-support.js";
+import { cnsAs, launchCli, settledLink, testDevices, unusedPort } from "./test-support.js";
 
 const posix = process.platform !== "win32";
+
+/**
+ * A proxy on loopback to `port` that, once armed, cuts every connection after `bytes` have crossed
+ * and refuses new ones for `refusingFor` ms, as a sleep or a change of network does. `crossed`
+ * counts the bytes since it was last armed.
+ */
+async function cuttingProxy(t: TestContext, port: string) {
+  const state = { refusing: false, cutAfter: Infinity, refuseMs: 1200, crossed: 0 };
+  const sockets: net.Socket[] = [];
+  const cut = () => {
+    state.cutAfter = Infinity;
+    state.refusing = true;
+    for (const socket of sockets.splice(0)) socket.destroy();
+    if (Number.isFinite(state.refuseMs)) setTimeout(() => { state.refusing = false; }, state.refuseMs);
+  };
+  const proxy = net.createServer((socket) => {
+    if (state.refusing) { socket.destroy(); return; }
+    const upstream = net.connect(Number(port), "127.0.0.1");
+    sockets.push(socket, upstream);
+    const count = (chunk: Buffer) => { if ((state.crossed += chunk.length) > state.cutAfter) cut(); };
+    socket.on("data", count);
+    upstream.on("data", count);
+    socket.pipe(upstream).pipe(socket);
+    socket.on("error", () => upstream.destroy());
+    upstream.on("error", () => socket.destroy());
+  });
+  const proxyPort = Number(await unusedPort("127.0.0.1"));
+  await new Promise<void>((resolve) => proxy.listen(proxyPort, "127.0.0.1", resolve));
+  t.after(() => { for (const socket of sockets) socket.destroy(); proxy.close(); });
+  return {
+    state,
+    address: `ws://127.0.0.1:${proxyPort}`,
+    arm(bytes: number, refusingFor = 1200) { state.crossed = 0; state.cutAfter = bytes; state.refuseMs = refusingFor; },
+  };
+}
+
+/** Send `name`'s link to `device` through `address`, as its saved record says where to find it. */
+async function through(dir: string, device: string, address: string) {
+  const record = path.join(dir, "peers", device);
+  await writeFile(record, JSON.stringify({ ...JSON.parse(await readFile(record, "utf8")), addresses: [address] }), { mode: 0o600 });
+}
 
 test("cns cp copies directories both ways and between two paired devices", { skip: !posix, timeout: 90000 }, async (t) => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "cns-copy-")));
@@ -138,36 +179,10 @@ test("cns cp continues after its link drops, both ways and between two devices, 
     assert.equal(await inviting.exited, 0, inviting.stderr);
   }
 
-  // The client reaches alpha through a proxy that, once armed, cuts every connection after some
-  // bytes have crossed, and refuses new ones for a while, as a sleep or a change of network does.
-  let refusing = false;
-  let cutAfter = Infinity;
-  let refuseMs = 1200;
-  let crossed = 0;
-  const sockets: net.Socket[] = [];
-  const proxyPort = Number(await unusedPort("127.0.0.1"));
-  const cut = () => {
-    cutAfter = Infinity;
-    refusing = true;
-    for (const socket of sockets.splice(0)) socket.destroy();
-    if (Number.isFinite(refuseMs)) setTimeout(() => { refusing = false; }, refuseMs);
-  };
-  const arm = (bytes: number, refusingFor = 1200) => { crossed = 0; cutAfter = bytes; refuseMs = refusingFor; };
-  const proxy = net.createServer((socket) => {
-    if (refusing) { socket.destroy(); return; }
-    const upstream = net.connect(Number(ports.alpha), "127.0.0.1");
-    sockets.push(socket, upstream);
-    const count = (chunk: Buffer) => { if ((crossed += chunk.length) > cutAfter) cut(); };
-    socket.on("data", count);
-    upstream.on("data", count);
-    socket.pipe(upstream).pipe(socket);
-    socket.on("error", () => upstream.destroy());
-    upstream.on("error", () => socket.destroy());
-  });
-  await new Promise<void>((resolve) => proxy.listen(proxyPort, "127.0.0.1", resolve));
-  cleanups.push(async () => { for (const socket of sockets) socket.destroy(); proxy.close(); });
-  const record = path.join(client.dir, "peers", "alpha");
-  await writeFile(record, JSON.stringify({ ...JSON.parse(await readFile(record, "utf8")), addresses: [`ws://127.0.0.1:${proxyPort}`] }), { mode: 0o600 });
+  // The client reaches alpha through a proxy that cuts the link.
+  const proxy = await cuttingProxy(t, ports.alpha!);
+  const { arm } = proxy;
+  await through(client.dir, "alpha", proxy.address);
 
   const big = randomBytes(24 * 1024 * 1024 + 99);
   await writeFile(path.join(client.dir, "big.bin"), big);
@@ -211,11 +226,68 @@ test("cns cp continues after its link drops, both ways and between two devices, 
   const kept = (await stat(part)).size;
   assert.ok(kept > 0 && kept < big.length, `the partial copy holds part of the file: ${kept} bytes`);
   // Run again once alpha can be reached: it continues from the partial copy and renames it into place.
-  refusing = false;
+  proxy.state.refusing = false;
   const resumed = await cli(client, ["cp", "alpha:big.bin", "again.bin"]);
   assert.equal(resumed.code, 0, resumed.stderr);
   await same(path.join(client.dir, "again.bin"));
   assert.deepEqual(await parts(client.dir), []);
+
+  // The same to alpha, which hashes and renames files: the partial copy stays there, and the next copy sends only the rest.
+  arm(Infinity);
+  const whole = await cli(client, ["cp", "big.bin", "alpha:whole.bin"]);
+  assert.equal(whole.code, 0, whole.stderr);
+  const wholeBytes = proxy.state.crossed;
+  arm(12 * 1024 * 1024, Infinity);
+  const upGaveUp = await cli(client, ["cp", "big.bin", "alpha:up.bin"], { CNS_COPY_RETRY_MS: "1500" });
+  assert.equal(upGaveUp.code, 1, upGaveUp.stderr);
+  assert.match(upGaveUp.stderr, /^The link to alpha did not come back within 2 seconds \(.+\)\. Run the same cns cp again: it continues from the partial copy\.$/m);
+  const held = (await stat(path.join(alpha.dir, ".up.bin.cns-part"))).size;
+  assert.ok(held > 0 && held < big.length, `the partial copy there holds part of the file: ${held} bytes`);
+  assert.equal((await readdir(alpha.dir)).includes("up.bin"), false);
+  proxy.state.refusing = false;
+  arm(Infinity);
+  const upResumed = await cli(client, ["cp", "big.bin", "alpha:up.bin"]);
+  assert.equal(upResumed.code, 0, upResumed.stderr);
+  await same(path.join(alpha.dir, "up.bin"));
+  assert.deepEqual(await parts(alpha.dir), []);
+  assert.ok(proxy.state.crossed < wholeBytes - held / 2, `only the rest crossed: ${proxy.state.crossed} bytes, against ${wholeBytes} for the whole file`);
+});
+
+test("cns cp to a device on a cns that cannot continue copies writes in place there, says so, and starts over when run again", { skip: !posix, timeout: 120000 }, async (t) => {
+  const devices = await testDevices(t, "cns-copy-older-");
+  const studio = await devices.device("studio");
+  const laptop = await devices.device("laptop");
+  // This cns, less the line of its handshake that says it hashes and renames files: as 2.17.0 is.
+  const older = await cnsAs(devices.root, "2.17.0");
+  const shell = path.join(path.dirname(older[1]!), "shell.ts");
+  const source = await readFile(shell, "utf8");
+  assert.ok(source.includes("    features: [...FEATURES],\n"));
+  await writeFile(shell, source.replace("    features: [...FEATURES],\n", ""));
+  const studioPort = await devices.up(studio, undefined, older);
+  await devices.pair(studio, laptop, { hostGrants: "files" });
+  const proxy = await cuttingProxy(t, studioPort);
+  await through(laptop.dir, "studio", proxy.address);
+  const big = randomBytes(16 * 1024 * 1024 + 3);
+  await writeFile(path.join(laptop.dir, "big.bin"), big);
+  const older217 = "cns: studio runs cns 2.17.0, which cannot continue a partial copy, so if this copy stops, running it again starts over; update cns there to continue copies";
+
+  // Within one run, a drop is still continued from the last write studio confirmed, in place.
+  proxy.arm(6 * 1024 * 1024);
+  const copied = await devices.cli(laptop, ["cp", path.join(laptop.dir, "big.bin"), "studio:"]);
+  assert.equal(copied.code, 0, copied.output);
+  assert.ok(copied.stderr.startsWith(`${older217}\n`), copied.stderr);
+  assert.match(copied.stderr, /^cns: reconnected to studio; continuing$/m);
+  assert.ok(big.equals(await readFile(path.join(studio.dir, "big.bin"))));
+  // One that gives up says to copy it again, and leaves no partial copy there.
+  proxy.arm(6 * 1024 * 1024, Infinity);
+  const gaveUp = await devices.cli({ ...laptop, env: { ...laptop.env, CNS_COPY_RETRY_MS: "1500" } }, ["cp", path.join(laptop.dir, "big.bin"), "studio:again.bin"]);
+  assert.equal(gaveUp.code, 1, gaveUp.output);
+  assert.match(gaveUp.stderr, /^The link to studio did not come back within 2 seconds \(.+\)\. Run the same cns cp again to copy it again\.$/m);
+  proxy.state.refusing = false;
+  const again = await devices.cli(laptop, ["cp", path.join(laptop.dir, "big.bin"), "studio:again.bin"]);
+  assert.equal(again.code, 0, again.output);
+  assert.ok(big.equals(await readFile(path.join(studio.dir, "again.bin"))));
+  assert.deepEqual((await readdir(studio.dir)).filter((name) => name.endsWith(".cns-part")), []);
 });
 
 test("cns cp over the local daemon's link continues after that link drops", { skip: !posix, timeout: 120000 }, async (t) => {
