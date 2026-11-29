@@ -616,8 +616,15 @@ test("a partial copy is put in place only when it is the file this copy wrote, a
   const other = path.join(there, "other.bin");
   await writeFile(other, bytes);
   const part = path.join(here, partName("other.bin"));
-  await assert.rejects(copy(reading(async () => { await writeFile(`${part}.new`, Buffer.alloc(bytes.length)); await rename(`${part}.new`, part); }), other, localSide(), here),
-    { message: `${part} was replaced while the copy was written to it, so it was not put in place. Run the same cns cp again.` });
+  const swap = async () => { await writeFile(`${part}.new`, Buffer.alloc(bytes.length)); await rename(`${part}.new`, part); };
+  if (posix) {
+    await assert.rejects(copy(reading(swap), other, localSide(), here),
+      { message: `${part} was replaced while the copy was written to it, so it was not put in place. Run the same cns cp again.` });
+  } else {
+    // Windows refuses to rename over a file that is open, so nothing is put under the name while cp holds its partial copy.
+    await assert.rejects(copy(reading(swap), other, localSide(), here), { code: "EPERM" });
+    assert.ok((await readdir(here)).includes(`${partName("other.bin")}.new`), "the swap was refused, not made");
+  }
   assert.equal((await readdir(here)).includes("other.bin"), false);
   // An earlier partial copy that goes missing after it was checked is not made again from partway, with a hole.
   const gone = path.join(there, "gone.bin");
