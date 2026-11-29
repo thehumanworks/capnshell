@@ -40,6 +40,8 @@ laptop $ cns shell studio
 | `audit` | Show what paired devices did on this device: commands, terminals, sessions, files and skills; `--follow` as they do it. |
 | `run DEVICE -- '<command>'` | Execute one shell command and exit with its status; piped stdin is forwarded. `--secret NAME` gives it mesh secrets as variables. |
 | `run DEVICE,DEVICE -- '<command>'`, `run --all -- '<command>'` | Run it on several paired devices at once, each line of output prefixed with its device (see [Several devices at once](#several-devices-at-once)). |
+| `run DEVICE --when-online [--at TIME] -- '<command>'` | Queue the command on this device's daemon and return with its ID; it runs once DEVICE is online, not before `--at` (see [Commands for a device that is offline](#commands-for-a-device-that-is-offline)). |
+| `queue [ID]`, `queue cancel ID` | List queued commands and how each ended, show one with its output, or cancel one. |
 | `cp SOURCE DEST` | Copy one file to or from a paired device, with the remote side written `DEVICE:PATH`. |
 | `open DEVICE:PATH` | Open a file on a paired device with this device's default app, from a private copy here (see [Opening a file](#opening-a-file)). |
 | `forward DEVICE PORT [--local LOCALPORT]` | Reach a port on localhost on a paired device, such as a database or a dev server: listen on 127.0.0.1 here and carry each connection there (see [Forwarding ports](#forwarding-ports)). |
@@ -264,6 +266,30 @@ cns: pi: unreachable: Timed out connecting to ws://192.168.1.30:47381. Run cns d
 - **Exit status.** 0 when the command exited 0 on every device, else 1. 141 when the local reader goes away, as with `| head`, and 130 or 143 when cns is interrupted or terminated; the command then ends on every device, and no summary is printed.
 - **Which devices.** Each device's own grants apply, as for one device, and a device that refuses or cannot be reached holds up none of the others: up to 8 run at once, and a device that does not answer is given up on within the usual connect timeouts; give `--timeout` to a command that may hang. A name that is not a paired device, or one removed here with `cns peer remove`, stops the command before it runs anywhere. `--all` is every paired device, the members of a mesh this device is in among them, in name order, but for devices removed here and the cns gateway, which is never dialed. `--secret` goes only with named devices, so that its values reach the devices you name.
 - **Input.** stdin is not forwarded: each device's command sees closed input, as with `-n`. To give each the same file, copy it first with `cns cp`.
+
+### Commands for a device that is offline
+
+A command for a device that sleeps or is away need not wait for you: `--when-online` hands it to this device's daemon (`cns up`), which runs it once its link to the device is up, and `--at TIME` not before then. `cns run` prints the command's ID on stdout and returns at once.
+
+```sh
+laptop $ cns run studio -n --when-online -- 'cd /srv/app && make test'
+3f9a0c1d
+laptop $ cns run nas -n --at 02:00 -- './backup.sh'          # tonight at 02:00, or once nas is online after that
+laptop $ cns run nas -n --at 2026-12-24T18:30 -- 'uptime'
+laptop $ cns queue
+ID        STATUS   DEVICE  WHEN                   COMMAND
+3f9a0c1d  exit 0   studio  ran 2026-11-28 14:02   cd /srv/app && make test
+7b2e4410  waiting  nas     at 2026-11-29 02:00    ./backup.sh
+laptop $ cns queue 3f9a0c1d                                  # how it went, with its output
+laptop $ cns queue cancel 7b2e4410
+```
+
+- **Who runs it.** This device's daemon, over its standing link to the device, with the same call `cns run` makes through a lent link: the device sees an ordinary command from this one, checks the grants it gives this device as they are then, and logs it in `cns audit`. Nothing is granted or kept on its behalf. The daemon runs a device's queued commands one at a time, in the order they were queued; `--cwd` and `--timeout` apply as for `cns run`. A command is queued for one device: for several, queue it once for each.
+- **When.** `--at` takes this device's local time as `HH:MM` (the next time the clock shows it: today, else tomorrow) or `YYYY-MM-DDTHH:MM` (a space will do for the `T`), each with `:SS` or without, or that date and time with `Z` or `+01:00` for another zone. Anything else, a time that has passed, and a local time the clocks skip or show twice when daylight saving time starts or ends are refused, with a form that works. Once the time has come, the command waits for the device if it is offline then. The daemon looks at the clock at least once a minute, so a sleep or a clock change delays a command by a minute at most.
+- **Kept here.** The queue survives restarts of the daemon: each command is a file in `~/.cns/queue` (`CNS_CONFIG_DIR`), private like the other state, mode 0600 in a 0700 directory, or on Windows a directory whose ACL lets in only this user, SYSTEM and Administrators. At most 100 commands wait at once. `--secret` and piped input do not go with `--when-online` and `--at`, so that no secret value is written there; pass `-n` when stdin is a pipe or a file (a terminal or `/dev/null` is fine).
+- **At most once.** A command is recorded as running before it is sent. If the link or this device's daemon stops while it runs, it is `interrupted`, also after a crash, and never run again: queue it again if it should run. So that the link does not end under it, the daemon waits until the link has been up 20 seconds, by which time any dial either daemon began before the link was made, which would replace it, has opened or given up. Through the relay it waits a minute, past the first try at a direct link from either side. That covers only the first try: a direct link that starts working later, as when a firewall opens, still replaces the relayed one, and a long command running then is `interrupted`; queue it again.
+- **Only to the device it was queued for.** A command is bound to the device's identity. When the device is removed here (`cns peer remove`), or paired again as another identity under the same name, its waiting commands are cancelled, with a line in the daemon's log and the reason in `cns queue`.
+- **What `cns queue` shows.** `STATUS` is `waiting`, `running`, `exit N`, `timed out`, `failed` (the device refused it, as when it does not grant `shell`, and the reason says what to run there), `interrupted` or `cancelled`. A device that is only busy, with every shell it gives this device in use, is asked again 15 seconds later; the command waits meanwhile. `cns queue ID` adds the times, how late an `--at` command ran when that was a minute or more, the reason, and the last 64 KiB of the command's stdout and stderr. Finished commands are kept for 7 days, the newest 100 at most. `cns queue cancel ID` cancels a waiting command, or ends a running one on its device. Both need the daemon running: start it with `cns up`.
 
 ## Copying files
 
@@ -722,7 +748,7 @@ Pushing a tag `vX.Y.Z` that matches `package.json`'s version runs `.github/workf
 
 A paired device can do on this one what it was granted, as the user running the daemon: `shell` and `sessions:create` amount to running any command, `skills` reads only `~/.agents/skills`, without its hidden files, and `port:N` reaches only that port on localhost. Grant only what a device needs, and revoke it with `cns peer revoke`. A member of a mesh this device joined can do what `cns mesh allow` lets members do here (see [Meshes](#meshes)), and can read the secrets set for every member of that mesh (see [Mesh secrets](#mesh-secrets)). Only paired devices that authenticate with their identities can connect, and every link is encrypted end to end (see [Paired devices](#paired-devices)), so the daemon listens on every interface by default; `--bind` narrows it. Browser-origin WebSocket requests are rejected. A paired device's daemon that this device lets use something learns this device's network cards over their link, for `cns wake`: each MAC address with its IPv4 address and prefix on a local network, whichever addresses `--bind` listens on. That grants it nothing more; one command's connection, a device granted nothing and the cns gateway, which never opens a daemon link, learn none.
 
-Daemon control uses authenticated Cap’n Web RPC on a separate loopback endpoint, with its token in private local state. Keep the state directory private. Peer selection prevents accidental routing; it is not an authorization boundary or sandbox.
+Daemon control uses authenticated Cap’n Web RPC on a separate loopback endpoint, with its token in private local state. Keep the state directory private. Commands queued with `cns run --when-online` or `--at` wait there in plain text, never with a secret's value, and reach only the identity they were queued for, with what it grants when they run. Peer selection prevents accidental routing; it is not an authorization boundary or sandbox.
 
 `cns mcp` gives every MCP client that can reach it shell access as the peers' users. Its tool annotations mark commands and keys as destructive, which some clients use to ask for approval, but annotations are hints, not a sandbox. Over stdio, the client that starts it is trusted. Over HTTP, the bearer token is the only authentication; loopback binding is not an authentication boundary, because any local process can connect. Keep the token secret, and do not combine `--allow-remote` with untrusted networks: plain HTTP sends the token in the clear. It is a static token, not MCP's OAuth authorization.
 

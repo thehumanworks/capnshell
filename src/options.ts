@@ -6,6 +6,7 @@ import { MAX_SCREEN_HISTORY, MAX_TIMEOUT_MS, sessionNameSchema } from "./shell.j
 import { MAX_KEYS } from "./keys.js";
 import { parseSwitchKey } from "./switcher.js";
 import type { CopyRequest } from "./commands/copy.js";
+import { printable } from "./errors.js";
 
 const roles = ["run", "shell", "cp", "open", "sessions", "keys", "screen", "kill"] as const;
 /** Commands that address one named PTY session. */
@@ -51,6 +52,8 @@ const peerOptionsSchema = z.strictObject({
   stdin: z.boolean().default(true),
   all: z.boolean().optional(),
   recursive: z.boolean().optional(),
+  whenOnline: z.boolean().optional(),
+  at: z.string().optional(),
 });
 
 /**
@@ -123,6 +126,8 @@ export interface PeerConfig {
   stdin?: boolean;
   /** For run on several devices, DEVICE,DEVICE or --all: each of them, in order; `expect` is the first. */
   fleet?: ExpectedPeer[];
+  /** For run --when-online or --at: queue the command on this device's daemon, to run once the device is online, not before `at`. */
+  queue?: { at?: number };
   /** For cp: what to copy, from where to where. */
   copy?: CopyRequest;
   /** For cp between two paired devices: the destination, which `expect`, the source, is not. */
@@ -184,8 +189,14 @@ function rejectRepeatedOptions(command: Command) {
 }
 
 function resolveOptions(role: PeerRole, command: Command, device: string): PeerConfig {
+  const { cwd, timeout, cols, rows, term, screen, history, name, attach, detached, session, secret, key, kittyKeys, literal, until, json, stdin, whenOnline, at } = peerOptionsSchema.parse({ ...command.opts() });
+  const queued = whenOnline || at !== undefined;
+  // A queued command waits on this device's disk, where no secret's value goes. Refused before
+  // anything else, so that nothing about the device changes the answer.
+  if (queued && secret?.length) {
+    throw new Error(`--secret does not go with --when-online or --at: a queued command is kept on this device's disk until it runs, and cns never writes a secret's value there. Run it with --secret once ${device} is online (cns peers shows it).`);
+  }
   const expect = resolvePeer(device);
-  const { cwd, timeout, cols, rows, term, screen, history, name, attach, detached, session, secret, key, kittyKeys, literal, until, json, stdin } = peerOptionsSchema.parse({ ...command.opts() });
   const given = (options: string[]) => options.filter((option) => command.getOptionValueSource(option) === "cli");
   // The key cns ui switches with is the key cns shell detaches with; only cns shell can do without one.
   const detach = role === "shell" ? key ?? process.env.CNS_KEY : undefined;
@@ -207,11 +218,70 @@ function resolveOptions(role: PeerRole, command: Command, device: string): PeerC
     role, expect, cwd, timeoutMs: timeout,
     cols, rows, term, screen: screen || role === "screen" ? { history: history ?? 0 } : undefined,
     name: name ?? attach ?? session, attach: attach !== undefined, literal, until, json, ...role === "run" ? { stdin } : {},
+    ...queued ? { queue: at === undefined ? {} : { at: parseAt(at) } } : {},
     ...detached ? { detached: true, startOnly: given(["cwd", "timeout", "term", "cols", "rows", "secret"]) } : {},
     ...secret?.length ? { secrets: secret } : {},
     ...detach === undefined ? {} : { detachKey: /^none$/i.test(detach.trim()) ? null : parseSwitchKey(detach) },
     ...role === "shell" && (kittyKeys ?? /^(1|true|yes|on)$/i.test(process.env.CNS_KITTY_KEYS?.trim() ?? "")) ? { kittyKeys: true } : {},
   };
+}
+
+const pad = (value: number) => String(value).padStart(2, "0");
+/** A date as YYYY-MM-DD on this device's clock. */
+export const localDay = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+/** A time of day as HH:MM, or HH:MM:SS, on this device's clock. */
+export const localTime = (date: Date, seconds = false) => `${pad(date.getHours())}:${pad(date.getMinutes())}${seconds ? `:${pad(date.getSeconds())}` : ""}`;
+
+/**
+ * When cns run --at runs its command, in milliseconds since the epoch. It takes HH:MM, the next
+ * time this device's clock shows it, or YYYY-MM-DDTHH:MM in local time (a space will do for the
+ * T), each with :SS or without; or that date and time with Z or +HH:MM for another zone. Any other
+ * form is refused, and so are a time that has passed and a local time that the clocks skip or show
+ * twice, as when daylight saving time starts or ends: each error shows a form that works.
+ */
+export function parseAt(text: string, now = new Date()): number {
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const forms = `--at takes HH:MM, the next time this device's clock shows it, or a date and time, such as --at 18:30 or --at ${localDay(tomorrow)}T18:30 (local time; add Z or +01:00 for another zone)`;
+  const match = /^(?:(\d{4})-(\d{2})-(\d{2})[T ])?(\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:\d{2})?$/.exec(text);
+  if (!match || (match[7] && !match[1])) throw new Error(`${forms}. ${JSON.stringify(printable(text))} is neither.`);
+  const [hour, minute, second] = [match[4], match[5], match[6] ?? "0"].map(Number) as [number, number, number];
+  const [year, month, day] = match[1] ? [Number(match[1]), Number(match[2]) - 1, Number(match[3])] : [now.getFullYear(), now.getMonth(), now.getDate()];
+  const calendar = new Date(Date.UTC(year, month, day));
+  const zone = match[7];
+  if (hour > 23 || minute > 59 || second > 59 || calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month || calendar.getUTCDate() !== day
+    || (zone && zone !== "Z" && (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(4)) > 59))) {
+    throw new Error(`${printable(text)} is not a date and time. ${forms}.`);
+  }
+  const passed = (at: number) => {
+    if (at > now.getTime()) return at;
+    throw new Error(`${printable(text)} has passed: it is ${localDay(now)} ${localTime(now)} here. ${forms}.`);
+  };
+  if (zone) {
+    const offset = zone === "Z" ? 0 : (zone[0] === "-" ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4)));
+    return passed(Date.UTC(year, month, day, hour, minute, second) - offset * 60_000);
+  }
+  // Each instant at which this device's clock shows the time on that day: none when the clocks
+  // skip it, two when they go back over it. Offsets are looked up for 14 hours either side.
+  const instants = (y: number, m: number, d: number) => {
+    const wall = Date.UTC(y, m, d, hour, minute, second);
+    const offsets = new Set(Array.from({ length: 29 }, (_, index) => new Date(wall + (index - 14) * 3_600_000).getTimezoneOffset()));
+    return [...offsets].map((offset) => wall + offset * 60_000).filter((instant) => new Date(instant).getTimezoneOffset() * 60_000 === instant - wall).sort((a, b) => a - b);
+  };
+  let found = instants(year, month, day);
+  let on = new Date(year, month, day);
+  // HH:MM is the next one: today's, or else tomorrow's.
+  if (!match[1] && !(found = found.filter((at) => at > now.getTime())).length) {
+    on = tomorrow;
+    found = instants(tomorrow.getFullYear(), tomorrow.getMonth(), tomorrow.getDate());
+  }
+  const wall = `${localDay(on)}T${match[4]}:${match[5]}${match[6] ? `:${match[6]}` : ""}`;
+  const withOffset = (at: number) => {
+    const offset = -new Date(at).getTimezoneOffset();
+    return `${wall}${offset < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+  };
+  if (!found.length) throw new Error(`The clocks here skip ${wall}, so it never comes. Give another time, such as --at ${localDay(on)}T${pad((hour + 1) % 24)}:${match[5]}.`);
+  if (found.length > 1) throw new Error(`${wall} comes twice here, as the clocks go back: say which, --at ${withOffset(found[0]!)} for the first or --at ${withOffset(found[1]!)} for the second.`);
+  return passed(found[0]!);
 }
 
 /**
@@ -272,7 +342,9 @@ export function addPeerCommands(
     }
     if (role === "run") {
       command.option("-n, --no-stdin", "Do not forward this process's stdin to the command")
-        .option("-a, --all", "Run on every paired device at once, in place of DEVICE");
+        .option("-a, --all", "Run on every paired device at once, in place of DEVICE")
+        .option("-W, --when-online", "Queue the command on this device's daemon, print its ID and return; it runs once the device is online (see cns queue)")
+        .option("-A, --at <time>", "Queue it to run at this local time, HH:MM or YYYY-MM-DDTHH:MM, or once the device is online after that");
     }
     if (role === "sessions") command.option("-j, --json", "Print the sessions as JSON");
     if (role === "cp") {
@@ -305,7 +377,7 @@ export function addPeerCommands(
         .addHelpText("after", "\nWithout a command, starts the remote user's login shell (PowerShell on Windows). At a terminal it\nruns in a session of its own, shell-1, shell-2 and so on, which survives disconnects and ends with the\nshell or when this terminal closes; Ctrl-] detaches and leaves it running for --attach NAME.\nIt is shown as ssh shows a shell: its lines scroll into this terminal's own scrollback, and\nevery key but the detach key goes to the session; --key none sends that one too. CNS_KEY sets\nthe key for cns shell and cns ui alike. As over ssh, clear on the device also clears this\nterminal's scrollback. If cns is killed outright (kill -9) while a full-screen program has the\nterminal, run reset to get the terminal back.\n--kitty-keys passes the kitty keyboard protocol on, for programs that ask for it, such as\nClaude Code and Neovim: they then see Shift+Enter, Ctrl+Enter and the like as their own keys.\nIt needs a terminal that speaks the protocol (kitty, Ghostty, foot, Alacritty, iTerm2, Warp,\nWindows Terminal, Rex; not Apple Terminal) and cns 1.10.0 or later on the device; without\neither it changes nothing and says so. The detach key keeps working. A terminal attached to the\nsame session without it, or cns ui, types plain keys there: Shift+Enter is Enter from that one.\nAfter kill -9 the terminal may type codes such as 9;5u: run reset.\nOtherwise everything after -- is the command, in the remote shell's syntax; several words are\njoined with spaces, as ssh does. A local terminal is switched to raw mode, so keys such as\nCtrl-C go to the remote program. Piped input is forwarded verbatim; send \\x04 yourself for Ctrl-D.\n--screen prints what the terminal shows, like tmux capture-pane; combine it with --timeout to\nsnapshot a program that keeps running.\n--name starts a session that outlives this command; --timeout then limits its lifetime.\n-d --session NAME types the command into the session NAME and returns. The session is a login\nshell that keeps running on the device: the first -d starts it, and each later one types another\ncommand into the same shell, so its directory and variables carry over. A program still running\nthere receives what is typed. Read the result with cns screen, join with --attach, end it with\ncns kill. --cwd, --timeout, --term and --secret apply when the session starts.\n-d --screen waits for the command to end, prints what the session shows from the line it was typed\non, and exits 0 with the session still running, whatever the command's status; when the shell\nexits, with the shell's status. The device's\ncns 2.1.0 or later says when the command ends; with an older one, or on Windows, it is once nothing\nnew shows for two seconds. A command that waits for input keeps it waiting: Ctrl-C stops waiting.\n--secret NAME sets a mesh secret this device reads as the variable NAME of the program or session\nstarted; MESH:NAME says which mesh when two hold the name. Values cross the encrypted link beside\nthe command, never in it. See cns secret --help.\nExamples: cns shell studio    cns shell studio --cwd /srv/app -- 'claude'    printf 'ls\\nexit\\n' | cns shell studio\n          cns shell studio --screen --timeout 5000 -- 'htop'\n          cns shell studio --name build -- 'make watch'    cns shell studio --attach build\n          cns shell studio -d --session work -- 'cd /srv/app && make'    cns screen studio work\n          cns shell -d -D studio -s work -p -- 'make test'\n          cns shell studio --secret NPM_TOKEN -- 'npm publish'");
     }
     if (role === "run") {
-      command.addHelpText("after", "\nEverything after -- is the command, in the remote shell's syntax. Several words are joined\nwith spaces, as ssh does; quote what your local shell would otherwise expand, such as $HOME,\nglobs, pipes and ;. One quoted string reaches the remote shell unchanged.\n--secret NAME sets a mesh secret this device reads as the command's variable NAME; MESH:NAME says\nwhich mesh when two hold the name. The value crosses the encrypted link beside the command, never\nin it, and the device needs cns 2.0.0 or later. See cns secret --help.\nWith several devices, studio,nas or --all for every paired device, the command runs on each at\nonce, 8 at a time, each within what it grants this one. Each line of output starts with its device's\nname, on the stream it came from; then a line per device on stderr says how it ended: exited N,\nrefused, unreachable or failed. Exit 0 when the command exited 0 on every device, else 1. Input is\nnot forwarded: each command's stdin is closed, as with -n.\nExamples: cns run studio -- git status    cns run studio -- ls -la /tmp\n          cns run studio -- 'cd /srv && make'    cns run studio -- 'printf \"hello\\n\"'\n          cns run studio --secret home:DEPLOY_KEY -- './deploy.sh'\n          cns run studio,nas -- uptime    cns run --all -- 'cns --version'");
+      command.addHelpText("after", "\nEverything after -- is the command, in the remote shell's syntax. Several words are joined\nwith spaces, as ssh does; quote what your local shell would otherwise expand, such as $HOME,\nglobs, pipes and ;. One quoted string reaches the remote shell unchanged.\n--secret NAME sets a mesh secret this device reads as the command's variable NAME; MESH:NAME says\nwhich mesh when two hold the name. The value crosses the encrypted link beside the command, never\nin it, and the device needs cns 2.0.0 or later. See cns secret --help.\nWith several devices, studio,nas or --all for every paired device, the command runs on each at\nonce, 8 at a time, each within what it grants this one. Each line of output starts with its device's\nname, on the stream it came from; then a line per device on stderr says how it ended: exited N,\nrefused, unreachable or failed. Exit 0 when the command exited 0 on every device, else 1. Input is\nnot forwarded: each command's stdin is closed, as with -n.\n--when-online and --at hand the command to this device's daemon (cns up) and return at once with\nits ID: the daemon runs it once its link to the device is up, and not before --at, as the device's\ngrants are then. --at takes HH:MM, the next time this clock shows it, or YYYY-MM-DDTHH:MM, local\ntime. cns queue lists queued commands and how each ended, with the last 64 KiB of its output;\ncns queue cancel ID cancels one. --secret and piped input do not go with them: nothing secret is\nkept on disk.\nExamples: cns run studio -- git status    cns run studio -- ls -la /tmp\n          cns run studio -- 'cd /srv && make'    cns run studio -- 'printf \"hello\\n\"'\n          cns run studio --secret home:DEPLOY_KEY -- './deploy.sh'\n          cns run studio,nas -- uptime    cns run --all -- 'cns --version'\n          cns run studio -n --when-online -- 'make test'    cns run nas -n --at 02:00 -- './backup.sh'");
     }
     rejectRepeatedOptions(command);
     if (role === "run" || role === "shell") {
@@ -337,6 +409,7 @@ export function addPeerCommands(
         const config = resolveOptions(role, command, fleet ? fleet[0]!.name : name!);
         if (config.attach && shellCommand !== undefined) throw new Error("--attach joins a running session; it does not take a command.");
         if (config.detached && config.screen && shellCommand === undefined) throw new Error("-d --screen prints what a command shows: give the command after --, or with --command.");
+        if (config.queue && fleet) throw new Error(`--when-online and --at queue a command for one device: run it once for each, as in cns run ${fleet[0]!.name} -n --when-online -- command.`);
         return run({ ...config, command: shellCommand, ...fleet ? { fleet } : {} });
       });
     } else if (role === "cp") {
