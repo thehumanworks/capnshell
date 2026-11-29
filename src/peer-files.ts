@@ -15,6 +15,20 @@ const namePattern = peerNamePattern;
  */
 const NO_WAIT = process.platform === "win32" ? 0 : constants.O_NONBLOCK ?? 0;
 
+/**
+ * Make a rename in a directory last through a crash or power loss: on POSIX the name is the
+ * directory's to keep, so the directory is synced too. Windows cannot open a directory for that,
+ * and NTFS logs the rename itself. The rename has taken effect by then, so a directory that cannot
+ * be synced, as on some network file systems, leaves the save made rather than reported as failed.
+ */
+function syncDirectory(directory: string): void {
+  if (process.platform === "win32") return;
+  try {
+    const fd = openSync(directory, "r");
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  } catch { /* Made, if less certain to survive a power loss. */ }
+}
+
 /** A private directory under the configuration directory, holding one private file per name. */
 function privateFiles(directory: () => string, what: string) {
   /** The configuration directory and this one are private and on a trusted path. */
@@ -81,6 +95,7 @@ function privateFiles(directory: () => string, what: string) {
           fsyncSync(fd);
         } finally { closeSync(fd); }
         renameSync(temporary, target);
+        syncDirectory(directory());
       } catch (error) {
         rmSync(temporary, { force: true });
         throw error;
@@ -140,6 +155,8 @@ export const endedMeshFiles = privateFiles(() => path.join(configDirectory(), "m
 export const secretFiles = privateFiles(() => path.join(configDirectory(), "secrets"), "secret");
 /** The devices removed here, which no mesh gives a record, one file per fingerprint (peers.ts). */
 export const revokedFiles = privateFiles(() => path.join(configDirectory(), "revoked"), "revoked device");
+/** The commands queued for paired devices, one file per command, named by its id (queue.ts). */
+export const queueFiles = privateFiles(() => path.join(configDirectory(), "queue"), "queued command");
 
 export function validatePeerUrl(value: string): string {
   const parsed = new URL(value);

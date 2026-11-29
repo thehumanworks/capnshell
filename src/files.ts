@@ -12,6 +12,8 @@ export const MAX_WRITE_BYTES = 4 * 1024 * 1024;
 export const MAX_DIRECTORY_ENTRIES = 10_000;
 /** Paths glob returns at most. */
 export const MAX_GLOB_RESULTS = 10_000;
+/** Entries one glob looks at, at most: many times a large project, so that only a search of most of a disk ends early. */
+export const MAX_GLOB_ENTRIES = 1_000_000;
 
 // RPC callers are not necessarily TypeScript: validate at the trust boundary.
 const pathSchema = z.string().min(1).max(32768)
@@ -189,8 +191,11 @@ export async function makeDirectory(directory: string): Promise<void> {
  * separator. Hidden entries are included and links are not followed. A
  * directory is not entered when an ignore pattern ending in `/**` covers all of it,
  * as one ignoring every node_modules directory does; unreadable directories below `cwd` are skipped.
+ * The walk ends, with an error, once `stopped` says nobody waits for it any more, or once it has looked
+ * at `entries` entries, which a search of most of a disk would.
  */
-export async function globFiles(pattern: string, cwd: string, options: GlobOptions = {}): Promise<string[]> {
+export async function globFiles(pattern: string, cwd: string, options: GlobOptions = {},
+  { stopped = () => false, entries: budget = MAX_GLOB_ENTRIES }: { stopped?: () => boolean; entries?: number } = {}): Promise<string[]> {
   const root = pathSchema.parse(cwd);
   const { ignore, limit, directories } = globOptionsSchema.parse(options);
   const glob = new Bun.Glob(globPatternSchema.parse(pattern));
@@ -198,7 +203,9 @@ export async function globFiles(pattern: string, cwd: string, options: GlobOptio
   const pruned = ignore.filter((entry) => entry.endsWith("/**")).map((entry) => new Bun.Glob(entry.slice(0, -3)));
   const results: string[] = [];
   const pending = [""];
+  let seen = 0;
   for (let index = 0; index < pending.length && results.length < limit; index++) {
+    if (stopped()) throw new Error("This shell session is closed.");
     const next = pending[index]!;
     let entries;
     try { entries = await readdir(path.join(root, next), { withFileTypes: true }); }
@@ -206,6 +213,8 @@ export async function globFiles(pattern: string, cwd: string, options: GlobOptio
       if (next === "") throw error;
       continue;
     }
+    seen += entries.length;
+    if (seen > budget) throw new Error(`The search stopped after looking at ${budget} entries under ${root}: search a smaller folder, or leave large ones out.`);
     for (const entry of entries) {
       const relative = next ? `${next}/${entry.name}` : entry.name;
       const matches = () => glob.match(relative) && !ignored.some((match) => match.match(relative));

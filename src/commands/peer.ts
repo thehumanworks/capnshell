@@ -28,12 +28,13 @@ import { runOneShot } from "./one-shot.js";
 import { infoSchema } from "./connect-device.js";
 import { describeVersion } from "../version.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
-import { afterDialFailure, dialTurn, keepsOutbound, onDialed, onInbound, redialDelay, worthDialing } from "../link-rules.js";
+import { afterDialFailure, dialTurn, keepsOutbound, onDialed, onInbound, redialDelay, settledAt, worthDialing } from "../link-rules.js";
 import { isRegistered, RELAY_PING_MS, startRegistration, stepRegistration, type Registration, type RegistrationEffect, type RegistrationEvent } from "../relay-registration.js";
 import { applyMeshes, droppedBy, listMeshes, listsFor, newerLists, removeMesh, writeMesh, type SignedList } from "../mesh.js";
 import { secretsFor, takeSecrets, type SecretCopy } from "../secrets.js";
 import { secretsHere } from "./secret-cli.js";
 import { auditLog } from "../audit.js";
+import { CommandQueue, type QueuedShell } from "../queue.js";
 
 export { authExitCode } from "../auth.js";
 
@@ -160,7 +161,26 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
   function forget(publicKey: PublicKey) {
     for (const session of [...sessions.values()]) if (session.peer?.publicKey === publicKey) remove(session);
     for (const link of [...links.values()]) if (link.publicKey === publicKey) link.stop();
+    // Its queued commands are cancelled, never sent to whatever is paired under its name next.
+    queue?.changed();
   }
+  /**
+   * Commands queued with cns run --when-online or --at (queue.ts): the daemon runs each over its
+   * standing link to the device, which authenticated as the key the command was queued for, with
+   * exec on a fork of the device's shell, as cns run does on a link the daemon lends it.
+   */
+  const queue = daemon ? new CommandQueue({
+    settledAt(publicKey) {
+      const session = linkTo(publicKey);
+      return session?.info && !stopping ? settledAt(session) : undefined;
+    },
+    async fork(publicKey) {
+      const session = linkTo(publicKey);
+      return session?.info && !stopping ? await forkShell(session.remote) as unknown as QueuedShell : undefined;
+    },
+    paired: (publicKey) => pairedHere(publicKey)?.name,
+    say: announce,
+  }) : undefined;
   /** When both devices dialed each other, the one with the smaller key keeps its outbound link. */
   const keepsOwnOutbound = (publicKey: PublicKey) => keepsOutbound(identity.publicKey, publicKey);
 
@@ -188,6 +208,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     stopping = true;
     process.exitCode = code;
     cancelled.abort();
+    queue?.stop();
     for (const link of links.values()) link.stop();
     for (const channel of relayAnswers.values()) channel?.close("The daemon is stopping");
     relayAnswers.clear();
@@ -309,6 +330,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
         if (session.peer?.daemon) {
           void learnFromPeer(session);
           void exchangeMeshes(session).then(() => exchangeSecrets(session));
+          queue?.linked(session.peer.publicKey);
         }
         if (command) await stop(await runOneShot(command, controller, id, cancelled.signal));
       } catch (error) {
@@ -535,6 +557,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     },
     async forget(publicKey) { forget(publicKey); },
     cancel: (id) => invites.cancel(id),
+    queue: queue!,
   } : undefined;
 
   /** Keep a link to a paired device, redialing its saved addresses, and this daemon's relay, with backoff while this daemon runs. */
@@ -751,6 +774,8 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
         if (holders.names.length) announce(`Adopted named sessions: ${holders.names.map(strictlyPrintable).join(", ")}.`);
         if (stopping) return;
       }
+      // Before any link, so the first finds what waits for it. A queue that cannot be read is reported, and the daemon runs without it.
+      try { queue!.start(); } catch (error) { announce(`Queued commands: ${errorMessage(error)}`); }
       // A port in use or one this user may not take: say so, and what to run next.
       listener = bound(daemon, () => serve<SocketData>({
         hostname: daemon.bind, port: daemon.port,

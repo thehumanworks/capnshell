@@ -1,6 +1,6 @@
 ---
 name: cns-remote
-description: Run commands, copy files, reach ports and drive terminal programs on the user's other devices with cns (cns run, cns cp, cns forward, cns shell -d, cns screen, cns keys). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
+description: Run commands, find and copy files, reach ports and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns forward, cns shell -d, cns screen, cns keys), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
 ---
 
 # Working on another device with cns
@@ -51,6 +51,33 @@ cns run --all --timeout 60000 -- 'cns --version'
 - `--all` is every paired device, mesh members included. A name that is not paired runs
   nothing anywhere. `--secret` needs the devices named, not `--all`.
 
+## A device that is offline: queue the command
+
+When `cns peers` shows the device `offline`, or the user wants a command run later, queue it
+on this device's daemon rather than retrying:
+
+```sh
+cns run studio -n --when-online -- 'cd /srv/app && make test'   # prints an ID, returns at once
+cns run nas -n --at 02:00 -- './backup.sh'                      # not before 02:00 (local time)
+cns queue                                                       # ID, STATUS, DEVICE, WHEN, COMMAND
+cns queue list 3f9a0c1d                                         # one, with its output
+cns queue cancel 3f9a0c1d
+```
+
+- The daemon here (`cns up`) runs it once its link to the device has been up 20 seconds (a
+  minute through the relay), as `cns run` would, with the device's grants as they are then; one at a
+  time per device. A device that is only busy is asked again 15 seconds later. The ID is on stdout. It
+  takes one device: queue once per device rather than `studio,nas` or `--all`.
+- `--at` takes `HH:MM` (the next one) or `YYYY-MM-DDTHH:MM`, this device's local time, or that
+  with `Z` or `+01:00`. It refuses other forms and times the clocks skip or repeat: use what the
+  error shows.
+- `--secret` and piped input are refused: nothing secret is kept on disk. Pass `-n`.
+- `STATUS` ends as `exit N`, `timed out`, `failed` (refused: the note says why), `interrupted`
+  (the link or daemon stopped mid-run; it never runs twice, so queue it again if it must run) or
+  `cancelled` (also when the device was removed or re-paired). Only the last 64 KiB of each
+  stream is kept, so filter big output on the device.
+- Do not poll in a tight loop: check `cns queue list ID` when the user asks, or every few minutes.
+
 ## Files: cns cp and cns open
 
 ```sh
@@ -78,6 +105,21 @@ or device there is written in place, and a directory there is refused.
 - A device on an older `cns` gets one line saying it cannot continue a partial copy: there,
   files are written in place and a copy that stops starts over.
 - Progress shows only when stderr is a terminal, so piped output holds no progress lines.
+
+When you do not know which device or folder holds a file:
+
+```sh
+cns find report                                  # MODIFIED (UTC), SIZE, DEVICE:PATH, newest first
+cns find '*.pdf' studio nas --in Documents --json  # one { device, path, size, mtime } per line
+```
+
+- It searches every device that grants `files` (or those named) at once, from the home or
+  `--in PATH` down, skipping hidden folders and `node_modules`, and in a home a Mac's
+  `Library` or a Windows `AppData`; `--in` names any of them to search it.
+- PATTERN is a file's name, not a path, in either case; a word without `* ? [ {` matches
+  names that contain it. Each `DEVICE:PATH` is quoted for the shell, ready for `cns cp`.
+- At most 200 per device and 1000 in all. stderr says when it cut, and has a line for each
+  device that refused or did not answer within 10 s (`--timeout MS`). Exit 1 if one did not.
 
 To show the user a file from another device on this device's screen, when they ask for that:
 

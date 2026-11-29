@@ -38,6 +38,12 @@ export function createCli(): Command {
       delete process.env.CNS_TOKEN;
     });
   addPeerCommands(program, async (config) => {
+    // --when-online and --at: the local daemon keeps the command and runs it later; nothing connects now.
+    if (config.queue) {
+      const { queueRun } = await import("./commands/queue-cli.js");
+      process.exitCode = await queueRun(config);
+      return;
+    }
     // --secret: read and open the secrets here, before anything connects. They travel as the
     // program's environment in the command's options, never in the command's text.
     if (config.secrets) {
@@ -71,6 +77,36 @@ export function createCli(): Command {
     const { sessionsEverywhere } = await import("./commands/sessions-everywhere.js");
     process.exitCode = await sessionsEverywhere(config);
   });
+  program.command("find")
+    .description("Find files by name on every paired device that grants files, or on those named, at once")
+    .usage("[options] <pattern> [device...]")
+    .argument("<pattern>", "Part of the file's name, or a glob such as '*.pdf' or 'report-202?.*'")
+    .argument("[device...]", "Paired devices to search, separated by spaces or commas (default: each that grants this one files)")
+    .addOption(deviceOption("The devices to search, separated by commas, in place of the DEVICE arguments"))
+    .option("-i, --in <path>", "Search this folder and the folders below it on each device; a relative path starts at the home there (default: the home)")
+    .option("-t, --timeout <ms>", "How long each device has to answer (default: 10000)")
+    .option("-j, --json", "Print one { device, path, size, mtime } object per line, newest first")
+    .addHelpText("after", [
+      "",
+      "Each device searches its own files, with the files grant it gives this one; up to 8 devices are",
+      "searched at once. It searches the folder, its home or --in, and every folder below it but hidden",
+      "ones and node_modules, and in a home a Mac's Library or a Windows AppData, which --in can name. Links",
+      "are neither entered nor listed. Letters match in either case, but inside [...], and a PATTERN",
+      "without * ? [ or { matches any name that holds it. A search ends at a million entries, or as its link closes.",
+      "Each file is listed as DEVICE:PATH, newest first, quoted for this shell only where it must be, for",
+      "cns cp or cns open. At most 200 are taken from a device and 1000 listed; stderr says when there were",
+      "more, and has a line for each device that refused, could not be reached or did not answer within",
+      "--timeout, with what to run. Exit 0 when every device searched answered, else 1.",
+      "Examples: cns find report    cns find '*.pdf' studio nas    cns find invoice --in Downloads",
+      "          cns cp studio:/home/me/Documents/Report\\ 2026.pdf .",
+    ].join("\n"))
+    .action(async (pattern: string, words: string[], { device, ...options }: { device?: string; in?: string; timeout?: string; json?: boolean }) => {
+      if (device !== undefined && words.length) throw new Error("Name the devices once: cns find PATTERN studio nas, or cns find PATTERN --device studio,nas.");
+      const names = (device === undefined ? words : [device]).flatMap((word) => word.split(","));
+      if (names.includes("")) throw new Error("Separate the devices' names with spaces or commas: cns find PATTERN studio nas.");
+      const { find } = await import("./commands/find.js");
+      process.exitCode = await find(pattern, names, options);
+    });
   const daemon = addDaemonCommand(program, async (config) => {
     if (config.supervise) {
       // The Windows scheduled task's command: Task Scheduler restarts only a task it cannot start.
@@ -453,6 +489,29 @@ export function createCli(): Command {
       "Or as it is written there, until Ctrl-C: cns run studio -- cns audit --follow",
     ].join("\n"))
     .action(async (options) => { const { audit } = await import("./commands/audit-cli.js"); await audit(options); });
+  const queue = program.command("queue")
+    .description("List the commands cns run --when-online and --at queued on this device's daemon, and how each ended; or cancel one")
+    .addHelpText("after", "\ncns queue lists them, and cns queue ID shows one with its output, as cns queue list does (see its --help).");
+  queue.command("list", { isDefault: true })
+    .description("List queued commands, waiting and finished; with an ID, show that one with its output")
+    .argument("[id]", "A queued command's ID, as cns run printed it")
+    .option("-S, --state <path>", "Local daemon state file")
+    .addHelpText("after", [
+      "",
+      "This device's daemon (cns up) keeps the commands that cns run --when-online and --at queue, in",
+      "~/.cns/queue, and runs each once its link to the device is up and its time has come, one at a",
+      "time per device, as the device's grants are then. STATUS is waiting, running, exit N, timed out,",
+      "failed (the device refused it), interrupted (the link or this daemon stopped while it ran; it is",
+      "never run twice) or cancelled (also when the device was removed, or paired again as another",
+      "device). The last 64 KiB of each stream is kept. At most 100 wait at once; finished ones are",
+      "kept for 7 days, at most 100. cns queue ID shows that one too.",
+    ].join("\n"))
+    .action(async (id: string | undefined, options: { state?: string }) => { const { queueList } = await import("./commands/queue-cli.js"); await queueList(id, options); });
+  queue.command("cancel")
+    .description("Cancel a queued command; one that is running is ended on its device")
+    .argument("<id>", "The queued command's ID, as cns run printed it")
+    .option("-S, --state <path>", "Local daemon state file")
+    .action(async (id: string, options: { state?: string }) => { const { queueCancel } = await import("./commands/queue-cli.js"); await queueCancel(id, options); });
   program.command("status")
     .description("Show this device's identity, its daemon and its links")
     .option("-j, --json", "Print the status as JSON")
