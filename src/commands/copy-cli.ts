@@ -3,7 +3,8 @@ import { errorMessage, strictlyPrintable } from "../errors.js";
 import type { PeerConfig } from "../options.js";
 import { secureReady } from "../secure.js";
 import { connectDevice } from "./connect-device.js";
-import { copy, localSide, relinkingSide, type CopyProgress, type Linked, type Side } from "./copy.js";
+import { describeVersion } from "../version.js";
+import { continuesCopies, copy, localSide, relinkingSide, type CopyProgress, type Linked, type RelinkingSide, type Side } from "./copy.js";
 
 /** How long cns cp keeps trying to reach a device again after its link drops. */
 export const RETRY_MS = Number(process.env.CNS_COPY_RETRY_MS) > 0 ? Number(process.env.CNS_COPY_RETRY_MS) : 2 * 60 * 1000;
@@ -120,9 +121,10 @@ export async function runCopy(config: PeerConfig): Promise<number> {
   await secureReady();
   const meter = meterFor(process.stderr);
   const say = (message: string) => meter ? meter.note(`cns: ${message}`) : process.stderr.write(`cns: ${message}\n`);
-  // A local destination keeps its partial copies; a paired device's is written in place (copy.ts).
-  const hint = destination.device === undefined ? "Run the same cns cp again: it continues from the partial copy." : "Run the same cns cp again to copy it again.";
-  const opened = new Map<string, Side & { close(): void }>();
+  // What a copy that gave up leaves: a partial copy to continue, unless a device cannot hash and rename files.
+  let continues = true;
+  const hint = () => continues ? "Run the same cns cp again: it continues from the partial copy." : "Run the same cns cp again to copy it again.";
+  const opened = new Map<string, RelinkingSide>();
   /** One side per device: within one device, one link serves both ends. */
   const sideOf = async (device: string | undefined): Promise<Side> => {
     if (device === undefined) return localSide();
@@ -134,6 +136,10 @@ export async function runCopy(config: PeerConfig): Promise<number> {
       return { files: remote, info, lost, close };
     }, { retryMs: RETRY_MS, say, final: lasting, hint });
     opened.set(device, side);
+    if (!continuesCopies(side.info)) {
+      continues = false;
+      say(`${device} runs ${describeVersion(side.info.version)}, which cannot continue a partial copy, so if this copy stops, running it again starts over; update cns there to continue copies`);
+    }
     return side;
   };
   try {

@@ -1,10 +1,11 @@
-import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { RemoteFiles } from "../console.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
-import { inTheWay, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, type FileKind, type ReadFileOptions, type WriteAtOptions } from "../files.js";
+import {
+  hashFile, inTheWay, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
+} from "../files.js";
 import { explainDenial } from "../peers.js";
 import { MAX_WRITE_BYTES, type ShellInfo } from "../shell.js";
 import { RETRY_MAX_MS, RETRY_MIN_MS } from "../shell-recovery.js";
@@ -92,7 +93,10 @@ export interface Side {
    * written in place until it can rename and hash a file itself (docs/adr/0013-resumable-copies.md).
    */
   partFor?(file: string): Promise<string | undefined>;
-  /** The SHA-256 of `file`'s first `length` bytes, worked out where it is; undefined when it is shorter. Without it, the bytes are read and hashed here. */
+  /**
+   * The SHA-256 of `file`'s first `length` bytes, worked out where it is; undefined when it is
+   * shorter. A device without it cannot have a partial copy continued from or to it.
+   */
   hash?(file: string, length: number): Promise<string | undefined>;
 }
 
@@ -192,6 +196,10 @@ export function localSide(): Side {
       // renaming over a link would replace the link, not its file, and over a device the device.
       return !found || found.isFile() ? path.join(path.dirname(file), partName(path.basename(file))) : undefined;
     },
+    async hash(file, length) {
+      const { sha256, bytes } = await hashFile(file, length);
+      return bytes === length ? sha256 : undefined;
+    },
   };
 }
 
@@ -202,14 +210,35 @@ function explained(error: unknown, device: string): unknown {
   return explanation === message ? error : new Error(explanation, { cause: error });
 }
 
-/** The files of paired device `device`, whose file operations are `files` and handshake `info`. */
-export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellInfo, "platform" | "cwd">): Side {
+/** Whether a device whose handshake is `info` hashes and renames files for cns cp (FEATURES). */
+export const continuesCopies = (info: Pick<ShellInfo, "features">) => Array.isArray(info.features) && info.features.includes("hashFile") && info.features.includes("renameFile");
+
+/**
+ * The files of paired device `device`, whose file operations are `files` and handshake `info`.
+ * One that hashes and renames files (continuesCopies) gets a copy under a hidden name, as this
+ * device does; an older one is written in place.
+ */
+export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellInfo, "platform" | "cwd" | "features">): Side {
   const paths = pathsOf(info);
   const windows = info.platform === "win32";
   const call = async <T>(operation: () => Promise<T>): Promise<T> => {
     try { return await operation(); } catch (error) { throw explained(error, device); }
   };
+  const parts: Pick<Side, "partFor" | "hash"> = !continuesCopies(info) ? {} : {
+    async partFor(file) {
+      let found;
+      try { found = await call(() => plain(files.stat(file))); } catch (error) { if (!missing(error)) throw error; }
+      if (found?.kind === "directory") throw new Error(`Cannot copy a file over the directory ${device}:${file}; move it away or name another destination.`);
+      // As on this device: only a regular file is replaced, and anything else written in place.
+      return !found || (found.kind === "file" && !found.symlink) ? paths.join(paths.dirname(file), partName(paths.basename(file))) : undefined;
+    },
+    async hash(file, length) {
+      const { sha256, bytes } = await call(() => plain(files.hashFile(file, length)));
+      return bytes === length ? sha256 : undefined;
+    },
+  };
   return {
+    ...parts,
     prefix: `${device}:`,
     paths,
     writeLimit: MAX_WRITE_BYTES,
@@ -229,16 +258,29 @@ export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellI
         async close() {},
       };
     },
-    async openWrite(file, mode, { at = 0 } = {}) {
-      // From 0, the first write creates or empties the file.
+    async openWrite(file, mode, { at = 0, partOf } = {}) {
+      // From 0, the first write creates or empties the file. A partial copy is one only this user
+      // writes to, even with a mode that is not writable, and the device checks that on each write.
       let started = false;
+      const part = partOf ? { part: true } : {};
       return {
         write(data, offset) {
           const first = !started && !at;
           started = true;
-          return call(async () => { await files.writeFileAt(file, data, first ? { offset: 0, truncate: true, mode } : { offset }); });
+          return call(async () => {
+            await files.writeFileAt(file, data, first ? { offset: 0, truncate: true, mode: partOf ? (mode | 0o200) & 0o777 : mode, ...part } : { offset, ...part });
+          });
         },
         async close() {},
+        ...partOf && {
+          async finish(size: number) {
+            try { await call(async () => { await files.renameFile(file, partOf, { size, mode }); }); }
+            catch (error) {
+              if (error instanceof LinkLost || /^Permission denied/.test(errorMessage(error))) throw error;
+              throw new Error(`Cannot put the copy in place at ${device}:${partOf}: ${errorMessage(error)} Run the same cns cp again.`, { cause: error });
+            }
+          },
+        },
       };
     },
   };
@@ -266,11 +308,14 @@ export async function relinked<T>(operation: () => Promise<T>): Promise<T> {
 /** One link to a paired device, as cns cp opens it (connectDevice). */
 export interface Linked {
   files: RemoteFiles;
-  info: Pick<ShellInfo, "platform" | "cwd">;
+  info: Pick<ShellInfo, "platform" | "cwd" | "version" | "features">;
   /** The link has ended. */
   lost(): boolean;
   close(): void;
 }
+
+/** A paired device's files over links that relinkingSide opens again; `info` is the first link's handshake. */
+export type RelinkingSide = Side & { info: Linked["info"]; close(): void };
 
 export interface RelinkOptions {
   /** How long to keep trying after a link drops. */
@@ -279,7 +324,7 @@ export interface RelinkOptions {
   /** A failure to connect that trying again cannot mend, such as a device that no longer accepts this one. */
   final(error: unknown): boolean;
   /** Said after the reason when the link did not come back: what to run then. */
-  hint: string;
+  hint: string | (() => string);
   /** How a wait between tries is made, and the time read, for tests. */
   sleep?(ms: number, signal: AbortSignal): Promise<void>;
   now?(): number;
@@ -331,7 +376,7 @@ async function dropped(at: Linked, error: unknown): Promise<boolean> {
  * `retryMs`. After that, or a final failure, every call fails with it. The device's grants apply
  * to each call on each link, as on any.
  */
-export async function relinkingSide(device: string, connect: (signal: AbortSignal) => Promise<Linked>, options: RelinkOptions): Promise<Side & { close(): void }> {
+export async function relinkingSide(device: string, connect: (signal: AbortSignal) => Promise<Linked>, options: RelinkOptions): Promise<RelinkingSide> {
   const closing = new AbortController();
   const sleep = options.sleep ?? pause;
   let current: Linked | undefined = await connect(closing.signal);
@@ -364,7 +409,7 @@ export async function relinkingSide(device: string, connect: (signal: AbortSigna
       if (now() + wait >= deadline) break;
       await sleep(wait, closing.signal);
     }
-    throw new Error(`The link to ${device} did not come back within ${duration(options.retryMs)} (${strictlyPrintable(errorMessage(error))}). ${options.hint}`, { cause: error });
+    throw new Error(`The link to ${device} did not come back within ${duration(options.retryMs)} (${strictlyPrintable(errorMessage(error))}). ${typeof options.hint === "string" ? options.hint : options.hint()}`, { cause: error });
   };
   /** Wait for a link in place of `at`, which dropped: open one unless that has started. */
   const again = (at: Linked | undefined): Promise<void> => {
@@ -397,9 +442,12 @@ export async function relinkingSide(device: string, connect: (signal: AbortSigna
     mkdir: (directory: string) => use((link) => link.mkdir(directory)),
     readFile: (file: string, read: ReadFileOptions) => use((link) => link.readFile(file, read), true),
     writeFileAt: (file: string, data: Uint8Array, write: WriteAtOptions) => use((link) => link.writeFileAt(file, data, write), true),
+    hashFile: (file: string, length?: number) => use((link) => link.hashFile(file, length)),
+    renameFile: (from: string, to: string, rename?: RenameOptions) => use((link) => link.renameFile(from, to, rename)),
   } as unknown as RemoteFiles;
   return {
     ...remoteSide(device, files, current.info),
+    info: current.info,
     close() { closing.abort(); current?.close(); },
   };
 }
@@ -414,27 +462,23 @@ export interface CopyProgress {
   kept(bytes: number): void;
 }
 
-/** The SHA-256 of the first `length` bytes of `file` on `side`, or undefined when it is shorter. */
+/**
+ * The SHA-256 of the first `length` bytes of `file` on `side`, worked out on the device that holds
+ * them, never by reading them across a link; undefined when it is shorter, cannot be hashed there,
+ * or could not be.
+ */
 async function hashOf(side: Side, file: string, length: number): Promise<string | undefined> {
-  if (side.hash) return await side.hash(file, length);
-  const hasher = createHash("sha256");
-  const reader = await side.openRead(file);
-  let offset = 0;
-  try {
-    while (offset < length) {
-      const { data, eof } = await reader.read(offset);
-      const wanted = data.subarray(0, length - offset);
-      hasher.update(wanted);
-      offset += wanted.byteLength;
-      if (eof || !data.byteLength) break;
-    }
-  } finally {
-    await reader.close();
+  try { return await side.hash?.(file, length); }
+  catch (error) {
+    if (error instanceof LinkLost) throw error;
+    return undefined;
   }
-  return offset === length ? hasher.digest("hex") : undefined;
 }
 
-/** How much of an earlier copy's partial file to keep: all of it when it hashes as the source's start does, else none. */
+/**
+ * How much of an earlier copy's partial file to keep: all of it when it hashes as the source's
+ * start does, else none, as when a device cannot hash files.
+ */
 async function continuable(from: Side, source: string, size: number, to: Side, part: string): Promise<number> {
   const held = await to.stat(part);
   if (held?.kind !== "file" || !held.size || held.size > size) return 0;

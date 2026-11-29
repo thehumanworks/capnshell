@@ -10,7 +10,10 @@ import { AuthError } from "./auth.js";
 import { clock, lasting, Meter, meterFor, REDRAW_MS, size } from "./commands/copy-cli.js";
 import { copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions, type Side } from "./commands/copy.js";
 import type { RemoteFiles } from "./console.js";
-import { makeDirectory, openRegular, readDirectory, readFileChunk, replaceFile, statPath, writeFileAt, type WriteAtOptions } from "./files.js";
+import {
+  hashFile, makeDirectory, openRegular, readDirectory, readFileChunk, renameFile, replaceFile, statPath, writeFileAt, type RenameOptions, type WriteAtOptions,
+} from "./files.js";
+import { FEATURES } from "./shell.js";
 
 const posix = process.platform !== "win32";
 const MiB = 1024 * 1024;
@@ -33,14 +36,15 @@ const folder = async () => {
   return made;
 };
 
-type Call = { link: number; call: string; file: string; offset?: number; truncate?: boolean };
+type Call = { link: number; call: string; file: string; offset?: number; truncate?: boolean; part?: boolean };
 
 /**
  * "studio", whose file calls this process answers from `home`, over links that `drop` ends at a
  * chosen read or write, as a dropped link fails the call in flight. `refusals` connects that fail
- * before one succeeds again; `onConnect` runs before each reconnect.
+ * before one succeeds again; `onConnect` runs before each reconnect. With `continues`, it is a
+ * release that hashes and renames files (FEATURES); without, an older one.
  */
-function studio(home: string, options: { dropAt?: number[]; refusals?: number; onConnect?: () => Promise<void>; readdir?: (directory: string) => unknown } = {}) {
+function studio(home: string, options: { dropAt?: number[]; refusals?: number; onConnect?: () => Promise<void>; readdir?: (directory: string) => unknown; continues?: boolean } = {}) {
   const calls: Call[] = [];
   const said: string[] = [];
   const drops = new Set(options.dropAt ?? []);
@@ -66,9 +70,12 @@ function studio(home: string, options: { dropAt?: number[]; refusals?: number; o
       readdir: (directory: string) => guard("readdir", directory, async () => options.readdir?.(directory) ?? readDirectory(directory)),
       mkdir: (directory: string) => guard("mkdir", directory, () => makeDirectory(directory)),
       readFile: (file: string, read: { offset: number }) => guard("readFile", file, () => readFileChunk(file, read), { offset: read.offset }),
-      writeFileAt: (file: string, bytes: Uint8Array, write: WriteAtOptions) => guard("writeFileAt", file, () => writeFileAt(file, bytes, write), { offset: write.offset, truncate: write.truncate }),
+      writeFileAt: (file: string, bytes: Uint8Array, write: WriteAtOptions) => guard("writeFileAt", file, () => writeFileAt(file, bytes, write), { offset: write.offset, truncate: write.truncate, ...write.part && { part: true } }),
+      hashFile: (file: string, length?: number) => guard("hashFile", file, () => hashFile(file, length)),
+      renameFile: (from: string, to: string, rename?: RenameOptions) => guard("renameFile", to, () => renameFile(from, to, rename)),
     } as unknown as RemoteFiles;
-    return { files, info: { platform: process.platform, cwd: home }, lost: () => !open, close: () => { open = false; } };
+    const features = options.continues ? { features: [...FEATURES] } : {};
+    return { files, info: { platform: process.platform, cwd: home, ...features }, lost: () => !open, close: () => { open = false; } };
   };
   const relink: RelinkOptions = { retryMs: 60_000, say: (message) => said.push(message), final: (error) => error instanceof AuthError, hint: "Run it again.", sleep: async () => {} };
   return { calls, said, connect, relink, links: () => links };
@@ -301,7 +308,7 @@ test("an earlier copy's partial file is continued when it hashes as the source's
   const bytes = randomBytes(5 * MiB + 11);
   await writeFile(path.join(home, "big.bin"), bytes);
   const part = path.join(here, partName("big.bin"));
-  const device = studio(home);
+  const device = studio(home, { continues: true });
   const from = await relinkingSide("studio", device.connect, device.relink);
   try {
     // A partial file whose bytes are not the source's is not trusted, even at a size that fits.
@@ -319,12 +326,84 @@ test("an earlier copy's partial file is continued when it hashes as the source's
     // One that matches is kept, and only the rest crosses.
     await writeFile(path.join(here, partName("again.bin")), bytes.subarray(0, 3 * MiB));
     const matched = recorder();
+    const before = device.calls.length;
     await copy(from, "big.bin", localSide(), path.join(here, "again.bin"), { progress: matched.progress });
     assert.deepEqual(await readFile(path.join(here, "again.bin")), bytes);
     assert.deepEqual(matched.seen.kept, [3 * MiB]);
     assert.equal(matched.seen.moved, bytes.length - 3 * MiB);
     assert.deepEqual((await readdir(here)).sort(), ["again.bin", "big.bin", "long.bin"]);
+    // Each end was hashed where it is, the source on studio and the partial copy here, and nothing was read to hash it.
+    const calls = device.calls.slice(before);
+    assert.deepEqual(calls.filter((call) => call.call === "hashFile").map((call) => call.file), [path.join(home, "big.bin")]);
+    assert.deepEqual(calls.filter((call) => call.call === "readFile").map((call) => call.offset), [3, 4, 5].map((part) => part * MiB));
   } finally { from.close(); }
+});
+
+test("a copy to a device that hashes and renames files is made there under the hidden name, and the next cns cp continues it", async () => {
+  const here = await folder();
+  const home = await folder();
+  const source = path.join(here, "big.bin");
+  const bytes = randomBytes(10 * MiB + 5);
+  await writeFile(source, bytes);
+  const target = path.join(home, "big.bin");
+  const part = path.join(home, partName("big.bin"));
+  const writes = (calls: Call[]) => calls.filter((call) => call.call === "writeFileAt").map(({ file, offset, truncate, part }) => ({ file, offset, truncate, part }));
+  // The link drops at the second write and does not come back: what arrived stays there under the hidden name.
+  const first = studio(home, { continues: true, dropAt: [1], refusals: Infinity });
+  const gone = await relinkingSide("studio", first.connect, { ...first.relink, retryMs: 50 });
+  try { await assert.rejects(copy(localSide(), source, gone, "big.bin"), /did not come back/); } finally { gone.close(); }
+  assert.deepEqual(writes(first.calls), [{ file: part, offset: 0, truncate: true, part: true }]);
+  assert.deepEqual(await readdir(home), [partName("big.bin")]);
+  // The next copy hashes the partial copy there and the source here, and sends only the rest.
+  const second = studio(home, { continues: true });
+  const back = await relinkingSide("studio", second.connect, second.relink);
+  const { seen, progress } = recorder();
+  try { await copy(localSide(), source, back, "big.bin", { progress }); } finally { back.close(); }
+  assert.deepEqual(await readFile(target), bytes);
+  assert.deepEqual(await readdir(home), ["big.bin"]);
+  assert.deepEqual(seen.kept, [4 * MiB]);
+  assert.deepEqual(second.calls.filter((call) => call.call === "hashFile").map((call) => call.file), [part]);
+  assert.deepEqual(writes(second.calls), [{ file: part, offset: 4 * MiB, truncate: undefined, part: true }, { file: part, offset: 8 * MiB, truncate: undefined, part: true }]);
+  assert.deepEqual(second.calls.filter((call) => call.call === "renameFile").map((call) => call.file), [target]);
+  // One that holds other bytes is not trusted, and the copy starts over there.
+  await writeFile(part, Buffer.alloc(4 * MiB, 7));
+  const third = studio(home, { continues: true });
+  const over = await relinkingSide("studio", third.connect, third.relink);
+  try { await copy(localSide(), source, over, "big.bin"); } finally { over.close(); }
+  assert.deepEqual(await readFile(target), bytes);
+  assert.deepEqual(writes(third.calls)[0], { file: part, offset: 0, truncate: true, part: true });
+  // Over a directory there is refused before anything is sent, and a link there is written through, in place.
+  await mkdir(path.join(home, "into", "big.bin"), { recursive: true });
+  await writeFile(path.join(home, "real.bin"), "old");
+  await symlink("real.bin", path.join(home, "link.bin"));
+  const fourth = studio(home, { continues: true });
+  const there = await relinkingSide("studio", fourth.connect, fourth.relink);
+  try {
+    await assert.rejects(copy(localSide(), source, there, "into"), { message: `Cannot copy a file over the directory studio:${path.join(home, "into", "big.bin")}; move it away or name another destination.` });
+    assert.deepEqual(writes(fourth.calls), []);
+    if (posix) {
+      await copy(localSide(), source, there, "link.bin");
+      assert.deepEqual(await readFile(path.join(home, "real.bin")), bytes);
+      assert.ok((await lstat(path.join(home, "link.bin"))).isSymbolicLink());
+    }
+  } finally { there.close(); }
+});
+
+test("a partial copy from a device that cannot hash files is copied again, without reading its source to check it", async () => {
+  const here = await folder();
+  const home = await folder();
+  const bytes = randomBytes(5 * MiB + 11);
+  await writeFile(path.join(home, "big.bin"), bytes);
+  await writeFile(path.join(here, partName("big.bin")), bytes.subarray(0, 3 * MiB));
+  const device = studio(home);
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  const { seen, progress } = recorder();
+  try { await copy(from, "big.bin", localSide(), here, { progress }); } finally { from.close(); }
+  assert.deepEqual(await readFile(path.join(here, "big.bin")), bytes);
+  assert.deepEqual(await readdir(here), ["big.bin"]);
+  // Each part of the source crossed once, from the start.
+  assert.deepEqual(device.calls.filter((call) => call.call === "readFile").map((call) => call.offset), [0, 1, 2, 3, 4, 5].map((part) => part * MiB));
+  assert.deepEqual([seen.kept, seen.moved], [[], bytes.length]);
 });
 
 test("a copy here replaces the destination whole, keeping its permission bits, and writes a link's file in place", { skip: !posix }, async () => {
