@@ -157,7 +157,8 @@ test("a browser-like client reaches a host on the device's network by name; publ
   const heard: Buffer[] = [];
   extra.on("data", (chunk: Buffer) => heard.push(chunk));
   extra.write(Buffer.from([5, 1, 0]));
-  await once(extra, "close");
+  // A reset, as the proxy closes it while the greeting is sent, is a close too.
+  await new Promise((resolve) => extra.once("close", resolve));
   assert.equal(Buffer.concat(heard).length, 0);
   await proxy.waitFor(`cns: refused a connection to 127.0.0.1:${local}: 32 connections are open through this proxy already, as many as it carries.`);
   open.pop()!.socket.destroy();
