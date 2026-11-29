@@ -50,11 +50,14 @@ export function relayVersionPage(relay: string): string {
 export const gatewayVersionPage = (origin: string): string => `${new URL(origin).origin}/`;
 
 /**
- * The version a Worker's page states on its first line, as in `cns relay 2.20.0` or `cns gateway
- * 2.20.0`: three numbers and two dots, nothing else, since the page is untrusted. Undefined otherwise.
+ * What a Worker's page says it runs, from its first line, which is untrusted: the version in
+ * `cns relay 2.20.0` or `cns gateway 2.20.0`, three numbers and two dots and nothing else; null
+ * for a line that is exactly `cns relay` or `cns gateway`, as a Worker deployed before 1.4.0
+ * printed; undefined for anything else, which is no cns Worker's page.
  */
-export function statedVersion(worker: WorkerKind, text: string): string | undefined {
-  return new RegExp(`^cns ${worker} (\\d{1,6}\\.\\d{1,6}\\.\\d{1,6})(?:\\r?\\n|$)`).exec(text)?.[1];
+export function statedVersion(worker: WorkerKind, text: string): string | null | undefined {
+  const line = new RegExp(`^cns ${worker}(?: (\\d{1,6}\\.\\d{1,6}\\.\\d{1,6}))?(?:\\r?\\n|$)`).exec(text);
+  return line ? line[1] ?? null : undefined;
 }
 
 /** The start of a response's body, at most `limit` bytes, so that a page of any size costs no more than a short one. */
@@ -75,26 +78,31 @@ async function head(response: Response, limit = 1024): Promise<string> {
 }
 
 /**
- * Ask a Worker which version it runs, with one GET of its version page within `timeoutMs`. A page
- * that states no version, or a 404 as from a relay too old to serve that path, counts as older. A
- * Worker that does not answer, or answers another error, is not checked: a note, never a failure.
+ * Ask a Worker which version it runs, with one GET of its version page within `timeoutMs`. Only a
+ * page that states a version below what this cns needs, or is the bare `cns relay` of a Worker
+ * from before 1.4.0, counts as older. Anything else is not checked: a Worker that does not answer
+ * in time, and an answer that is not a cns Worker's, such as a redirect, an error, or a captive
+ * portal's or proxy's page. Not checked is a note, never a failure or advice to redeploy.
  */
 export async function checkWorker(worker: WorkerKind, url: string, timeoutMs = CHECK_MS): Promise<WorkerCheck> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const notChecked = (detail: string): WorkerCheck => ({ worker, url, result: "not checked", detail });
-  let text = "";
+  const notWorker = `it did not answer as a cns ${worker}`;
+  let text: string;
   try {
-    const response = await fetch(url, { headers: { "user-agent": "cns" }, signal: timeout });
-    if (response.ok) text = await head(response);
-    else {
+    // Never followed: a redirect is a portal or a proxy, as the Workers serve their pages themselves.
+    const response = await fetch(url, { redirect: "manual", signal: timeout });
+    if (!response.ok) {
       void response.body?.cancel().catch(() => {});
-      if (response.status !== 404) return notChecked(`it answered ${response.status}`);
+      return notChecked(`${notWorker} (HTTP ${response.status})`);
     }
+    text = await head(response);
   } catch (error) {
     if (timeout.aborted) return notChecked(`no answer within ${timeoutMs / 1000} s`);
     return notChecked(`cannot reach it: ${printable(errorMessage(error)).slice(0, 200)}`);
   }
-  const version = statedVersion(worker, text) ?? null;
+  const version = statedVersion(worker, text);
+  if (version === undefined) return notChecked(notWorker);
   return { worker, url, result: version !== null && compareVersions(version, MINIMUM[worker]) >= 0 ? "current" : "older", version };
 }
 

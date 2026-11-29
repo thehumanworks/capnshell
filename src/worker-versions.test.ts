@@ -18,7 +18,7 @@ const KEY = "K".repeat(43);
  * (after `delayMs`), and the relay's dial path answers 404, as one with no such device does.
  * `asked` counts the requests for each path.
  */
-function fakeWorker(t: TestContext, served: { page: string; status?: number; delayMs?: number }) {
+function fakeWorker(t: TestContext, served: { page: string; status?: number; delayMs?: number; location?: string }) {
   const asked: Record<string, number> = {};
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -27,7 +27,7 @@ function fakeWorker(t: TestContext, served: { page: string; status?: number; del
       asked[pathname] = (asked[pathname] ?? 0) + 1;
       if (pathname.includes("/v1/dial/")) return new Response("No device with this key is registered at this relay.", { status: 404 });
       if (served.delayMs) await Bun.sleep(served.delayMs);
-      return new Response(served.page, { status: served.status ?? 200 });
+      return new Response(served.page, { status: served.status ?? 200, headers: served.location ? { location: served.location } : {} });
     },
   });
   t.after(() => server.stop(true));
@@ -47,25 +47,26 @@ test("a Worker's version is read only as three numbers on its first line, never 
   assert.equal(statedVersion("relay", "cns relay 2.20.0\n"), "2.20.0");
   assert.equal(statedVersion("relay", "cns relay 10.0.12"), "10.0.12");
   assert.equal(statedVersion("gateway", "cns gateway 2.6.0\nAdd https://gateway.example/mcp as a custom connector in Claude.\n"), "2.6.0");
-  for (const text of ["cns relay\n", "cns relay 2.20.0-rc.1\n", "cns relay 2.20\n", "cns relay v2.20.0\n", "cns relay 2.20.0 \n", "cns relay 2.20.0\u001b]0;owned\u0007\n",
+  // Exactly the name, as a Worker from before 1.4.0 printed: no version.
+  assert.equal(statedVersion("relay", "cns relay\n"), null);
+  assert.equal(statedVersion("gateway", "cns gateway\nAdd https://gateway.example/mcp as a custom connector in Claude.\n"), null);
+  for (const text of ["cns relay 2.20.0-rc.1\n", "cns relay 2.20\n", "cns relay v2.20.0\n", "cns relay 2.20.0 \n", "cns relay 2.20.0\u001b]0;owned\u0007\n", "cns relay \n", "cns relayed\n",
     "cns relay 1234567.0.0\n", " cns relay 2.20.0\n", "Not found", "", "<html>cns relay 2.20.0</html>", "cns gateway 2.20.0\n"]) {
     assert.equal(statedVersion("relay", text), undefined, JSON.stringify(text));
   }
   assert.equal(statedVersion("gateway", "cns relay 2.20.0\n"), undefined);
 });
 
-test("a Worker on what this cns needs or later is current, one before it or that prints no version is older, and either is one GET", async (t) => {
-  const cases: Array<[string, number, WorkerCheck["result"], string | null]> = [
-    [`cns relay ${CNS_VERSION}\n`, 200, "current", CNS_VERSION],
-    [`cns relay ${MIN_RELAY}\n`, 200, "current", MIN_RELAY],
-    ["cns relay 1.3.9\n", 200, "older", "1.3.9"],
-    // A relay from before 1.4.0, and one from before it served /relay.
-    ["cns relay\n", 200, "older", null],
-    ["Not found", 404, "older", null],
-    ["cns relay 99.0.0\u001b[2J\n", 200, "older", null],
+test("a Worker on what this cns needs or later is current, one before it or that prints only its name is older, and either is one GET", async (t) => {
+  const cases: Array<[string, WorkerCheck["result"], string | null]> = [
+    [`cns relay ${CNS_VERSION}\n`, "current", CNS_VERSION],
+    [`cns relay ${MIN_RELAY}\n`, "current", MIN_RELAY],
+    ["cns relay 1.3.9\n", "older", "1.3.9"],
+    // A relay from before 1.4.0.
+    ["cns relay\n", "older", null],
   ];
-  for (const [page, status, result, version] of cases) {
-    const fake = fakeWorker(t, { page, status });
+  for (const [page, result, version] of cases) {
+    const fake = fakeWorker(t, { page });
     const check = await checkWorker("relay", `${fake.http}/relay`);
     assert.deepEqual(check, { worker: "relay", url: `${fake.http}/relay`, result, version }, JSON.stringify(page));
     assert.deepEqual(fake.asked, { "/relay": 1 });
@@ -77,7 +78,27 @@ test("a Worker on what this cns needs or later is current, one before it or that
   assert.equal((await checkWorker("relay", `${big.http}/relay`)).result, "current");
 });
 
-test("a Worker that cannot be reached, is slow or answers an error is not checked, within the time limit", async (t) => {
+test("an answer that is not a cns Worker's, as from a captive portal or a proxy, is not checked, never older, and a redirect is not followed", async (t) => {
+  const portal = fakeWorker(t, { page: "<html><title>Sign in to the Wi-Fi</title></html>" });
+  const cases: Array<[{ page: string; status?: number; location?: string }, string]> = [
+    // A captive portal's own page, and a proxy's 404 or error.
+    [{ page: "<html><title>Sign in to the Wi-Fi</title></html>" }, "it did not answer as a cns relay"],
+    [{ page: "Not found", status: 404 }, "it did not answer as a cns relay (HTTP 404)"],
+    [{ page: "oops", status: 503 }, "it did not answer as a cns relay (HTTP 503)"],
+    [{ page: "cns relay 99.0.0\u001b[2J\n" }, "it did not answer as a cns relay"],
+    [{ page: "", status: 302, location: `${portal.http}/login` }, "it did not answer as a cns relay (HTTP 302)"],
+  ];
+  for (const [served, detail] of cases) {
+    const fake = fakeWorker(t, served);
+    assert.deepEqual(await checkWorker("relay", `${fake.http}/relay`), { worker: "relay", url: `${fake.http}/relay`, result: "not checked", detail }, JSON.stringify(served));
+  }
+  // The redirect was not followed to the portal it names.
+  assert.deepEqual(portal.asked, {});
+  const gateway = fakeWorker(t, { page: "<html>Sign in</html>" });
+  assert.deepEqual(await checkWorker("gateway", `${gateway.http}/`), { worker: "gateway", url: `${gateway.http}/`, result: "not checked", detail: "it did not answer as a cns gateway" });
+});
+
+test("a Worker that cannot be reached or is slow is not checked, within the time limit", async (t) => {
   const closed = `http://127.0.0.1:${await unusedPort("127.0.0.1")}/relay`;
   const unreachable = await checkWorker("relay", closed);
   assert.equal(unreachable.result, "not checked");
@@ -86,8 +107,6 @@ test("a Worker that cannot be reached, is slow or answers an error is not checke
   const started = Date.now();
   assert.deepEqual(await checkWorker("relay", `${slow.http}/relay`, 200), { worker: "relay", url: `${slow.http}/relay`, result: "not checked", detail: "no answer within 0.2 s" });
   assert.ok(Date.now() - started < 2000);
-  const failing = fakeWorker(t, { page: "oops", status: 503 });
-  assert.deepEqual(await checkWorker("relay", `${failing.http}/relay`), { worker: "relay", url: `${failing.http}/relay`, result: "not checked", detail: "it answered 503" });
 });
 
 test("cns doctor checks the built-in relay at /relay, notes a custom relay without asking it, and the gateway only when given one", async (t) => {
@@ -179,6 +198,9 @@ test("a dial through a current relay that fails gets no hint, and asks the relay
   assert.equal(await hints(closed, [`${relay.ws}/relay/v1/dial/${KEY}`]), undefined);
   assert.equal(await hints(new Error("Cannot connect."), [`${relay.ws}/relay/v1/dial/${KEY}`]), undefined);
   assert.deepEqual(relay.asked, { "/relay": 1 });
+  // Nor does a captive portal's page where the relay should be: no advice to redeploy a relay that is fine.
+  const portal = fakeWorker(t, { page: "<html>Sign in to the Wi-Fi</html>" });
+  assert.equal(await relayDialHints(portal.ws)(closed, [`${portal.ws}/v1/dial/${KEY}`]), undefined);
   // A relay that does not answer in time gives no hint either, and the dial's caller waits no longer than its own signal.
   const slow = fakeWorker(t, { page: "cns relay\n", delayMs: 5000 });
   const started = Date.now();
