@@ -61,15 +61,22 @@ cns cp -r studio:~/photos nas:~/backup/   # device to device, through this one
 ```
 
 `cp` needs the `files` grant on each device it uses. A destination that is a directory, or
-ends in `/`, gets the source under its own name. Existing files are overwritten.
+ends in `/`, gets the source under its own name. An existing file is replaced by a new one that
+keeps its permission bits (not its owner, hard links, ACLs or extended attributes); a link, pipe
+or device there is written in place, and a directory there is refused.
 
+- Each file is written to a hidden `.NAME.cns-part` beside NAME, on this device or on a paired
+  one, and renamed to NAME once it is whole, so NAME is never half-written.
 - When a link drops, for example because a device sleeps or changes network, `cp` retries for up
   to 2 minutes and continues where it stopped. Its stderr then says `the link to DEVICE was lost`
   and `reconnected to DEVICE; continuing`.
-- If the link does not come back, `cp` exits 1 with `The link to DEVICE did not come back ...`.
-  Run the same `cns cp` again. A copy to this device continues from its hidden
-  `.NAME.cns-part`, which is renamed to NAME once the copy is whole; a copy to a device starts
-  over.
+- If the link does not come back, `cp` exits 1 with `The link to DEVICE did not come back ...
+  Run the same cns cp again: it continues from the partial copy.` Run exactly that command again:
+  it checks the `.NAME.cns-part` by hash on each device and sends only the rest. Ctrl-C (exit 130)
+  and other failures that leave a partial copy say the same. Do not delete `.cns-part` files you
+  mean to continue.
+- A device on an older `cns` gets one line saying it cannot continue a partial copy: there,
+  files are written in place and a copy that stops starts over.
 - Progress shows only when stderr is a terminal, so piped output holds no progress lines.
 
 To show the user a file from another device on this device's screen, when they ask for that:
