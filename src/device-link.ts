@@ -39,12 +39,14 @@ type Device = { name: string; publicKey: string; addresses: readonly string[] };
  * Reach a paired device for one command. When the local daemon has a standing link to it,
  * use that: nothing is dialed, which matters most for a device that cannot be dialed at
  * all, such as one in WSL, whose host drops inbound connections while its daemon's
- * outbound link works. Otherwise dial it at its saved addresses, then the relay.
+ * outbound link works. Otherwise dial it at its saved addresses, then the relay. `lend: false`
+ * always dials, for a device just woken: a standing link made seconds ago may still be replaced,
+ * which ends its borrowers, while the link rules never replace a command's own connection.
  */
-export async function openDeviceLink(device: Device, identity: Identity, signal: AbortSignal, hints: RelayHints = builtInRelayHint): Promise<DeviceLink> {
+export async function openDeviceLink(device: Device, identity: Identity, signal: AbortSignal, hints: RelayHints = builtInRelayHint, { lend = true } = {}): Promise<DeviceLink> {
   // Before the daemon is asked too: one from an older cns may still have a link to it.
   refuseRemoved(device);
-  const lent = await borrowDeviceLink(device, identity, signal);
+  const lent = lend ? await borrowDeviceLink(device, identity, signal) : undefined;
   if (lent) return lent;
   signal.throwIfAborted();
   const addresses = dialAddresses(device, builtInRelay());

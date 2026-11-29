@@ -30,7 +30,7 @@ it returns before the daemon restarts, and the link comes back within seconds.
 
 | Symptom | Cause and next step |
 | --- | --- |
-| `cns peers` says `offline` | That device's daemon is not running, or no path reaches it. `cns doctor NAME`. If every address is `unreachable`, the user must start cns there (`cns up`, or its service). A desktop or NAS that sleeps: `cns wake NAME` has a device on its network wake it, and says what to do when cns cannot. A command that can wait: `cns run NAME -n --when-online -- 'COMMAND'` runs it once the device is back (see cns-remote). |
+| `cns peers` says `offline` | That device's daemon is not running, or no path reaches it. `cns doctor NAME`. If every address is `unreachable`, the user must start cns there (`cns up`, or its service). A desktop or NAS that sleeps: `cns run`, `cp`, `shell` and `forward` wake it themselves when cns knows a device on its network that grants this one `shell` (a `cns: NAME is not answering; waking it ...` line on stderr, then up to 30 s of waiting); `cns wake NAME` does it by hand, and says what to do when cns cannot. A command that can wait: `cns run NAME -n --when-online -- 'COMMAND'` runs it once the device is back (see cns-remote). |
 | `unreachable` for direct addresses only | Normal for a device in WSL or behind NAT: its own daemon links out, and commands use that link. Fine while `cns peers` shows it `online`. |
 | Each command takes a second or two | It goes through the relay: `CONNECTION` says `relay`. Keep both daemons running so a standing link exists. |
 | Exit 3, `identity-changed` | Another key answers at that address. The device was reinstalled, or it is not that device. Stop and tell the user; they must check the fingerprint and pair again. |

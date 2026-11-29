@@ -50,11 +50,12 @@ export async function openForward(remote: RpcStub<ShellApi>, device: string, por
  * status: 3 when the device no longer accepts this one, 4 when it no longer lets it reach the
  * port, 1 for another failure, and 130, 143 or 129 after Ctrl-C or another signal stopped it.
  */
-export async function forward(name: string, portText: string, options: { local?: string }): Promise<number> {
+export async function forward(name: string, portText: string, options: { local?: string; wake?: boolean }): Promise<number> {
   const port = portOf(portText, "PORT");
   const local = options.local === undefined ? port : portOf(options.local, "--local");
   return overLink<PortForward>(name, local, {
     what: "forward",
+    wake: options.wake !== false,
     instead: (other) => `cns forward ${name} ${port} --local ${other}`,
     async open(remote, first) {
       const handle = await openForward(remote, name, port, first);
