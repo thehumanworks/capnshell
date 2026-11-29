@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import net from "node:net";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -251,6 +251,34 @@ test("cns cp continues after its link drops, both ways and between two devices, 
   await same(path.join(alpha.dir, "up.bin"));
   assert.deepEqual(await parts(alpha.dir), []);
   assert.ok(proxy.state.crossed < wholeBytes - held / 2, `only the rest crossed: ${proxy.state.crossed} bytes, against ${wholeBytes} for the whole file`);
+
+  /** Start cns cp on the client, and once `bytes` have crossed to or from alpha, do `then`. */
+  const partway = async (args: string[], bytes: number, then: (child: ReturnType<typeof launchCli>) => Promise<void> | void) => {
+    arm(Infinity);
+    const child = launchCli(t, args, { env: client.env, cwd: client.dir });
+    child.child.stdin.end();
+    while (proxy.state.crossed < bytes) await new Promise((resolve) => setTimeout(resolve, 5));
+    await then(child);
+    return { code: await child.exited, stderr: child.stderr };
+  };
+  // Ctrl-C stops with 130, keeps the partial copy, and says what continues it; that does.
+  const stopped = await partway(["cp", "alpha:big.bin", "stopped.bin"], 8 * 1024 * 1024, (child) => { child.child.kill("SIGINT"); });
+  assert.equal(stopped.code, 130, stopped.stderr);
+  assert.match(stopped.stderr, /^cns: stopped; the partial copy at \/.*\/client\/\.stopped\.bin\.cns-part is kept: run the same cns cp again to continue from it$/m);
+  assert.ok((await stat(path.join(client.dir, ".stopped.bin.cns-part"))).size > 0);
+  const continued = await cli(client, ["cp", "alpha:big.bin", "stopped.bin"]);
+  assert.equal(continued.code, 0, continued.stderr);
+  await same(path.join(client.dir, "stopped.bin"));
+  // Another failure that leaves a partial copy says so too: here, a source that grows as it is copied.
+  const grows = path.join(client.dir, "grows.bin");
+  await writeFile(grows, big);
+  const grew = await partway(["cp", "grows.bin", "alpha:"], 4 * 1024 * 1024, () => appendFile(grows, "more"));
+  assert.equal(grew.code, 1, grew.stderr);
+  assert.match(grew.stderr, /^Cannot put the copy in place at alpha:\/.*\/alpha\/grows\.bin: .*\/\.grows\.bin\.cns-part holds \d+ bytes, not \d+, so it was not put in place\.\ncns: the partial copy at alpha:\/.*\/\.grows\.bin\.cns-part is kept: run the same cns cp again to continue from it$/m);
+  const regrown = await cli(client, ["cp", "grows.bin", "alpha:"]);
+  assert.equal(regrown.code, 0, regrown.stderr);
+  assert.ok(Buffer.concat([big, Buffer.from("more")]).equals(await readFile(path.join(alpha.dir, "grows.bin"))));
+  assert.deepEqual(await parts(alpha.dir), []);
 });
 
 test("cns cp to a device on a cns that cannot continue copies writes in place there, says so, and starts over when run again", { skip: !posix, timeout: 120000 }, async (t) => {

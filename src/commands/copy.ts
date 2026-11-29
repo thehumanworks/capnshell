@@ -171,7 +171,7 @@ export function localSide(): Side {
               await handle.sync();
               const written = await handle.stat();
               if (written.size !== size) {
-                throw new Error(`The copy to ${partOf} came to ${written.size} bytes, not the ${size} its source had: the source changed while it was copied, or something else wrote to ${file}. Run the same cns cp again.`);
+                throw new Error(`The copy to ${partOf} came to ${written.size} bytes, not the ${size} its source had: the source changed while it was copied, or something else wrote to ${file}.`);
               }
               // The file it replaces keeps its permission bits; a new one gets the source's, less the umask.
               const existing = await lstat(partOf).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
@@ -277,7 +277,7 @@ export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellI
             try { await call(async () => { await files.renameFile(file, partOf, { size, mode }); }); }
             catch (error) {
               if (error instanceof LinkLost || /^Permission denied/.test(errorMessage(error))) throw error;
-              throw new Error(`Cannot put the copy in place at ${device}:${partOf}: ${errorMessage(error)} Run the same cns cp again.`, { cause: error });
+              throw new Error(`Cannot put the copy in place at ${device}:${partOf}: ${errorMessage(error)}`, { cause: error });
             }
           },
         },
@@ -291,6 +291,14 @@ export class LinkLost extends Error {
   constructor(message: string, readonly again: () => Promise<void>) {
     super(message);
     this.name = "LinkLost";
+  }
+}
+
+/** A link did not come back in time: the copy gives up, and its message says what to run. */
+export class LinkGone extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "LinkGone";
   }
 }
 
@@ -409,7 +417,7 @@ export async function relinkingSide(device: string, connect: (signal: AbortSigna
       if (now() + wait >= deadline) break;
       await sleep(wait, closing.signal);
     }
-    throw new Error(`The link to ${device} did not come back within ${duration(options.retryMs)} (${strictlyPrintable(errorMessage(error))}). ${typeof options.hint === "string" ? options.hint : options.hint()}`, { cause: error });
+    throw new LinkGone(`The link to ${device} did not come back within ${duration(options.retryMs)} (${strictlyPrintable(errorMessage(error))}). ${typeof options.hint === "string" ? options.hint : options.hint()}`, { cause: error });
   };
   /** Wait for a link in place of `at`, which dropped: open one unless that has started. */
   const again = (at: Linked | undefined): Promise<void> => {
@@ -533,14 +541,16 @@ async function transfer(from: Side, source: string, to: Side, file: string, mode
  * confirmed if the source's size and modification time are unchanged and the destination still
  * holds that part; otherwise the file starts over.
  */
-async function copyFile(from: Side, source: string, described: Described, to: Side, target: string, progress?: CopyProgress) {
+async function copyFile(from: Side, source: string, described: Described, to: Side, target: string, { progress, parts }: CopyOptions) {
   let part = to.partFor ? await relinked(() => to.partFor!(target)) : undefined;
   let into = part ?? target;
   let done = part ? await relinked(() => continuable(from, source, described.size, to, part!)) : 0;
+  const holds = () => { if (part) parts?.add(`${to.prefix}${part}`); };
+  if (done) holds();
   progress?.kept(done);
   for (;;) {
     try {
-      await transfer(from, source, to, into, described.mode, done, part && target, described.size, (end) => { progress?.moved(end - done); done = end; });
+      await transfer(from, source, to, into, described.mode, done, part && target, described.size, (end) => { progress?.moved(end - done); done = end; holds(); });
       break;
     } catch (error) {
       // A file this user may write, in a folder where it may not create one: written in place, as before, and not continued.
@@ -558,6 +568,7 @@ async function copyFile(from: Side, source: string, described: Described, to: Si
       }
     }
   }
+  if (part) parts?.delete(`${to.prefix}${part}`);
 }
 
 /** Run at most `limit` tasks at once; `drain` waits for the rest and throws the first failure. */
@@ -585,6 +596,8 @@ export interface CopyOptions {
   /** Told about each entry of a directory that is not copied. */
   skipped?: (path: string, reason: string) => void;
   progress?: CopyProgress;
+  /** The partial copies that hold some of this copy and are not in place yet, by path with their side's prefix. */
+  parts?: Set<string>;
 }
 
 /**
@@ -616,7 +629,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
   }
   if (described.kind === "file") {
     options.progress?.total(described.size);
-    await copyFile(from, source, described, to, target, options.progress);
+    await copyFile(from, source, described, to, target, options);
     return 0;
   }
   let skips = 0;
@@ -645,7 +658,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
         await files.add(async () => {
           // A link to a file is copied as the file; the mode is the target's.
           const current = await relinked(() => from.stat(child));
-          if (current?.kind === "file") return copyFile(from, child, current, to, copyTo, options.progress);
+          if (current?.kind === "file") return copyFile(from, child, current, to, copyTo, options);
           if (!current) skip(child, entry.kind === "symlink" ? "a broken link" : "removed during the copy");
           else skip(child, current.kind === "directory" ? "a link to a directory, which is not followed" : "not a regular file");
         });

@@ -4,7 +4,8 @@ import type { PeerConfig } from "../options.js";
 import { secureReady } from "../secure.js";
 import { connectDevice } from "./connect-device.js";
 import { describeVersion } from "../version.js";
-import { continuesCopies, copy, localSide, relinkingSide, type CopyProgress, type Linked, type RelinkingSide, type Side } from "./copy.js";
+import { explainDenial } from "../peers.js";
+import { continuesCopies, copy, LinkGone, localSide, relinkingSide, type CopyProgress, type Linked, type RelinkingSide, type Side } from "./copy.js";
 
 /** How long cns cp keeps trying to reach a device again after its link drops. */
 export const RETRY_MS = Number(process.env.CNS_COPY_RETRY_MS) > 0 ? Number(process.env.CNS_COPY_RETRY_MS) : 2 * 60 * 1000;
@@ -142,11 +143,20 @@ export async function runCopy(config: PeerConfig): Promise<number> {
     }
     return side;
   };
+  const parts = new Set<string>();
+  // Ctrl-C ends the copy where it is, with what to run to continue it.
+  const interrupt = () => {
+    meter?.clear();
+    const next = kept(parts, continues);
+    process.stderr.write(`cns: stopped${next ? `; ${next}` : ""}\n`);
+    process.exit(130);
+  };
+  process.once("SIGINT", interrupt);
   try {
     const from = await sideOf(source.device);
     const to = await sideOf(destination.device);
     const skipped = await copy(from, source.path, to, destination.path, {
-      recursive, progress: meter,
+      recursive, progress: meter, parts,
       skipped: (entry, reason) => say(`skipped ${strictlyPrintable(entry)}: ${reason}`),
     });
     meter?.end();
@@ -155,8 +165,25 @@ export async function runCopy(config: PeerConfig): Promise<number> {
     meter?.clear();
     // 3 for a device that does not accept this one, 4 for a refusal.
     process.exitCode = authExitCode(error);
-    throw error;
+    // Words from a device show as themselves.
+    const message = strictlyPrintable(errorMessage(error));
+    // A copy that gave up already says what to run; any other failure that left a partial copy says it here.
+    const next = error instanceof LinkGone ? undefined : kept(parts, continues);
+    if (!next) throw message === errorMessage(error) ? error : new Error(message, { cause: error });
+    // As cli.ts prints an error, then the next step.
+    process.stderr.write(`${strictlyPrintable(explainDenial(errorMessage(error)))}\ncns: ${next}\n`);
+    return process.exitCode;
   } finally {
+    process.off("SIGINT", interrupt);
     for (const side of opened.values()) side.close();
   }
+}
+
+/** What to run to continue from the partial copies in `parts`, when the devices can. */
+export function kept(parts: ReadonlySet<string>, continues: boolean): string | undefined {
+  if (!continues || !parts.size) return undefined;
+  const [part] = parts;
+  return parts.size === 1
+    ? `the partial copy at ${strictlyPrintable(part!)} is kept: run the same cns cp again to continue from it`
+    : `${parts.size} partial copies are kept beside their files: run the same cns cp again to continue from them`;
 }

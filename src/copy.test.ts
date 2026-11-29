@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { AuthError } from "./auth.js";
-import { clock, lasting, Meter, meterFor, REDRAW_MS, size } from "./commands/copy-cli.js";
+import { clock, kept, lasting, Meter, meterFor, REDRAW_MS, size } from "./commands/copy-cli.js";
 import { copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions, type Side } from "./commands/copy.js";
 import type { RemoteFiles } from "./console.js";
 import {
@@ -497,9 +497,18 @@ test("a partial copy is put in place only when it is the file this copy wrote, a
   const bytes = randomBytes(5 * MiB);
   await writeFile(source, bytes);
   // The source grows as it is copied: what arrived is not what was described, so it is not kept as the copy.
-  await assert.rejects(copy(reading((file) => appendFile(file, "more")), source, localSide(), here),
-    { message: `The copy to ${path.join(here, "grows.log")} came to ${bytes.length + 4} bytes, not the ${bytes.length} its source had: the source changed while it was copied, or something else wrote to ${path.join(here, partName("grows.log"))}. Run the same cns cp again.` });
+  const parts = new Set<string>();
+  await assert.rejects(copy(reading((file) => appendFile(file, "more")), source, localSide(), here, { parts }),
+    { message: `The copy to ${path.join(here, "grows.log")} came to ${bytes.length + 4} bytes, not the ${bytes.length} its source had: the source changed while it was copied, or something else wrote to ${path.join(here, partName("grows.log"))}.` });
   assert.deepEqual(await readdir(here), [partName("grows.log")]);
+  // It stays, and cns cp says so, with what to run.
+  assert.deepEqual([...parts], [path.join(here, partName("grows.log"))]);
+  assert.equal(kept(parts, true), `the partial copy at ${path.join(here, partName("grows.log"))} is kept: run the same cns cp again to continue from it`);
+  assert.equal(kept(new Set(["a", "b"]), true), "2 partial copies are kept beside their files: run the same cns cp again to continue from them");
+  assert.equal(kept(parts, false), undefined, "not when a device cannot continue it");
+  assert.equal(kept(new Set(), true), undefined);
+  await copy(localSide(), source, localSide(), here, { parts });
+  assert.deepEqual([...parts], [], "once in place, it is no longer kept");
   // Another file put under the partial copy's name as the copy is made, even one of the right size, is not put in place.
   const other = path.join(there, "other.bin");
   await writeFile(other, bytes);
