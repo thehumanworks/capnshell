@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import net from "node:net";
@@ -30,7 +31,8 @@ async function until(check: () => boolean | Promise<boolean>, label: string, ms 
  * are on one network, and nas and studio let laptop run commands and use their files. nas's `cns` is
  * a stand-in that notes the cns wake --mac it was asked to run (`woke`); the test then starts studio's
  * daemon, as the packet would. laptop's dials to studio go through a proxy that lets them through
- * only once `letThrough()` is called.
+ * only once `letThrough()` is called, and that `cutAfter(bytes)` makes drop the links it carries
+ * once that many bytes crossed, refusing new ones for two seconds.
  */
 async function sleepingStudio(t: test.TestContext, prefix: string) {
   const devices = await testDevices(t, prefix);
@@ -48,15 +50,28 @@ async function sleepingStudio(t: test.TestContext, prefix: string) {
   for (const one of [laptop, nas, studio]) keys.set(one, JSON.parse((await devices.cli(one, ["identity", "--json"])).stdout).publicKey);
   const ports = { nas: await devices.up(nas), studio: await unusedPort("127.0.0.1"), laptop: await unusedPort("127.0.0.1") };
   let through = false;
+  const cutting = { after: Infinity, crossed: 0 };
+  const carried = new Set<net.Socket>();
   const proxy = net.createServer((socket) => {
     socket.on("error", () => {});
     if (!through) { socket.destroy(); return; }
     const upstream = net.connect(Number(ports.studio), "127.0.0.1");
     upstream.on("error", () => socket.destroy());
+    carried.add(socket).add(upstream);
+    const count = (chunk: Buffer) => {
+      if ((cutting.crossed += chunk.length) <= cutting.after) return;
+      cutting.after = Infinity;
+      through = false;
+      for (const one of carried) one.destroy();
+      carried.clear();
+      setTimeout(() => { through = true; }, 2000);
+    };
+    socket.on("data", count);
+    upstream.on("data", count);
     socket.pipe(upstream).pipe(socket);
   });
   await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-  t.after(() => { proxy.close(); });
+  t.after(() => { for (const one of carried) one.destroy(); proxy.close(); });
   const save = (on: TestDevice, other: TestDevice, record: { addresses?: string[]; incoming?: Permission[]; outgoing?: Permission[]; lan?: LanCard[] }) => {
     process.env.CNS_CONFIG_DIR = on.dir;
     try {
@@ -71,7 +86,11 @@ async function sleepingStudio(t: test.TestContext, prefix: string) {
   save(laptop, studio, { addresses: [`ws://127.0.0.1:${(proxy.address() as net.AddressInfo).port}`], outgoing: ["shell", "files"], lan: [{ mac: "3c:22:fb:12:34:56", cidr: "198.18.77.23/24" }] });
   save(nas, laptop, { incoming: ["shell", "files"] });
   save(studio, laptop, { addresses: [`ws://127.0.0.1:${ports.laptop}`], incoming: ["shell", "files"] });
-  return { devices, laptop, nas, studio, ports, woke: path.join(nas.dir, "woke"), letThrough: () => { through = true; } };
+  return {
+    devices, laptop, nas, studio, ports, woke: path.join(nas.dir, "woke"),
+    letThrough: () => { through = true; },
+    cutAfter: (bytes: number) => { cutting.crossed = 0; cutting.after = bytes; },
+  };
 }
 
 /**
@@ -157,4 +176,34 @@ test("cns forward wakes a device that does not answer through a paired device on
   assert.equal(lines[0], "cns: studio is not answering; waking it through nas and waiting up to 30 s (--no-wake skips this)");
   assert.match(lines[1] ?? "", /^cns: studio is awake: it answered \d+ s after the wake packet$/);
   assert.equal(lines[2], `cns: forwarding 127.0.0.1:${local} to localhost:${port} on studio, via a direct link (Ctrl-C stops)`);
+});
+
+test("cns proxy never wakes a device that does not answer, nor cns forward with --no-wake: each fails as before", { skip: !posix, timeout: 120_000 }, async (t) => {
+  const { devices, laptop, woke } = await sleepingStudio(t, "cns-wake-none-e2e-");
+  for (const args of [["forward", "studio", "5432", "--local", await unusedPort("127.0.0.1"), "--no-wake"], ["proxy", "studio", "--local", await unusedPort("127.0.0.1")]]) {
+    const failed = await devices.cli(laptop, args);
+    assert.equal(failed.code, 1, failed.output);
+    assert.match(failed.stderr, /Cannot connect to studio: /, args[0]);
+    assert.doesNotMatch(failed.stderr, /waking/, args[0]);
+    assert.equal(existsSync(woke), false, args[0]);
+  }
+});
+
+test("cns cp whose link drops reaches the device again without waking it: only a command's first link to a device may", { skip: !posix, timeout: 120_000 }, async (t) => {
+  const { devices, laptop, studio, ports, woke, letThrough, cutAfter } = await sleepingStudio(t, "cns-wake-cp-drop-e2e-");
+  // studio is awake from the start, and its link drops a third of the way, refusing laptop for two seconds.
+  await devices.up(studio, ports.studio);
+  letThrough();
+  const big = randomBytes(24 * 1024 * 1024 + 99);
+  const from = path.join(studio.dir, "big.bin");
+  const to = path.join(laptop.dir, "big.bin");
+  await writeFile(from, big);
+  cutAfter(8 * 1024 * 1024);
+  const copied = await devices.cli(laptop, ["cp", `studio:${from}`, to]);
+  assert.equal(copied.code, 0, copied.output);
+  assert.ok(big.equals(await readFile(to)), "the copy is the source, byte for byte");
+  assert.match(copied.stderr, /^cns: the link to studio was lost; /m);
+  assert.match(copied.stderr, /^cns: reconnected to studio; continuing$/m);
+  assert.doesNotMatch(copied.stderr, /waking/);
+  assert.equal(existsSync(woke), false);
 });
