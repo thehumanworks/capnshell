@@ -46,8 +46,8 @@ export function relayVersionPage(relay: string): string {
   return relay.replace(/^ws(s?):/, "http$1:").replace(/\/+$/, "");
 }
 
-/** Where a gateway prints its version: its root. */
-export const gatewayVersionPage = (origin: string): string => `${new URL(origin).origin}/`;
+/** Where a gateway prints its version: its root, after the origin gatewayUrl gives. */
+export const gatewayVersionPage = (origin: string): string => `${origin}/`;
 
 /**
  * What a Worker's page says it runs, from its first line, which is untrusted: the version in
@@ -194,7 +194,7 @@ export function relayDialHints(relay: string, timeoutMs = CHECK_MS): RelayHints 
 }
 
 /** relayDialHints for the relay built into cns. A relay CNS_RELAY names is a developer's own, and gets none. */
-export const builtInRelayHint = /* @__PURE__ */ relayDialHints(DEFAULT_RELAY);
+export const builtInRelayHint = relayDialHints(DEFAULT_RELAY);
 
 /** `message` with a hint after it, as one sentence follows another. */
 export function withHint(message: string, hint: string): string {
