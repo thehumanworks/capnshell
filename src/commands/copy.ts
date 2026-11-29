@@ -4,7 +4,7 @@ import path from "node:path";
 import type { RemoteFiles } from "../console.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import {
-  hashFile, inTheWay, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
+  hashFile, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "../files.js";
 import { explainDenial } from "../peers.js";
 import { MAX_WRITE_BYTES, type ShellInfo } from "../shell.js";
@@ -109,11 +109,14 @@ export { partName };
 const PART = /^\..+\.cns-part$/;
 
 /**
- * Open a partial copy: never through a link, and only a file this user owns and that has no other name,
- * so a file someone else put there in a shared folder is not written to. It is created only from its
- * start, so one that went missing after it was checked is not made again with a hole.
+ * Open a partial copy: never through a link, and only one this opening creates, or with no other name
+ * and this user's (openRegular), so a file someone else put there in a shared folder is not written
+ * to. It is created only from its start, so one that went missing after it was checked is not made
+ * again with a hole.
  */
-const openPart = (file: string, mode: number, at: number) => openRegular(file, constants.O_RDWR | (at ? 0 : constants.O_CREAT), { mode: (mode | 0o200) & 0o777, own: true, refused: () => inTheWay(file) });
+const openPart = (file: string, mode: number, at: number) => openRegular(file, constants.O_RDWR | (at ? 0 : constants.O_CREAT), {
+  mode: (mode | 0o200) & 0o777, own: true, refused: () => new NoPart(`${file} is not a file of this user's`),
+});
 
 /** This device's files, as this process sees them. */
 export function localSide(): Side {
@@ -178,7 +181,9 @@ export function localSide(): Side {
               const existing = await lstat(partOf).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
               await handle.chmod(existing?.isFile() ? existing.mode & 0o777 : written.mode & mode & 0o777);
               const named = await lstat(file);
-              if (named.dev !== written.dev || named.ino !== written.ino) throw inTheWay(file);
+              if (named.dev !== written.dev || named.ino !== written.ino) {
+                throw new Error(`${file} was replaced while the copy was written to it, so it was not put in place. Run the same cns cp again.`);
+              }
             } finally {
               await handle.close();
             }
@@ -227,6 +232,10 @@ export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellI
   const call = async <T>(operation: () => Promise<T>): Promise<T> => {
     try { return await operation(); } catch (error) { throw explained(error, device); }
   };
+  /** A partial copy the device will not write to or rename, as another user's: its file is written in place instead. */
+  const theirs = (file: string, error: unknown) => errorMessage(error).startsWith(`${file} is in the way of the partial copy`)
+    ? new NoPart(`${device}:${file} is not a file of this user's`, { cause: error })
+    : error;
   const parts: Pick<Side, "partFor" | "hash"> = !continuesCopies(info) ? {} : {
     async partFor(file) {
       let found;
@@ -271,7 +280,8 @@ export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellI
           const first = !started && !at;
           started = true;
           return call(async () => {
-            await files.writeFileAt(file, data, first ? { offset: 0, truncate: true, mode: partOf ? (mode | 0o200) & 0o777 : mode, ...part } : { offset, ...part });
+            try { await files.writeFileAt(file, data, first ? { offset: 0, truncate: true, mode: partOf ? (mode | 0o200) & 0o777 : mode, ...part } : { offset, ...part }); }
+            catch (error) { throw partOf ? theirs(file, error) : error; }
           });
         },
         async close() {},
@@ -280,6 +290,7 @@ export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellI
             try { await call(async () => { await files.renameFile(file, partOf, { size, mode }); }); }
             catch (error) {
               if (error instanceof LinkLost || /^Permission denied/.test(errorMessage(error))) throw error;
+              if (theirs(file, error) instanceof NoPart) throw theirs(file, error);
               throw new Error(`Cannot put the copy in place at ${device}:${partOf}: ${errorMessage(error)}`, { cause: error });
             }
           },
@@ -294,6 +305,14 @@ export class LinkLost extends Error {
   constructor(message: string, readonly again: () => Promise<void>) {
     super(message);
     this.name = "LinkLost";
+  }
+}
+
+/** No partial copy can be made or used for a file, for the reason the message gives: copyFile writes the file in place. */
+export class NoPart extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "NoPart";
   }
 }
 
@@ -544,7 +563,7 @@ async function transfer(from: Side, source: string, to: Side, file: string, mode
  * confirmed if the source's size and modification time are unchanged and the destination still
  * holds that part; otherwise the file starts over.
  */
-async function copyFile(from: Side, source: string, described: Described, to: Side, target: string, { progress, parts }: CopyOptions) {
+async function copyFile(from: Side, source: string, described: Described, to: Side, target: string, { progress, parts, note }: CopyOptions) {
   let part = to.partFor ? await relinked(() => to.partFor!(target)) : undefined;
   let into = part ?? target;
   let done = part ? await relinked(() => continuable(from, source, described.size, to, part!)) : 0;
@@ -560,6 +579,16 @@ async function copyFile(from: Side, source: string, described: Described, to: Si
       if (part && !done && /^(EACCES|EPERM)\b/.test(errorMessage(error))) {
         part = undefined;
         into = target;
+        continue;
+      }
+      // A partial copy that is not this user's, as another's in a shared folder: the same, and said.
+      if (part && error instanceof NoPart) {
+        note?.(`${to.prefix}${target} is written in place, so if this copy stops it starts over: ${error.message}`);
+        parts?.delete(`${to.prefix}${part}`);
+        progress?.kept(-done);
+        part = undefined;
+        into = target;
+        done = 0;
         continue;
       }
       if (!(error instanceof LinkLost)) throw error;
@@ -601,6 +630,8 @@ export interface CopyOptions {
   progress?: CopyProgress;
   /** The partial copies that hold some of this copy and are not in place yet, by path with their side's prefix. */
   parts?: Set<string>;
+  /** Told what the person should know of how a file is copied, such as that it is written in place. */
+  note?: (message: string) => void;
 }
 
 /**

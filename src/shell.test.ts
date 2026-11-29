@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import { chmod, chown, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { Terminal as Screen } from "@xterm/headless";
-import { globFiles, partName } from "./files.js";
+import { globFiles, openRegular, partName } from "./files.js";
 import {
   FINISHED_SESSION_MS, MAX_EXEC_CHUNK_BYTES, MAX_FILE_CHUNK_BYTES, MAX_FORKS, MAX_NAMED_PTYS, MAX_OUTPUT_BYTES, MAX_PTY_BACKLOG_BYTES, MAX_PTY_INPUT_BYTES, MAX_SCREEN_HISTORY,
   MAX_TIMEOUT_MS, MAX_WRITE_BYTES, HANDLES_REVOKED, PtyRegistry, ShellApi, type ExecInput, type ExecSink, type PtyExit,
@@ -531,7 +532,7 @@ test("a partial copy is never written or renamed through a link, nor when it has
   const target = path.join(dir, "x");
   const part = path.join(dir, partName("x"));
   await symlink("victim", part);
-  const inTheWay = `${part} is in the way of the partial copy: it is not a file of this user's. Remove it and run the same cns cp again.`;
+  const inTheWay = `${part} is in the way of the partial copy: it is not a file of this user's.`;
   await assert.rejects(api.writeFileAt(part, new TextEncoder().encode("evil"), { offset: 0, truncate: true, part: true }), { message: inTheWay });
   await assert.rejects(api.renameFile(part, target), { message: inTheWay });
   await rm(part);
@@ -545,6 +546,42 @@ test("a partial copy is never written or renamed through a link, nor when it has
   await symlink("victim", target);
   await assert.rejects(api.renameFile(part, target), { message: `Cannot replace ${target}: it is a link.` });
   assert.equal(await readFile(victim, "utf8"), "precious");
+});
+
+test("a partial copy is one the call creates, or this user's or its folder owner's, never another user's", { skip: windows || process.geteuid?.() !== 0 }, async (t) => {
+  // Root gives files to nobody (65534) here, as another user's would be.
+  const api = apiFor(t);
+  const dir = await temporaryDirectory(t);
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const refused = () => new Error("refused");
+  // Another user's, in a folder that is not theirs, as in /tmp: not written to, nor put in place.
+  const theirs = path.join(dir, partName("theirs"));
+  await writeFile(theirs, "theirs");
+  await chown(theirs, 65534, 65534);
+  const inTheWay = `${theirs} is in the way of the partial copy: it is not a file of this user's.`;
+  await assert.rejects(api.writeFileAt(theirs, encode("x"), { offset: 0, truncate: true, part: true }), { message: inTheWay });
+  await assert.rejects(api.writeFileAt(theirs, encode("x"), { offset: 6, part: true }), { message: inTheWay });
+  await assert.rejects(api.renameFile(theirs, path.join(dir, "theirs")), { message: inTheWay });
+  assert.equal(await readFile(theirs, "utf8"), "theirs");
+  // In their folder, this user's own is written to.
+  const elsewhere = path.join(dir, "elsewhere");
+  await mkdir(elsewhere);
+  await chown(elsewhere, 65534, 65534);
+  const ours = path.join(elsewhere, partName("ours"));
+  await writeFile(ours, "ours");
+  await api.writeFileAt(ours, encode("!"), { offset: 4, part: true });
+  assert.equal(await readFile(ours, "utf8"), "ours!");
+  // So is the folder owner's, who may replace anything in it anyway, as a file system that gives every file one owner shows them.
+  const mapped = path.join(elsewhere, partName("mapped"));
+  await writeFile(mapped, "mapped");
+  await chown(mapped, 65534, 65534);
+  await api.writeFileAt(mapped, encode("!"), { offset: 6, part: true });
+  await api.renameFile(mapped, path.join(elsewhere, "mapped"));
+  assert.equal(await readFile(path.join(elsewhere, "mapped"), "utf8"), "mapped!");
+  // One the call creates is its own, whoever the file system says owns it, here as if not this user (12345).
+  const fresh = path.join(elsewhere, partName("fresh"));
+  await (await openRegular(fresh, constants.O_RDWR | constants.O_CREAT, { own: true, uid: 12345, refused })).close();
+  await assert.rejects(openRegular(fresh, constants.O_RDWR | constants.O_CREAT, { own: true, uid: 12345, refused }), { message: "refused" });
 });
 
 test("reports signal numbers from the executing operating system", { skip: windows }, async (t) => {

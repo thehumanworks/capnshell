@@ -29,8 +29,9 @@ const writeAtOptionsSchema = z.strictObject({
   /** Permission bits for a file this call creates, less the umask; an existing file keeps its own. */
   mode: z.int().min(0).max(0o777).optional(),
   /**
-   * The file is a partial copy (cns cp): never written through a link, and only a regular file this
-   * user owns with no other name, which renameFile then puts in place.
+   * The file is a partial copy (cns cp): never written through a link, and only a regular file with
+   * no other name that this call creates, or that is this user's or its folder owner's (openRegular),
+   * which renameFile then puts in place.
    */
   part: z.boolean().default(false),
 });
@@ -102,18 +103,25 @@ export function partName(name: string): string {
   return `.${Buffer.byteLength(name) <= 200 ? name : createHash("sha256").update(name).digest("hex").slice(0, 40)}.cns-part`;
 }
 
-/** Why a partial copy's name is not written to. */
-export const inTheWay = (file: string) => new Error(`${file} is in the way of the partial copy: it is not a file of this user's. Remove it and run the same cns cp again.`);
+/** Why a partial copy's name is not written to. cns cp then writes its file in place. */
+export const inTheWay = (file: string) => new Error(`${file} is in the way of the partial copy: it is not a file of this user's.`);
 
 export interface OpenRegularOptions {
   /** Permission bits for a file `flags` creates, less the umask. */
   mode?: number;
-  /** Only a file this user owns and that has no other name, so one someone else put there is not written to. */
+  /**
+   * Only a file with no other name that this call creates, or that is this user's or its folder
+   * owner's, who may replace anything in the folder anyway: so a file another user put in a shared
+   * folder such as /tmp is not written to. A file system that gives every file one owner, as FAT,
+   * exFAT, NTFS or sshfs mounts can, gives a file and its folder the same one.
+   */
   own?: boolean;
   /** The error for a file that is not one to open. */
   refused: () => Error;
   /** O_NOFOLLOW, or 0 where there is none (Windows), for tests. */
   noFollow?: number;
+  /** This process's effective user, who creates files, for tests. */
+  uid?: number;
 }
 
 /**
@@ -121,18 +129,29 @@ export interface OpenRegularOptions {
  * O_NOFOLLOW (Windows), what is at the path is looked at first, and the file opened must be that one.
  * `flags` should not hold O_TRUNC, which would empty a file before it is checked.
  */
-export async function openRegular(file: string, flags: number, { mode = 0o666, own = false, refused, noFollow = NO_FOLLOW }: OpenRegularOptions): Promise<FileHandle> {
+export async function openRegular(file: string, flags: number, { mode = 0o666, own = false, refused, noFollow = NO_FOLLOW, uid = process.geteuid?.() }: OpenRegularOptions): Promise<FileHandle> {
   const before = noFollow ? undefined : await lstat(file).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
-  let handle: FileHandle;
+  const code = (error: unknown) => error instanceof Error && "code" in error ? error.code : undefined;
   // Without blocking, so that a pipe with no writer is refused rather than waited on.
-  try { handle = await open(file, flags | noFollow | (constants.O_NONBLOCK ?? 0), mode); }
-  catch (error) { throw error instanceof Error && "code" in error && (error.code === "ELOOP" || error.code === "EMLINK") ? refused() : error; }
+  const opening = (how: number) => open(file, how | noFollow | (constants.O_NONBLOCK ?? 0), mode)
+    .catch((error: unknown) => { throw code(error) === "ELOOP" || code(error) === "EMLINK" ? refused() : error; });
+  // A file this call creates is its own, whoever the file system says owns it. One already there
+  // is opened without O_CREAT, so nothing is created through a link that appears meanwhile.
+  const creates = (flags & constants.O_CREAT) !== 0;
+  let created = creates;
+  let handle: FileHandle;
+  try {
+    handle = await opening(creates ? flags | constants.O_EXCL : flags);
+  } catch (error) {
+    if (!creates || code(error) !== "EEXIST") throw error;
+    created = false;
+    handle = await opening(flags & ~constants.O_CREAT);
+  }
   try {
     const found = await handle.stat();
-    // Its owner is who created it: this process's effective user.
-    const uid = process.geteuid?.();
     const another = before !== undefined && (before.dev !== found.dev || before.ino !== found.ino);
-    if (!found.isFile() || another || (own && (found.nlink > 1 || (uid !== undefined && found.uid !== uid)))) throw refused();
+    const theirs = async () => !created && uid !== undefined && found.uid !== uid && found.uid !== (await stat(path.dirname(file))).uid;
+    if (!found.isFile() || another || (own && (found.nlink > 1 || await theirs()))) throw refused();
     return handle;
   } catch (error) {
     await handle.close();

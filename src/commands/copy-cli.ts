@@ -158,6 +158,7 @@ export async function runCopy(config: PeerConfig): Promise<number> {
     const skipped = await copy(from, source.path, to, destination.path, {
       recursive, progress: meter, parts,
       skipped: (entry, reason) => say(`skipped ${strictlyPrintable(entry)}: ${reason}`),
+      note: (message) => say(strictlyPrintable(message)),
     });
     meter?.end();
     return skipped ? 1 : 0;

@@ -542,7 +542,7 @@ test("a partial copy is put in place only when it is the file this copy wrote, a
   await writeFile(other, bytes);
   const part = path.join(here, partName("other.bin"));
   await assert.rejects(copy(reading(async () => { await writeFile(`${part}.new`, Buffer.alloc(bytes.length)); await rename(`${part}.new`, part); }), other, localSide(), here),
-    /is in the way of the partial copy/);
+    { message: `${part} was replaced while the copy was written to it, so it was not put in place. Run the same cns cp again.` });
   assert.equal((await readdir(here)).includes("other.bin"), false);
   // An earlier partial copy that goes missing after it was checked is not made again from partway, with a hole.
   const gone = path.join(there, "gone.bin");
@@ -582,18 +582,43 @@ test("a file in a folder where no partial copy can be made is written in place",
   }
 });
 
-test("a partial file that is a link, or not this user's, is never written through", { skip: !posix }, async () => {
+test("a partial file that is a link, or not this user's, is never written through: its file is written in place, as said", { skip: !posix }, async () => {
   const here = await folder();
   const home = await folder();
-  await writeFile(path.join(home, "big.bin"), randomBytes(MiB));
+  const bytes = randomBytes(MiB);
+  await writeFile(path.join(home, "big.bin"), bytes);
   await writeFile(path.join(here, "victim"), "precious");
-  await symlink("victim", path.join(here, partName("big.bin")));
-  const device = studio(home);
+  const part = path.join(here, partName("big.bin"));
+  await symlink("victim", part);
+  const device = studio(home, { continues: true });
   const from = await relinkingSide("studio", device.connect, device.relink);
+  const notes: string[] = [];
+  const parts = new Set<string>();
   try {
-    await assert.rejects(copy(from, "big.bin", localSide(), here), /is in the way of the partial copy: it is not a file of this user's\. Remove it and run the same cns cp again\./);
+    await copy(from, "big.bin", localSide(), here, { note: (message) => notes.push(message), parts });
   } finally { from.close(); }
+  assert.deepEqual(await readFile(path.join(here, "big.bin")), bytes);
   assert.equal(await readFile(path.join(here, "victim"), "utf8"), "precious");
+  assert.equal((await lstat(part)).isSymbolicLink(), true);
+  assert.deepEqual(notes, [`${path.join(here, "big.bin")} is written in place, so if this copy stops it starts over: ${part} is not a file of this user's`]);
+  assert.deepEqual([...parts], []);
+  // On a device, another user's in a shared folder (as root, nobody's), even one that holds the source's start.
+  if (process.geteuid?.() !== 0) return;
+  await writeFile(path.join(here, "shared.bin"), bytes);
+  const theirs = path.join(home, partName("shared.bin"));
+  await writeFile(theirs, bytes.subarray(0, 1000));
+  await chown(theirs, 65534, 65534);
+  const to = studio(home, { continues: true });
+  const into = await relinkingSide("studio", to.connect, to.relink);
+  notes.length = 0;
+  try {
+    await copy(localSide(), path.join(here, "shared.bin"), into, "", { note: (message) => notes.push(message) });
+  } finally { into.close(); }
+  assert.deepEqual(await readFile(path.join(home, "shared.bin")), bytes);
+  assert.equal((await readFile(theirs)).length, 1000);
+  assert.deepEqual(notes, [`studio:${path.join(home, "shared.bin")} is written in place, so if this copy stops it starts over: studio:${theirs} is not a file of this user's`]);
+  const writes = to.calls.filter((call) => call.call === "writeFileAt").map(({ file, offset, part: partial }) => ({ file: path.basename(file), offset, partial }));
+  assert.deepEqual(writes, [{ file: partName("shared.bin"), offset: 1000, partial: true }, { file: "shared.bin", offset: 0, partial: undefined }]);
 });
 
 test("without O_NOFOLLOW, a link is seen before it is opened; on Windows, a rename refused as busy is tried again", { skip: !posix }, async () => {
