@@ -495,7 +495,7 @@ test("a lost device the gateway cannot be asked about is reported as not used, u
   const fp = "aaaa-bbbb-cccc-dddd-eeee-ffff";
   const later = `Later, run: cns peer remove --fingerprint ${fp} --everywhere`;
   // Said whatever the gateway answered: a lost owner the gateway never paired can still approve connectors.
-  const owners = "; if it was one of the gateway's owners too, it can still approve connectors until its key is out of OWNER_KEYS (cd gateway && npx wrangler secret put OWNER_KEYS); cns gateway grants lists the connectors, and cns gateway revoke ID stops one";
+  const owners = "; if it was one of the gateway's owners too, it can still approve connectors until its key is out of OWNER_KEYS (cd gateway && npx wrangler@4.151.3 secret put OWNER_KEYS); cns gateway grants lists the connectors, and cns gateway revoke ID stops one";
   let asked = 0;
   const answering = (status: number, body: string) => {
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => { asked++; return new Response(body, { status, headers: { "Content-Type": "application/json" } }); } });

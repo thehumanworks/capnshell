@@ -1,6 +1,7 @@
 import { isPrivateAddress } from "./addresses.js";
 import { isRelayAddress } from "./relay-hub.js";
 import { describeVersion } from "./version.js";
+import { describeWorker, redeployAdvice, type WorkerCheck } from "./worker-versions.js";
 
 /** What `cns doctor` with no argument found out about this device, gathered before judging it. */
 export interface SelfFacts {
@@ -27,6 +28,8 @@ export interface SelfFacts {
   lingering?: boolean | undefined;
   /** Each cns a shell here finds on PATH, in order, one path per file. */
   onPath?: string[];
+  /** The relay and gateway Workers this device uses, and the version each runs (checkWorkers). */
+  workers?: WorkerCheck[];
 }
 
 /** The cns in a nix profile's bin directory, as nix profile install puts it there. */
@@ -45,6 +48,8 @@ export interface SelfReport {
   /** Whether a device on another network has an address here it could reach: a public direct address or a registered relay that is not private. */
   reachableBeyondNetwork: boolean;
   paired: number;
+  /** The relay and gateway Workers checked: `older` is a warning, `not checked` only a note. */
+  workers: WorkerCheck[];
   /** Problems that stop paired devices from reaching this one. */
   problems: string[];
   /** Things that work, but maybe not the way the person expects. */
@@ -127,6 +132,10 @@ export function selfCheck(facts: SelfFacts): { report: SelfReport; lines: string
       : "Every address here is private and the relay is off, so only devices on this network can reach this one. Unset CNS_RELAY and run cns daemon restart.");
   }
   lines.push(`Paired:    ${facts.paired} device${facts.paired === 1 ? "" : "s"}`);
+  // A Worker older than this cns needs is a warning; one not checked, as offline or another relay, is a note that changes nothing.
+  const workers = facts.workers ?? [];
+  if (workers.length) lines.push("Workers:", ...workers.map((check) => `  ${describeWorker(check)}`));
+  for (const check of workers) if (check.result === "older") warnings.push(redeployAdvice(check));
 
   if (facts.lingering === false) {
     warnings.push("systemd stops user services when you log out, so the daemon stops with your last session. To keep it running without a login, run: loginctl enable-linger");
@@ -143,7 +152,7 @@ export function selfCheck(facts: SelfFacts): { report: SelfReport; lines: string
   if (!problems.length) lines.push(warnings.length ? "Ready for paired devices, with the warnings above." : "Ready for paired devices.");
 
   return {
-    report: { version: facts.self.version, identity, daemon: reportDaemon, relay, addresses, reachableBeyondNetwork, paired: facts.paired, problems, warnings },
+    report: { version: facts.self.version, identity, daemon: reportDaemon, relay, addresses, reachableBeyondNetwork, paired: facts.paired, workers, problems, warnings },
     lines,
     exitCode,
   };

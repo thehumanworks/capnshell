@@ -78,13 +78,13 @@ test("approving all tools at a gateway deployed before the skill tools grants wh
   assert.equal(gateway.approvals.length, 1);
   assert.equal("tools" in gateway.approvals[0]!, false, "all tools is left to the gateway, which knows its own");
   assert.match(err, /Tools: {11}all the gateway has\n/);
-  assert.match(err, new RegExp(`The gateway runs a cns too old to report its version, not this cns's ${CNS_VERSION.replaceAll(".", "\\.")}, so it may lack tools this cns has\\. Redeploy it from this release: cd gateway && npx wrangler deploy`));
+  assert.match(err, new RegExp(`The gateway runs a cns too old to report its version, not this cns's ${CNS_VERSION.replaceAll(".", "\\.")}, so it may lack tools this cns has\\. Redeploy it from this release: cd gateway && npx wrangler@4\\.151\\.3 deploy`));
 });
 
 test("a tool an old gateway refuses at approval comes back as what to do, not as an unknown tool", async (t) => {
   const gateway = await fakeGateway(t, { root: "cns gateway 2.2.0" });
   await assert.rejects(capture(() => approve("ABCD-EFGH", { url: gateway.url, yes: true, tools: "read" })),
-    /^Error: The gateway has no tool list_skills\. The gateway runs cns 2\.2\.0, not this cns's [\d.]+, so it may lack tools this cns has\. Redeploy it from this release: cd gateway && npx wrangler deploy \(gateway\/README\.md\)\. Or approve with --tools naming tools it has\.$/);
+    /^Error: The gateway has no tool list_skills\. The gateway runs cns 2\.2\.0, not this cns's [\d.]+, so it may lack tools this cns has\. Redeploy it from this release: cd gateway && npx wrangler@4\.151\.3 deploy \(gateway\/README\.md\)\. Or approve with --tools naming tools it has\.$/);
   assert.equal(gateway.approvals.length, 0);
 });
 
