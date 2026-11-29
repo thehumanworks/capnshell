@@ -518,6 +518,23 @@ function reading(during: (file: string) => Promise<void>): Side {
   };
 }
 
+test("a partial copy that could not be hashed, as one that took too long, is copied again from the start, as said", async () => {
+  const here = await folder();
+  const there = await folder();
+  const bytes = randomBytes(2 * MiB);
+  await writeFile(path.join(there, "big.bin"), bytes);
+  await writeFile(path.join(here, partName("big.bin")), bytes.subarray(0, MiB));
+  const slow = `Hashing ${path.join(here, partName("big.bin"))} took longer than 10 minutes, so it was stopped.`;
+  const tooSlow: Side = { ...localSide(), hash: () => Promise.reject(new Error(slow)) };
+  const notes: string[] = [];
+  const { seen, progress } = recorder();
+  await copy(localSide(), path.join(there, "big.bin"), tooSlow, here, { note: (message) => { notes.push(message); }, progress });
+  assert.deepEqual(await readFile(path.join(here, "big.bin")), bytes);
+  assert.deepEqual(notes, [`${path.join(here, "big.bin")} is copied from the start, as its partial copy could not be checked against its source: ${slow}`]);
+  assert.deepEqual(seen.kept, []);
+  assert.equal(seen.moved, bytes.length);
+});
+
 test("a partial copy is put in place only when it is the file this copy wrote, at the size its source had", async () => {
   const here = await folder();
   const there = await folder();

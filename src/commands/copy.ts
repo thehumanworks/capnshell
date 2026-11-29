@@ -498,15 +498,20 @@ export interface CopyProgress {
 }
 
 /**
- * The SHA-256 of the first `length` bytes of `file` on `side`, worked out on the device that holds
- * them, never by reading them across a link; undefined when it is shorter, cannot be hashed there,
- * or could not be.
+ * Whether `file` on `to` starts with the `length` bytes that `source` on `from` does, each hashed
+ * on the device that holds it, never by reading it across a link. Not when either is shorter or
+ * cannot be hashed there, as on an older device; a failure to hash, as one that took too long, is
+ * told to `failed`.
  */
-async function hashOf(side: Side, file: string, length: number): Promise<string | undefined> {
-  try { return await side.hash?.(file, length); }
-  catch (error) {
+async function matches(from: Side, source: string, to: Side, file: string, length: number, failed: (reason: string) => void): Promise<boolean> {
+  try {
+    const [held, original] = await Promise.all([to.hash?.(file, length), from.hash?.(source, length)]);
+    return held !== undefined && held === original;
+  } catch (error) {
     if (error instanceof LinkLost) throw error;
-    return undefined;
+    // One that is a link, or not a file, is no partial copy to continue, and copyFile says what it does instead.
+    if (!/: it is a link, or not a regular file\.$/.test(errorMessage(error))) failed(errorMessage(error));
+    return false;
   }
 }
 
@@ -514,11 +519,10 @@ async function hashOf(side: Side, file: string, length: number): Promise<string 
  * How much of an earlier copy's partial file to keep: all of it when it hashes as the source's
  * start does, else none, as when a device cannot hash files.
  */
-async function continuable(from: Side, source: string, size: number, to: Side, part: string): Promise<number> {
+async function continuable(from: Side, source: string, size: number, to: Side, part: string, failed: (reason: string) => void): Promise<number> {
   const held = await to.stat(part);
   if (held?.kind !== "file" || !held.size || held.size > size) return 0;
-  const [kept, original] = await Promise.all([hashOf(to, part, held.size), hashOf(from, source, held.size)]);
-  return kept !== undefined && kept === original ? held.size : 0;
+  return await matches(from, source, to, part, held.size, failed) ? held.size : 0;
 }
 
 /**
@@ -572,7 +576,8 @@ async function transfer(from: Side, source: string, to: Side, file: string, mode
 async function copyFile(from: Side, source: string, described: Described, to: Side, target: string, { progress, parts, note }: CopyOptions) {
   let part = to.partFor ? await relinked(() => to.partFor!(target)) : undefined;
   let into = part ?? target;
-  let done = part ? await relinked(() => continuable(from, source, described.size, to, part!)) : 0;
+  const unchecked = (reason: string) => note?.(`${to.prefix}${target} is copied from the start, as its partial copy could not be checked against its source: ${reason}`);
+  let done = part ? await relinked(() => continuable(from, source, described.size, to, part!, unchecked)) : 0;
   const holds = () => { if (part) parts?.add(`${to.prefix}${part}`); };
   if (done) holds();
   progress?.kept(done);

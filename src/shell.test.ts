@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { Terminal as Screen } from "@xterm/headless";
-import { globFiles, openRegular, partName } from "./files.js";
+import { globFiles, hashFile, openRegular, partName } from "./files.js";
 import {
   FINISHED_SESSION_MS, MAX_EXEC_CHUNK_BYTES, MAX_FILE_CHUNK_BYTES, MAX_FORKS, MAX_NAMED_PTYS, MAX_OUTPUT_BYTES, MAX_PTY_BACKLOG_BYTES, MAX_PTY_INPUT_BYTES, MAX_SCREEN_HISTORY,
   MAX_TIMEOUT_MS, MAX_WRITE_BYTES, HANDLES_REVOKED, PtyRegistry, ShellApi, type ExecInput, type ExecSink, type PtyExit,
@@ -445,6 +445,28 @@ test("hashFile hashes a regular file here, all of it or its start, and refuses a
     assert.equal(spawnSync("mkfifo", [path.join(dir, "pipe")]).status, 0);
     await assert.rejects(api.hashFile(path.join(dir, "pipe")), /it is a link, or not a regular file/);
   }
+});
+
+test("hashFile hashes one file at a time in a session, and stops when the session closes or after its time limit", async (t) => {
+  const api = apiFor(t);
+  const dir = await temporaryDirectory(t);
+  const big = path.join(dir, "big.bin");
+  const small = path.join(dir, "small.bin");
+  await writeFile(big, Buffer.alloc(8 * MAX_FILE_CHUNK_BYTES, 1));
+  await writeFile(small, "s");
+  // A second hash waits for the first, though it is far shorter.
+  const order: string[] = [];
+  await Promise.all([api.hashFile(big).then(() => order.push("big")), api.hashFile(small).then(() => order.push("small"))]);
+  assert.deepEqual(order, ["big", "small"]);
+  // A hash ends once nobody waits for it, as does one waiting its turn.
+  const running = api.hashFile(big);
+  const waiting = api.hashFile(small);
+  api[Symbol.dispose]();
+  await assert.rejects(running, { message: "This shell session is closed." });
+  await assert.rejects(waiting, { message: "This shell session is closed." });
+  // And once it has taken longer than its 10 minutes: here each part seems to take 6 to read.
+  let clock = 0;
+  await assert.rejects(hashFile(big, undefined, { now: () => clock += 6 * 60_000 }), { message: `Hashing ${big} took longer than 10 minutes, so it was stopped.` });
 });
 
 test("renameFile puts a partial copy in place beside its file and nowhere else, synced, sized and with the file's permissions", async (t) => {

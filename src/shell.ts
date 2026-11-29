@@ -122,6 +122,8 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
   #handles = new HandleScope();
   #registry: H;
   #closed = false;
+  /** The last hashFile call: each waits for the one before, so a session reads one file at a time to hash it. */
+  #hashing: Promise<unknown> = Promise.resolve();
   #released = Promise.withResolvers<void>();
   /** Set on forks, which close with their parent and cannot fork again. */
   #onClose?: () => void;
@@ -343,10 +345,12 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
     return writeFileAt(path, data, options);
   }
 
-  /** The SHA-256 of a regular file's first `length` bytes, or all of it, worked out here. */
+  /** The SHA-256 of a regular file's first `length` bytes, or all of it, worked out here, one file at a time. */
   async hashFile(path: string, length?: number) {
     if (this.#closed) throw new Error("This shell session is closed.");
-    return hashFile(path, length);
+    const turn = this.#hashing.then(() => hashFile(path, length, { stopped: () => this.#closed }));
+    this.#hashing = turn.catch(() => {});
+    return turn;
   }
 
   /** Put a partial copy, written with writeFileAt's `part`, in place over the file beside it it is named for. */
