@@ -12,7 +12,16 @@ import { overLink } from "./link-loop.js";
 export const PROXY_PORT = 1080;
 /** How long a client has to send its SOCKS greeting and request. */
 export const REQUEST_MS = 10_000;
-const networksSchema = z.array(z.string().max(64)).max(64);
+/** Networks cns proxy names when it starts at most. */
+const SHOWN = 64;
+const networksSchema = z.array(z.string().max(64)).max(SHOWN);
+
+/** The device's local networks, as cns proxy names them when it starts: the first SHOWN, and how many more. */
+export function networksText(got: unknown): string {
+  const networks = networksSchema.parse(Array.isArray(got) ? got.slice(0, SHOWN) : got);
+  const more = Array.isArray(got) && got.length > SHOWN ? ` and ${got.length - SHOWN} more` : "";
+  return networks.length ? `${networks.join(", ")}${more}` : "none now";
+}
 
 /** What a failure to reach the device's proxy means, or undefined when it is worth trying again. */
 export const proxyFailure = (error: unknown, device: string, first: boolean) => linkFailure(error, device, first, "use its local networks", "proxy");
@@ -87,15 +96,14 @@ export async function proxy(name: string, options: { local?: string }): Promise<
     instead: (other) => `cns proxy ${name} --local ${other}`,
     async open(remote: RpcStub<ShellApi>, first) {
       let handle: RpcStub<NetworkProxy> | undefined;
-      let networks: string[];
+      let list: string;
       try {
         handle = await remote.proxy() as unknown as RpcStub<NetworkProxy>;
-        networks = networksSchema.parse(await handle.networks());
+        list = networksText(await handle.networks());
       } catch (error) {
         handle?.[Symbol.dispose]();
         throw proxyFailure(error, name, first) ?? new Error(`${name}: ${errorMessage(error)}`, { cause: error });
       }
-      const list = networks.length ? networks.join(", ") : "none now";
       return {
         handle,
         line: (via) => first ? `SOCKS5 proxy on 127.0.0.1:${local} to ${name}'s local networks (${list}), via ${via} (Ctrl-C stops)` : `reconnected to ${name} via ${via}; its local networks: ${list}`,

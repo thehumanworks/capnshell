@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import { MessageChannel } from "node:worker_threads";
 import { newMessagePortRpcSession, RpcTarget, type RpcStub } from "capnweb";
 import type { AuditEntry } from "./audit.js";
-import { handshake, proxyFailure, replyFor } from "./commands/proxy.js";
+import { handshake, networksText, proxyFailure, replyFor } from "./commands/proxy.js";
 import { dialFailure, MAX_ADDRESSES, MAX_DESTINATIONS, MAX_FORWARD_CONNECTIONS, MAX_FORWARDS, NetworkProxy, PortForward, type ForwardSink, type Reach } from "./forward.js";
 import { GrantedShell, type GrantHolder } from "./granted-shell.js";
 import type { Interfaces } from "./local-networks.js";
@@ -163,6 +163,19 @@ test("a name that did not resolve in time keeps its place until its lookup ends:
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(await echoed((given) => proxy.connect("nas.lan", port, given)), "hello");
   for (const end of ends) end();
+});
+
+test("a device with more local networks than cns proxy names, as with many Docker networks, names the first 64 and how many more", () => {
+  const bridges: Interfaces = Object.fromEntries(Array.from({ length: 70 }, (_, index) => [`br-${index}`, [card(`172.${16 + (index >> 4)}.${index & 15}.1/24`, "02:42:ac:11:00:01")]]));
+  const proxy = new NetworkProxy("bridges", () => undefined, undefined, { ...simulated(1).reach, interfaces: () => bridges });
+  const networks = proxy.networks();
+  proxy[Symbol.dispose]();
+  // The device still checks every one of them.
+  assert.equal(networks.length, 70);
+  assert.equal(networksText(networks), `${networks.slice(0, 64).join(", ")} and 6 more`);
+  assert.equal(networksText(networks.slice(0, 64)), networks.slice(0, 64).join(", "));
+  assert.equal(networksText([]), "none now");
+  assert.throws(() => networksText([7]));
 });
 
 test("a host that cannot be reached says why, and on macOS that the device may need Local Network access", () => {
