@@ -70,6 +70,14 @@ they print; where it is `cns daemon restart` and no named session would end,
   a restart (`daemon.keepsSessions` in `cns status --json`) is upgraded with them running.
   It skips one whose sessions would end, or too old to say; add `--end-sessions` only when
   the user agrees to end them.
+- A device can upgrade itself: `cns upgrade --auto status` there
+  (`cns run NAME -- cns upgrade --auto status`) says whether its daemon does, when it
+  checks next (once a day, between 03:00 and 05:00 its time) and how the last check went,
+  with what to run: skipped for open named sessions, left alone under Nix, or failed, as
+  with `mise not found` for a service whose `PATH` lacks mise.
+  `cns audit --peer "this device"` there lists each check, and the restart's own log is
+  `~/.cns/restart.log`. Turning it on or off (`cns upgrade --auto on`, or `off`) is the
+  user's choice for that device; ask first.
 
 ## Never
 
