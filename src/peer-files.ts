@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkConfigDirectory, checkPrivateDirectory, configDirectory, isPrivateFile, makePrivateDirectory } from "./config.js";
+import { retriesRenames } from "./files.js";
 
 // One private file per paired device, named by this user's alias for it. peers.ts reads
 // and writes the JSON records; this module only handles the files. Meshes (mesh.ts) keep
@@ -29,6 +30,66 @@ function syncDirectory(directory: string): void {
   } catch { /* Made, if less certain to survive a power loss. */ }
 }
 
+/**
+ * Rename `from` over `to`, as replaceFile (files.ts) does but synchronously: on Windows, where a
+ * virus scanner or indexer briefly holds a file just written, and under WSL (retriesRenames), a
+ * rename refused as busy or denied is tried a few more times over about a second and a half.
+ */
+export function renameRetrying(from: string, to: string, { windows = retriesRenames(), move = renameSync } = {}): void {
+  for (let wait = 50; ; wait *= 2) {
+    try { return move(from, to); }
+    catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (!windows || wait > 800 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw error;
+      // A synchronous write waits where it is.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    }
+  }
+}
+
+/**
+ * Write `content` to `target` whole or not at all: to a private temporary file beside it, whose
+ * name starts with a dot, which is synced and then renamed over `target` (renameRetrying), so a
+ * crash leaves either version whole. On Windows the file has its directory's ACL, as the
+ * daemon's state does.
+ */
+export function writeAtomically(target: string, content: string): void {
+  const directory = path.dirname(target);
+  const temporary = path.join(directory, `.${path.basename(target)}.${randomBytes(6).toString("hex")}.tmp`);
+  const fd = openSync(temporary, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, content);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    renameRetrying(temporary, target);
+    syncDirectory(directory);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+/**
+ * A private regular file's contents, opened without following a link or waiting (NO_WAIT);
+ * undefined when there is none. `what` names it in the error for a file that is not private, or
+ * holds more than `most` bytes, which is refused before it is read.
+ */
+export function readPrivateFile(target: string, what: string, most?: number): string | undefined {
+  let fd: number;
+  try { fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | NO_WAIT); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    const stats = fstatSync(fd);
+    if (!isPrivateFile(stats)) throw new Error(`${what} must be a private file owned by your user: ${target}`);
+    if (most !== undefined && stats.size > most) throw new Error(`${what} holds ${stats.size} bytes, more than the ${most} cns writes there at most: ${target}`);
+    return readFileSync(fd, "utf8");
+  } finally { closeSync(fd); }
+}
+
 /** A private directory under the configuration directory, holding one private file per name. */
 function privateFiles(directory: () => string, what: string) {
   /** The configuration directory and this one are private and on a trusted path. */
@@ -47,16 +108,12 @@ function privateFiles(directory: () => string, what: string) {
   /** A file's contents, which must be a private regular file; undefined when there is none. Opened without waiting (NO_WAIT). */
   const read = (name: string): string | undefined => {
     const target = file(name);
-    let fd: number;
-    try { checkDirectories(); fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | NO_WAIT); }
+    try { checkDirectories(); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
     }
-    try {
-      if (!isPrivateFile(fstatSync(fd))) throw new Error(`A saved ${what} must be a private file owned by your user: ${target}`);
-      return readFileSync(fd, "utf8");
-    } finally { closeSync(fd); }
+    return readPrivateFile(target, `A saved ${what}`);
   };
   /**
    * A file's contents without the private-file check, through a link too: a regular file of at
@@ -87,19 +144,7 @@ function privateFiles(directory: () => string, what: string) {
     rewrite(name: string, content: string): void {
       const target = file(name);
       if (read(name) === undefined) throw new Error(`Unknown ${what}: ${name}`);
-      const temporary = path.join(directory(), `.${name}.${randomBytes(6).toString("hex")}.tmp`);
-      const fd = openSync(temporary, "wx", 0o600);
-      try {
-        try {
-          writeFileSync(fd, content);
-          fsyncSync(fd);
-        } finally { closeSync(fd); }
-        renameSync(temporary, target);
-        syncDirectory(directory());
-      } catch (error) {
-        rmSync(temporary, { force: true });
-        throw error;
-      }
+      writeAtomically(target, content);
     },
     /** Whether any file, valid or not, is saved under this name. */
     exists(name: string): boolean {

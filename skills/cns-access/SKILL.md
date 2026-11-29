@@ -28,7 +28,7 @@ until a person on it paired with the other device, or joined a mesh, and chose w
 | `skills` | Read `~/.agents/skills` only, without hidden files. Not part of `all`. |
 | `sessions` | All of `sessions:list`, `sessions:create`, `sessions:view`, `sessions:control`, `sessions:kill` |
 | `all` | `shell`, `files` and `sessions` |
-| `port:N` | `cns forward` to port N on localhost only, such as `port:5432`. Not part of `all`, and given only on a direct pairing, never to a mesh. `shell` reaches every port. |
+| `port:N` | `cns forward` to port N on localhost only, such as `port:5432`, also one kept with `--keep`, which the device checks for each connection the same way. Not part of `all`, and given only on a direct pairing, never to a mesh. `shell` reaches every port. |
 | `proxy` | `cns proxy` to hosts on the device's private local networks (a NAS, a router's page), not the device itself beyond its port words, never a public address. Not part of `all`, and given only on a direct pairing, never to a mesh. `shell` allows it too. |
 
 A device may always view, type into and kill the sessions it started.

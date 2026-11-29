@@ -76,7 +76,7 @@ test("commands and options come from the program, without hidden ones", async ()
   assert.deepEqual(await at(["s"]), ["screen", "secret", "sessions", "shell", "skills", "status", "stop"]);
   assert.deepEqual(await at(["peer", "re"]), ["remove", "revoke"]);
   assert.deepEqual(await at(["cp", "-"]), ["--help", "--no-target-directory", "--no-wake", "--recursive"]);
-  assert.deepEqual(await at(["forward", "-"]), ["--device", "--help", "--local", "--no-wake"]);
+  assert.deepEqual(await at(["forward", "-"]), ["--device", "--help", "--json", "--keep", "--list", "--local", "--no-wake", "--state", "--stop"]);
   for (const command of ["run", "shell"]) assert.ok((await at([command, "--no"])).includes("--no-wake"), command);
   assert.deepEqual(await at(["-"]), ["--help", "--token-file", "--version"]);
   // The daemon's own options are hidden.
@@ -85,7 +85,7 @@ test("commands and options come from the program, without hidden ones", async ()
 });
 
 test("paired devices complete wherever a command names one", async () => {
-  for (const words of [["run", ""], ["shell", ""], ["sessions", ""], ["screen", ""], ["kill", ""], ["doctor", ""], ["upgrade", ""], ["wake", ""], ["mcp", ""], ["ui", ""], ["peer", "remove", ""], ["peer", "grant", ""], ["run", "--device", ""], ["wake", "studio", "--via", ""], ["audit", "--peer", ""], ["mesh", "join", "--via", ""], ["forward", ""], ["forward", "-D", ""], ["proxy", ""], ["proxy", "-D", ""]]) {
+  for (const words of [["run", ""], ["shell", ""], ["sessions", ""], ["screen", ""], ["kill", ""], ["doctor", ""], ["upgrade", ""], ["wake", ""], ["mcp", ""], ["ui", ""], ["peer", "remove", ""], ["peer", "grant", ""], ["run", "--device", ""], ["wake", "studio", "--via", ""], ["audit", "--peer", ""], ["mesh", "join", "--via", ""], ["forward", ""], ["forward", "-D", ""], ["forward", "--stop", ""], ["forward", "--keep", ""], ["proxy", ""], ["proxy", "-D", ""]]) {
     assert.deepEqual(await at(words), ["nas", "stash", "studio"], words.join(" "));
   }
   assert.deepEqual(await at(["run", "st"]), ["stash", "studio"]);
