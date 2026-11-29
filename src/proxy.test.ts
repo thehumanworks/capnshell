@@ -116,13 +116,16 @@ test("names resolve on the device, every address is checked, and the checked lit
   assert.deepEqual(await refusal(proxy.connect("localtest.me", 80, sink)), [REPLY.notAllowed, `it resolves to 127.0.0.1, ${itself}`]);
   // Numbers that glibc's and macOS's resolvers turn into 127.0.0.1. Windows' resolves none of them
   // (it asks DNS, which knows none), so it refuses them as unresolved; either way none is dialed.
+  // Only these, and localhost, ask this machine's resolver: every other name is simulated.
   const numbers = ["2130706433", "0x7f.1", "127.1", "0177.0.0.1", "localhost"];
   const verdicts = await Promise.all(numbers.map((name) => refusal(proxy.connect(name, 80, sink))));
   for (const [index, name] of numbers.entries()) {
     const [reply, message] = verdicts[index]!;
-    if (process.platform !== "win32") assert.deepEqual([reply, message], [REPLY.notAllowed, `it resolves to 127.0.0.1, ${itself}`], name);
-    // localhost resolves there, perhaps to ::1 first.
-    else if (reply === REPLY.notAllowed) assert.ok(message.startsWith("it resolves to ") && message.endsWith(`, ${itself}`), `${name}: ${message}`);
+    const itselfRefused = reply === REPLY.notAllowed && message.startsWith("it resolves to ") && message.endsWith(`, ${itself}`);
+    // localhost is what the hosts file says, everywhere: 127.0.0.1, ::1 or both, in any order.
+    if (name === "localhost") assert.ok(itselfRefused, `${name}: ${reply} ${message}`);
+    else if (process.platform !== "win32") assert.deepEqual([reply, message], [REPLY.notAllowed, `it resolves to 127.0.0.1, ${itself}`], name);
+    else if (reply === REPLY.notAllowed) assert.ok(itselfRefused, `${name}: ${message}`);
     else {
       assert.equal(reply, REPLY.hostUnreachable, name);
       assert.ok([`${name} does not resolve there.`, `${name} did not resolve within 10 seconds there.`].includes(message), `${name}: ${message}`);
