@@ -13,7 +13,7 @@ import { savePairedPeer } from "./peers.js";
 import { selfCheck, type SelfFacts } from "./self-check.js";
 import { launchCli, unusedPort } from "./test-support.js";
 import { CNS_VERSION, compareVersions } from "./version.js";
-import { checkWorker, checkWorkers, hintedError, MIN_GATEWAY, MIN_RELAY, redeployAdvice, relayDialHints, statedVersion, usesGateway, withHint, type WorkerCheck } from "./worker-versions.js";
+import { checkWorker, checkWorkers, hintedError, MIN_GATEWAY, MIN_RELAY, redeployAdvice, relayDialHints, statedVersion, usesGateway, withHint, WRANGLER, type WorkerCheck } from "./worker-versions.js";
 
 const KEY = "K".repeat(43);
 
@@ -45,6 +45,17 @@ test("MIN_RELAY and MIN_GATEWAY are plain versions, no newer than this cns and n
     // Before 1.4.0 a Worker printed no version, so a lower minimum would change nothing.
     assert.ok(compareVersions(minimum, "1.4.0") >= 0, `${minimum} is older than 1.4.0`);
   }
+});
+
+test("every wrangler command cns, its READMEs and the Workers' configuration give runs the one pinned wrangler", async () => {
+  const root = path.join(import.meta.dir, "..");
+  const files = ["README.md", "relay/*", "gateway/*", "skills/*/SKILL.md", "src/**/*.ts"].flatMap((pattern) => [...new Bun.Glob(pattern).scanSync(root)])
+    .filter((file) => file !== path.join("src", "worker-versions.test.ts"));
+  const unpinned = (await Promise.all(files.map(async (file) => [...(await Bun.file(path.join(root, file)).text()).matchAll(/npx wrangler(@[^\s`'"]*)?/g)]
+    // A test's regular expression escapes the dots.
+    .filter((match) => match[1]?.replaceAll("\\", "") !== `@${WRANGLER.split("@")[1]}`).map((match) => `${file}: ${match[0]}`)))).flat();
+  assert.deepEqual(unpinned, []);
+  assert.ok(files.includes(path.join("gateway", "README.md")) && files.includes(path.join("src", "commands", "gateway.ts")));
 });
 
 test("a Worker's version is read only as three numbers on its first line, never as whatever it sent", () => {

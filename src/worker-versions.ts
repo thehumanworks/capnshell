@@ -30,8 +30,8 @@ export const CHECK_MS = 3000;
 const MINIMUM: Record<WorkerKind, string> = { relay: MIN_RELAY, gateway: MIN_GATEWAY };
 /** Since when both Workers print their version: before, the relay printed only `cns relay`. */
 const PRINTS_VERSION_SINCE = "1.4.0";
-/** The wrangler that relay/README.md deploys with. */
-const WRANGLER = "wrangler@4.151.3";
+/** The wrangler, at one version, that every command cns and the READMEs give for the Workers runs (worker-versions.test.ts checks them). */
+export const WRANGLER = "wrangler@4.151.3";
 
 /**
  * What one GET of a Worker's version page found: `current` (at least what this cns needs), `older`
