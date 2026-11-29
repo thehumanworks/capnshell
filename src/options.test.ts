@@ -366,6 +366,19 @@ test("run forwards stdin unless --no-stdin says otherwise", { skip: !posix }, ()
   assert.equal(parseOptions(["shell", "studio"]).stdin, undefined);
 });
 
+test("run, shell and cp wake a device that does not answer unless --no-wake says otherwise; other commands never do", { skip: !posix }, () => {
+  for (const argv of [["run", "studio", "--", "uptime"], ["shell", "studio"], ["cp", "a", "studio:/b"]]) {
+    assert.equal(parseOptions(argv).wake, true, argv.join(" "));
+    for (const flag of ["--no-wake", "-z"]) {
+      const off = argv[0] === "cp" ? [...argv.slice(0, 1), flag, ...argv.slice(1)] : [...argv.slice(0, 2), flag, ...argv.slice(2)];
+      assert.equal(parseOptions(off).wake, undefined, off.join(" "));
+    }
+  }
+  for (const argv of [["screen", "studio", "build"], ["keys", "studio", "build", "Enter"], ["kill", "studio", "build"], ["open", "studio:report.pdf"], ["sessions", "studio"]]) {
+    assert.equal(parseOptions(argv).wake, undefined, argv.join(" "));
+  }
+});
+
 test("--secret does not go with --when-online or --at, on every platform, before the device is looked up", () => {
   // nas is not paired here: the refusal comes first, as no secret's value may reach the queue's disk.
   for (const queue of [["--when-online"], ["--at", "18:30"], ["--when-online", "--at", "2099-01-01T00:00"]]) {
@@ -384,6 +397,10 @@ test("cp takes a local path and a DEVICE:PATH, or two DEVICE:PATHs, scp style", 
   assert.deepEqual(parseOptions(["cp", "report.pdf", "studio:"]).copy?.destination, { device: "studio", path: "" });
   assert.equal(parseOptions(["cp", "-r", "site", "studio:/srv/"]).copy?.recursive, true);
   assert.equal(parseOptions(["cp", "studio:site", "out", "--recursive"]).copy?.recursive, true);
+  // -T, as in GNU cp: the destination is the copy itself.
+  assert.deepEqual(parseOptions(["cp", "-r", "-T", "site", "studio:/srv/www"]).copy,
+    { source: { path: "site" }, destination: { device: "studio", path: "/srv/www" }, recursive: true, noTargetDirectory: true });
+  assert.equal(parseOptions(["cp", "studio:a", "b", "--no-target-directory"]).copy?.noTargetDirectory, true);
   // Within one device, one connection serves both ends.
   const within = parseOptions(["cp", "studio:a", "studio:b"]);
   assert.deepEqual(within.copy, { source: { device: "studio", path: "a" }, destination: { device: "studio", path: "b" }, recursive: false });

@@ -30,14 +30,17 @@ export interface DeviceConnection {
   close(): void;
 }
 
-/** Connect to `expect` at the first of its addresses, or the relay, that answers as it, and read its handshake. */
-export async function connectDevice(expect: ExpectedPeer, signal: AbortSignal): Promise<DeviceConnection> {
+/**
+ * Connect to `expect` at the first of its addresses, or the relay, that answers as it, and read its
+ * handshake. `opening` wraps the opening of the link, as cns cp's wakes a device that does not answer.
+ */
+export async function connectDevice(expect: ExpectedPeer, signal: AbortSignal, opening = (open: (signal: AbortSignal, lend: boolean) => Promise<DeviceLink>) => open(signal, true)): Promise<DeviceConnection> {
   const { identity } = ensureIdentity();
   let link: DeviceLink;
   try {
     // The local daemon's standing link when it has one; else, like any one command's connection,
     // one that only uses the other device and offers nothing back.
-    link = await openDeviceLink(expect, identity, signal);
+    link = await opening((at, lend) => openDeviceLink(expect, identity, at, undefined, { lend }));
   } catch (error) {
     if (error instanceof AuthError) throw error;
     throw new Error(`Cannot connect to ${expect.name}: ${errorMessage(error)}`, { cause: error });

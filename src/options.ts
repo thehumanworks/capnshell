@@ -52,8 +52,11 @@ const peerOptionsSchema = z.strictObject({
   stdin: z.boolean().default(true),
   all: z.boolean().optional(),
   recursive: z.boolean().optional(),
+  /** cp -T, --no-target-directory: false when given. */
+  targetDirectory: z.boolean().optional(),
   whenOnline: z.boolean().optional(),
   at: z.string().optional(),
+  wake: z.boolean().optional(),
 });
 
 /**
@@ -128,6 +131,8 @@ export interface PeerConfig {
   fleet?: ExpectedPeer[];
   /** For run --when-online or --at: queue the command on this device's daemon, to run once the device is online, not before `at`. */
   queue?: { at?: number };
+  /** For run, shell and cp, unless --no-wake: wake the device as cns wake would when it does not answer (commands/wake.ts openOrWake). */
+  wake?: boolean;
   /** For cp: what to copy, from where to where. */
   copy?: CopyRequest;
   /** For cp between two paired devices: the destination, which `expect`, the source, is not. */
@@ -155,6 +160,8 @@ const naming = (option: string, what: string) => (value: string) => {
   if (value === "--") throw new Error(`--${option} needs ${what}: --${option} NAME.`);
   return value;
 };
+/** --no-wake, for cns run, shell, cp and forward. */
+export const noWakeOption = ["-z, --no-wake", "When the device does not answer, do not wake it as cns wake would and wait up to 30 s for it"] as const;
 /** -D, --device: the device a command reaches, given as an option in place of its DEVICE argument. */
 export const deviceOption = (description = "The paired device, in place of the DEVICE argument") =>
   new Option("-D, --device <name>", description).argParser(naming("device", "a paired device's name"));
@@ -189,7 +196,7 @@ function rejectRepeatedOptions(command: Command) {
 }
 
 function resolveOptions(role: PeerRole, command: Command, device: string): PeerConfig {
-  const { cwd, timeout, cols, rows, term, screen, history, name, attach, detached, session, secret, key, kittyKeys, literal, until, json, stdin, whenOnline, at } = peerOptionsSchema.parse({ ...command.opts() });
+  const { cwd, timeout, cols, rows, term, screen, history, name, attach, detached, session, secret, key, kittyKeys, literal, until, json, stdin, whenOnline, at, wake } = peerOptionsSchema.parse({ ...command.opts() });
   const queued = whenOnline || at !== undefined;
   // A queued command waits on this device's disk, where no secret's value goes. Refused before
   // anything else, so that nothing about the device changes the answer.
@@ -221,6 +228,7 @@ function resolveOptions(role: PeerRole, command: Command, device: string): PeerC
     ...queued ? { queue: at === undefined ? {} : { at: parseAt(at) } } : {},
     ...detached ? { detached: true, startOnly: given(["cwd", "timeout", "term", "cols", "rows", "secret"]) } : {},
     ...secret?.length ? { secrets: secret } : {},
+    ...wake ? { wake } : {},
     ...detach === undefined ? {} : { detachKey: /^none$/i.test(detach.trim()) ? null : parseSwitchKey(detach) },
     ...role === "shell" && (kittyKeys ?? /^(1|true|yes|on)$/i.test(process.env.CNS_KITTY_KEYS?.trim() ?? "")) ? { kittyKeys: true } : {},
   };
@@ -340,6 +348,7 @@ export function addPeerCommands(
     if (role === "run" || role === "shell") {
       command.option("-e, --secret <names>", "Set mesh secrets this device reads as the program's environment variables: NAME or MESH:NAME, separated by commas or given again", collect);
     }
+    if (role === "run" || role === "shell" || role === "cp") command.option(...noWakeOption);
     if (role === "run") {
       command.option("-n, --no-stdin", "Do not forward this process's stdin to the command")
         .option("-a, --all", "Run on every paired device at once, in place of DEVICE")
@@ -348,8 +357,9 @@ export function addPeerCommands(
     }
     if (role === "sessions") command.option("-j, --json", "Print the sessions as JSON");
     if (role === "cp") {
-      command.option("-r, --recursive", "Copy directories and everything in them");
-      command.addHelpText("after", "\nEither path, or both, is on a paired device, written DEVICE:PATH. A relative or ~/ remote path\nstarts at the remote user's home. A destination that is a directory, or ends with /, receives\nthe source under its own name. New files keep the source's permission bits. -r copies a\ndirectory; links to files are copied as files, links to directories and special files are\nskipped, and the command then exits 1. Between two paired devices the data passes through\nthis one. Needs the files grant on each paired device.\nEach file is written as .NAME.cns-part beside NAME until it is whole, then replaces NAME,\nkeeping its permission bits. When a link drops, cp tries to reach the device again for up to\n2 minutes, then continues each file from the last part the other side confirmed. If it stops,\nrunning the same cns cp again continues from the .NAME.cns-part, here or on a device whose cns\nhashes and renames files. Two cns cp runs to one file at once are not supported: the file can\nend up holding zeros. Ctrl-C exits 130. Progress shows on a terminal.\nExamples: cns cp ./build.tar.gz studio:/tmp/    cns cp studio:~/notes.txt .\n          cns cp -r ./site studio:/srv/    cns cp -r studio:~/photos nas:~/backup/");
+      command.option("-r, --recursive", "Copy directories and everything in them")
+        .option("-T, --no-target-directory", "Copy to the destination itself, never into it: a directory there receives a directory's entries");
+      command.addHelpText("after", "\nEither path, or both, is on a paired device, written DEVICE:PATH. A relative or ~/ remote path\nstarts at the remote user's home. A destination that is a directory, or ends with /, receives\nthe source under its own name; with -T it is the copy itself, so cns cp -r -T ./site\nstudio:/srv/www fills an existing www. New files keep the source's permission bits. -r copies\na directory; links to files are copied as files, links to directories and special files are\nskipped, and the command then exits 1. Between two paired devices the data passes through\nthis one. Needs the files grant on each paired device.\nEach file is written as .NAME.cns-part beside NAME until it is whole, then replaces NAME,\nkeeping its permission bits. When a link drops, cp tries to reach the device again for up to\n2 minutes, then continues each file from the last part the other side confirmed. If it stops,\nrunning the same cns cp again continues from the .NAME.cns-part, here or on a device whose cns\nhashes and renames files. Two cns cp runs to one file at once are not supported: the file can\nend up holding zeros. Ctrl-C exits 130. Progress shows on a terminal.\nExamples: cns cp ./build.tar.gz studio:/tmp/    cns cp studio:~/notes.txt .\n          cns cp -r ./site studio:/srv/    cns cp -r studio:~/photos nas:~/backup/");
     }
     if (role === "keys") {
       command.option("-l, --literal", "Send every argument as literal text, without key names")
@@ -419,11 +429,12 @@ export function addPeerCommands(
         const to = splitRemote(destination);
         if (!from && !to) throw new Error("cp needs a path on a paired device, written DEVICE:PATH.");
         if ((!from && !source) || (!to && !destination)) throw new Error("cp needs a local path.");
-        const { recursive } = command.opts<{ recursive?: boolean }>();
+        const { recursive, targetDirectory } = command.opts<{ recursive?: boolean; targetDirectory?: boolean }>();
         const copy: CopyRequest = {
           source: from ? { device: from.target, path: from.path } : { path: source },
           destination: to ? { device: to.target, path: to.path } : { path: destination },
           recursive: recursive === true,
+          ...targetDirectory === false ? { noTargetDirectory: true } : {},
         };
         // The command connects to the source device when there is one, else to the destination.
         const config = resolveOptions(role, command, (from ?? to)!.target);

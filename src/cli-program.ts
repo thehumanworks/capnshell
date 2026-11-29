@@ -1,5 +1,5 @@
 import { Argument, Command, Option } from "commander";
-import { addDaemonCommand, addMcpCommand, addPeerCommands, deviceAndRest, deviceOption, oneDevice } from "./options.js";
+import { addDaemonCommand, addMcpCommand, addPeerCommands, deviceAndRest, deviceOption, noWakeOption, oneDevice } from "./options.js";
 import { CNS_VERSION } from "./version.js";
 
 export function createCli(): Command {
@@ -597,6 +597,8 @@ export function createCli(): Command {
       "A packet goes to UDP port 9 at the network's broadcast address and at 255.255.255.255, so it does",
       "not cross a router. DEVICE must have Wake-on-LAN turned on, which most machines allow only on a",
       "wired card. Exit 0 when a packet went out, 4 when each sender refused this device, else 1.",
+      "cns run, cp, shell and forward do this themselves for a device that does not answer, through this",
+      "device or one that grants this one shell, and wait up to 30 seconds for it; --no-wake skips it.",
       "Examples: cns wake studio    cns wake studio --via nas    cns wake --mac 3c:22:fb:12:34:56",
     ].join("\n"))
     .action(async (name: string | undefined, { device, ...options }: { device?: string; via?: string; mac?: string; address?: string }) => {
@@ -610,6 +612,12 @@ export function createCli(): Command {
     .argument("[port]", "The port on localhost on the device, such as 5432")
     .addOption(deviceOption("The paired device, in place of the DEVICE argument"))
     .option("-l, --local <port>", "The port to listen on here, on 127.0.0.1 only (default: PORT)")
+    .option(...noWakeOption)
+    .option("-B, --keep", "Hand the forward to this device's daemon, which keeps it, also across its restarts, until --stop; it never wakes DEVICE")
+    .option("-Q, --list", "List the forwards this device's daemon keeps, and what each does now")
+    .option("-X, --stop", "End the forward to DEVICE PORT that this device's daemon keeps")
+    .option("-j, --json", "With --list: print them as JSON, [{ device, port, local, state, via, why, since, ... }]")
+    .option("-S, --state <path>", "With --keep, --list and --stop: the local daemon's state file")
     .addHelpText("after", [
       "",
       "Each connection to 127.0.0.1:LOCALPORT here reaches localhost:PORT on DEVICE, 127.0.0.1 or else ::1",
@@ -618,13 +626,41 @@ export function createCli(): Command {
       "cns peer grant NAME port:5432 (several: port:5432,port:8080). A lost link closes its connections and",
       "reconnects, and the listener stays. Exit 3 when DEVICE no longer accepts this device, 4 when it no",
       "longer lets it reach the port, 130 after Ctrl-C.",
+      "",
+      "--keep returns at once and leaves the forward to this device's daemon (cns up), which listens on",
+      "127.0.0.1 only and carries each connection over its standing link to DEVICE, with the same grant,",
+      "checked for each connection, and the same limits. It keeps the forward across link losses and its",
+      "own restarts, in a private file beside its state, until cns forward --stop DEVICE PORT. It never",
+      "wakes DEVICE: a device asleep is reached once it wakes. cns forward --list shows each one: listening,",
+      "waiting for the link, or error and why, such as a port in use here, which it tries again. A device",
+      "removed here, or paired again as another device, stops its forwards. When --keep keeps nothing, it",
+      "exits 4 when DEVICE refused this device the port, 3 when DEVICE no longer accepts this device or was",
+      "removed here meanwhile, else 1.",
       "Examples: cns forward studio 5432    cns forward studio 3000 --local 13000",
+      "          cns forward studio 5432 --keep    cns forward --list    cns forward --stop studio 5432",
     ].join("\n"))
-    .action(async (name: string | undefined, port: string | undefined, given: { device?: string; local?: string }) => {
+    .action(async (name: string | undefined, port: string | undefined,
+      { keep, list, stop, json, state, ...given }: { device?: string; local?: string; wake?: boolean; keep?: boolean; list?: boolean; stop?: boolean; json?: boolean; state?: string }) => {
+      const forwarding = await import("./commands/forward.js");
+      if (list) {
+        if (name !== undefined || given.device !== undefined || keep || stop || given.local !== undefined) throw new Error("--list takes nothing else: cns forward --list [--json].");
+        process.exitCode = await forwarding.listKept({ json, state });
+        return;
+      }
+      if (json) throw new Error("--json goes with --list: cns forward --list --json.");
       const { device, after, options } = paired("forward", "DEVICE PORT", [name, port], given);
-      if (after.length !== 1) throw new Error("forward takes a device and one port: cns forward DEVICE PORT [--local LOCALPORT].");
-      const { forward } = await import("./commands/forward.js");
-      process.exitCode = await forward(device, after[0]!, options);
+      if (after.length !== 1) throw new Error(`forward takes a device and one port: cns forward DEVICE PORT [--local LOCALPORT]${stop ? ", or cns forward --stop DEVICE PORT" : ""}.`);
+      if (stop) {
+        if (keep || options.local !== undefined) throw new Error(`--stop takes the device and the port alone: cns forward --stop ${device} ${after[0]}.`);
+        process.exitCode = await forwarding.stopKept(device, after[0]!, { state });
+        return;
+      }
+      if (keep) {
+        process.exitCode = await forwarding.keepForward(device, after[0]!, { local: options.local, state });
+        return;
+      }
+      if (state !== undefined) throw new Error(`--state names this device's daemon for --keep, --list and --stop: cns forward ${device} ${after[0]} --keep --state ${state}.`);
+      process.exitCode = await forwarding.forward(device, after[0]!, options);
     });
   program.command("proxy")
     .description("Reach hosts on a paired device's local networks: a SOCKS5 proxy on 127.0.0.1 here whose connections leave from there")

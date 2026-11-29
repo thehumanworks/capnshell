@@ -93,7 +93,7 @@ test("a gateway that lists its tools gets only those it has for --tools read, an
   const { err } = await capture(() => approve("ABCD-EFGH", { url: gateway.url, yes: true, tools: "read" }));
   assert.deepEqual(gateway.approvals[0]!.tools, READ_TOOLS.filter((tool) => OLD_TOOLS.includes(tool)));
   assert.match(err, /\(not list_skills, read_skill, search_skills: the gateway lacks them\)/);
-  assert.match(err, /so it cannot grant list_skills, read_skill, search_skills, list_secrets\. Redeploy it/);
+  assert.match(err, /so it cannot grant copy_files, list_skills, read_skill, search_skills, list_secrets\. Redeploy it/);
   await assert.rejects(capture(() => approve("ABCD-EFGH", { url: gateway.url, yes: true, tools: "list_peers,list_skills" })), /The gateway has no tool list_skills\. The gateway runs cns 2\.2\.0/);
   await assert.rejects(capture(() => approve("ABCD-EFGH", { url: gateway.url, yes: true, tools: "format_disk" })), /Unknown tool format_disk\. Tools: list_peers, run_command/);
   assert.equal(gateway.approvals.length, 1);

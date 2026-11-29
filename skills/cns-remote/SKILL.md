@@ -1,6 +1,6 @@
 ---
 name: cns-remote
-description: Run commands, find and copy files, reach ports and home networks and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns forward, cns proxy, cns shell -d, cns screen, cns keys), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
+description: Run commands, find and copy files, reach ports and home networks and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns forward, cns proxy, cns shell -d, cns screen, cns keys), keep a forwarded port up without a terminal (cns forward --keep), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
 ---
 
 # Working on another device with cns
@@ -53,8 +53,15 @@ cns run --all --timeout 60000 -- 'cns --version'
 
 ## A device that is offline: queue the command
 
-When `cns peers` shows the device `offline`, or the user wants a command run later, queue it
-on this device's daemon rather than retrying:
+A device that sleeps is often woken for you: when `cns run`, `cns cp`, `cns shell` or
+`cns forward` gets no answer and cns knows a device on its network that can send a Wake-on-LAN
+packet, it sends one, prints `cns: studio is not answering; waking it through nas ...` on
+stderr, and waits up to 30 seconds before going on. stdout stays the command's own. Do not add
+your own retry loop around that; add `--no-wake` (`-z`) when waking it is not wanted, as for a
+quick check that should fail fast: `cns run studio --no-wake -- uptime`.
+
+When `cns peers` shows the device `offline` and that did not bring it back, or the user wants a
+command run later, queue it on this device's daemon rather than retrying:
 
 ```sh
 cns run studio -n --when-online -- 'cd /srv/app && make test'   # prints an ID, returns at once
@@ -85,12 +92,14 @@ cns cp ./build.tar.gz studio:/tmp/
 cns cp studio:logs/app.log ./app.log      # relative or ~/ remote paths start at the remote home
 cns cp -r ./site studio:/srv/
 cns cp -r studio:~/photos nas:~/backup/   # device to device, through this one
+cns cp -r -T ./site studio:/srv/www       # into www itself, never www/site
 ```
 
 `cp` needs the `files` grant on each device it uses. A destination that is a directory, or
-ends in `/`, gets the source under its own name. An existing file is replaced by a new one that
-keeps its permission bits (not its owner, hard links, ACLs or extended attributes); a link, pipe
-or device there is written in place, and a directory there is refused.
+ends in `/`, gets the source under its own name, unless `-T`, which makes the destination the
+copy itself. An existing file is replaced by a new one that keeps its permission bits (not its
+owner, hard links, ACLs or extended attributes); a link, pipe or device there is written in
+place, and a directory there is refused.
 
 - Each file is written to a hidden `.NAME.cns-part` beside NAME, on this device or on a paired
   one, and renamed to NAME once it is whole, so NAME is never half-written.
@@ -157,6 +166,26 @@ cns forward studio 3000 --local 13000    # another port here when 3000 is taken
   that runs a cns from before cns forward is named with `cns upgrade DEVICE`.
 - A dropped link closes the open connections; cns forward reconnects on its own and says so.
   Connect again rather than restarting it.
+
+When the user wants the port to stay forwarded, without a terminal and across restarts and
+reboots, hand it to this device's daemon instead of keeping a process running:
+
+```sh
+cns forward studio 5432 --keep       # returns at once: cns: kept: 127.0.0.1:5432 to localhost:5432 on studio, ...
+cns forward --list                   # each kept forward: listening, waiting for the link, or error: why
+cns forward --list --json            # the same, as JSON
+cns forward --stop studio 5432       # end it when the user no longer needs it
+```
+
+- It needs this device's daemon (`cns up`); without one it exits 1 and says so. It listens on
+  127.0.0.1 only, with the same grant, checked for each connection, and the same limits.
+- It exits 4, keeping nothing, when the device refuses the port, with the `cns peer grant` to
+  run there; 3 when the device no longer accepts this one; 1 when the port here is in use or
+  kept already, with a `--local` to use instead.
+- A kept forward never wakes a sleeping device: it waits for the link. Check `--list` before
+  connecting; an `error:` line says why and what to run. A device removed here (`cns peer
+  remove`) stops its kept forwards. Do not keep a forward the user did not ask to keep: it
+  stays until `--stop`, and every program on this device can use the port meanwhile.
 
 ## Hosts on the device's network: cns proxy
 
@@ -225,6 +254,19 @@ If your tools include cns MCP tools (from `cns mcp` or the gateway connector), t
 same work: `list_peers`, `run_command` (120 s default deadline), `start_session`,
 `send_keys`, `read_screen`, `list_sessions`, `kill_session`, and `read_file`, `write_file`,
 `list_directory`, `glob`, which need the `files` grant. Pass `peer` when several are linked.
+To move a file or folder from one device to another, call `copy_files` (`sourcePeer`,
+`source`, `destinationPeer`, `destination`, `recursive` for a folder) rather than reading it
+with `read_file` and writing it back: it copies as `cns cp studio:PATH nas:PATH` does, the
+bytes never enter your context, and it returns the file count, total size and each file's
+SHA-256 on both devices, which match when the bytes do. It needs `files` on both. Where the
+copy's path exists it copies nothing unless you pass `overwrite: true`, which replaces a file
+and merges a folder into the one there, replacing its files of the same name. It follows no
+link: links are skipped and listed in `skipped`. `noTargetDirectory: true` copies a folder to
+the destination itself, as `cns cp -T` does. It stops after `timeoutMs` (5 minutes by
+default) and, through the gateway, at 128 MiB per call, with two copies at once for the whole
+gateway; its error then names the `copy_files` call, or the `cns cp` to run in a shell, that
+finishes the copy where it went: make that call as it says, not the first one again, which
+would copy a folder into the copy.
 `list_skills`, `read_skill` and `search_skills` work like `cns skills` (see the cns-skills
 skill). `list_secrets` and the `secrets` argument of `run_command` and `start_session` give
 a program mesh secrets by name (see the cns-secrets skill). An `env` argument appears only

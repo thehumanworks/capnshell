@@ -5,8 +5,9 @@ import Bun from "bun";
 import { newBunWebSocketRpcSession, RpcTarget, type BunWebSocketTransport } from "capnweb";
 import type { ConnectionController, PeerController } from "../console.js";
 import type { Decision, Proposal } from "../pairing.js";
+import type { KeptForwards } from "../kept-forwards.js";
 import type { CommandQueue } from "../queue.js";
-import type { AccessOptions, GlobOptions, PtyOptions, PtySessionOptions, PtySink, ReadFileOptions, RunOptions, ShellApi } from "../shell.js";
+import type { AccessOptions, GlobOptions, PtyOptions, PtySessionOptions, PtySink, ReadFileOptions, RenameOptions, RunOptions, ShellApi, WriteAtOptions } from "../shell.js";
 import { selfPath } from "../runtime.js";
 import { CNS_VERSION } from "../version.js";
 
@@ -36,13 +37,16 @@ export interface PairingController {
   cancel(id: string): void;
   /** The commands queued with cns run --when-online or --at, which the daemon runs (queue.ts). */
   queue: Pick<CommandQueue, "add" | "list" | "cancel">;
+  /** The forwards cns forward --keep hands the daemon, which it keeps (kept-forwards.ts). */
+  forwards: Pick<KeptForwards, "keep" | "list" | "stop">;
 }
 import { daemonStatePath, removeOwnedState, stateSchema, type DaemonStatus, type ListenerInfo } from "./daemon.js";
 
 interface SocketData { transport?: BunWebSocketTransport<SocketData> }
 
 /**
- * A peer's file and skill reads and writes for a local client, such as the MCP tools. Calls go
+ * A peer's file and skill reads and writes for a local client, such as the MCP tools, and the
+ * calls a copy between devices writes, checks and puts files in place with (copy_files). Calls go
  * to the peer's own shell rather than a fork of it, so a paired device that grants only `files`,
  * or `skills` for its skills, allows them; forking needs `shell`.
  */
@@ -57,6 +61,9 @@ class PeerFiles extends RpcTarget {
   async glob(pattern: string, cwd: string, options?: GlobOptions) { return await this.#shell().glob(pattern, cwd, options); }
   async readFile(file: string, options?: ReadFileOptions) { return await this.#shell().readFile(file, options); }
   async writeFile(file: string, data: Uint8Array) { return await this.#shell().writeFile(file, data); }
+  async writeFileAt(file: string, data: Uint8Array, options?: WriteAtOptions) { return await this.#shell().writeFileAt(file, data, options); }
+  async hashFile(file: string, length?: number) { return await this.#shell().hashFile(file, length); }
+  async renameFile(from: string, to: string, options?: RenameOptions) { return await this.#shell().renameFile(from, to, options); }
   async skills() { return await this.#shell().skills(); }
   async skillFiles(name: string) { return await this.#shell().skillFiles(name); }
   async readSkillFile(name: string, file: string, options?: ReadFileOptions) { return await this.#shell().readSkillFile(name, file, options); }
@@ -116,6 +123,12 @@ export class ControlApi extends RpcTarget {
   /** Every queued command without its output, or the one with `id` with it. */
   queueList(id?: string) { return this.#paired().queue.list(id); }
   queueCancel(id: string) { return this.#paired().queue.cancel(id); }
+  /** Keep a forward on this device (cns forward --keep): the daemon validates the request, and listens on 127.0.0.1 only. */
+  forwardKeep(request: unknown) { return this.#paired().forwards.keep(request); }
+  /** The forwards the daemon keeps, with what each does now. */
+  forwardList() { return this.#paired().forwards.list(); }
+  /** End a kept forward (cns forward --stop DEVICE PORT). */
+  forwardStop(device: unknown, port: unknown) { return this.#paired().forwards.stop(device, port); }
   peers() { return this.#controller.peers(); }
   info(id: string) { return this.#controller.info(id); }
   /** Pending commands keep running when an attached console detaches. */
