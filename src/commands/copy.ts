@@ -602,7 +602,12 @@ async function copyFile(from: Side, source: string, described: Described, to: Si
   progress?.kept(done);
   for (;;) {
     try {
-      await transfer(from, source, to, into, described.mode, done, part && target, described.size, (end) => { progress?.moved(end - done); done = end; holds(); });
+      await transfer(from, source, to, into, described.mode, done, part && target, described.size, (end) => {
+        const crossed = end - done;
+        done = end;
+        holds();
+        progress?.moved(crossed);
+      });
       break;
     } catch (error) {
       // No partial copy can be made, or it is not this user's, as another's in a shared folder: the
@@ -683,8 +688,8 @@ export interface CopyOptions {
    * told to `skipped`: one in a directory, a source that is one, and a destination file that is one.
    */
   links?: "follow" | "skip";
-  /** Told where on `to` the source goes, once that is known and before anything is copied; what it throws ends the copy there. */
-  into?: (target: string) => void | Promise<void>;
+  /** Told where on `to` the source goes, and what the source is, before anything is copied; what it throws ends the copy there. */
+  into?: (target: string, source: Described) => void | Promise<void>;
   /** Told of each file and its size before any of its bytes are copied; what it throws ends the copy there, without that file. */
   starting?: (source: string, size: number) => void;
   /** Told of each file once it is whole and in place at `target`, with the size its source had. */
@@ -727,7 +732,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
       throw new Error(`Cannot copy ${from.prefix}${source} into itself, ${to.prefix}${target}.`);
     }
   }
-  await options.into?.(target);
+  await options.into?.(target, described);
   if (described.kind === "file") {
     options.progress?.total(described.size);
     await copyFile(from, source, described, to, target, options, skip);

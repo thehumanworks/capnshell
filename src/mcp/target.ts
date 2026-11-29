@@ -11,11 +11,8 @@ import { plain, type RemoteNamedPty } from "../terminal.js";
  * The file calls the file tools and copy_files make, which the `files` grant covers on a paired
  * device, and the skill calls the skill tools make, which `skills` or `files` covers.
  */
-export type PeerFiles = Pick<ShellApi, "stat" | "readdir" | "mkdir" | "glob" | "readFile" | "writeFile" | "skills" | "skillFiles" | "readSkillFile">
-  & Pick<ShellApi, (typeof COPY_CALLS)[number]>;
-
-/** The file calls a copy writes, checks and puts files in place with, which daemons from before copy_files do not pass on. */
-const COPY_CALLS = ["writeFileAt", "hashFile", "renameFile"] as const;
+export type PeerFiles = Pick<ShellApi, "stat" | "readdir" | "mkdir" | "glob" | "readFile" | "writeFile" | "skills" | "skillFiles" | "readSkillFile"
+  | "writeFileAt" | "hashFile" | "renameFile">;
 
 /** The controller calls the tools make; terminals need a local TTY and are left out. */
 export type ToolController = Pick<PeerController, "peers" | "ptySessions" | "ptySession"> & {
@@ -49,6 +46,11 @@ export interface McpTarget {
   open(signal: AbortSignal): Promise<Link>;
   /** What to run when the peer `name` cannot be reached through this target, for an error that names it. */
   unreachable?(name: string): string;
+  /**
+   * `error`, from a call copy_files made, explained when it came from a local daemon too old to
+   * pass on the calls a copy writes with (writeFileAt, hashFile and renameFile); else `error`.
+   */
+  olderDaemon?(error: unknown): unknown;
 }
 
 /** The ID the one paired device of a `cns mcp DEVICE` server has. */
@@ -189,6 +191,7 @@ export function daemonTarget(statePath?: string, cwd?: string): McpTarget {
     label: "the local daemon",
     cwd,
     unreachable: (name) => `cns doctor ${name} shows how this device reaches it; its daemon must run there (cns up), and link to this one's.`,
+    olderDaemon: (error) => olderDaemon(error, statePath, "copies between devices"),
     open: limitCalls(async (signal) => {
       signal.throwIfAborted();
       const connection = await connectControl(statePath).catch((error: unknown) => {
@@ -214,15 +217,7 @@ export function daemonTarget(statePath?: string, cwd?: string): McpTarget {
             // The peer's own file calls, which a paired device allows with the files grant alone.
             const files = await remote.files(id).catch((error: unknown) => { throw olderDaemon(error, statePath); });
             forks.push(files);
-            // A daemon from before copy_files passes on the other calls, but not these.
-            const calls = files as unknown as Record<string, (...args: unknown[]) => PromiseLike<unknown>>;
-            return new Proxy(calls, {
-              get: (stub, key) => typeof key === "string" && (COPY_CALLS as readonly string[]).includes(key)
-                ? async (...args: unknown[]) => {
-                  try { return await stub[key]!(...args); } catch (error) { throw olderDaemon(error, statePath, "copies between devices"); }
-                }
-                : stub[key as string],
-            }) as unknown as PeerFiles;
+            return files as unknown as PeerFiles;
           },
           // Closing the connection, as cancelling the call does, kills the command.
           async run(id, command, options) {
