@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { chmod, lstat, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { Terminal as Screen } from "@xterm/headless";
+import { partName } from "./files.js";
 import {
   FINISHED_SESSION_MS, MAX_EXEC_CHUNK_BYTES, MAX_FILE_CHUNK_BYTES, MAX_FORKS, MAX_NAMED_PTYS, MAX_OUTPUT_BYTES, MAX_PTY_BACKLOG_BYTES, MAX_PTY_INPUT_BYTES, MAX_SCREEN_HISTORY,
   MAX_TIMEOUT_MS, MAX_WRITE_BYTES, HANDLES_REVOKED, PtyRegistry, ShellApi, type ExecInput, type ExecSink, type PtyExit,
@@ -389,6 +392,92 @@ test("writeFileAt builds a file in parts, creating it with a mode and keeping an
   assert.equal(await readFile(target, "utf8"), "New");
   await assert.rejects(api.writeFileAt(dir, new Uint8Array(1)), { code: "EISDIR" });
   await assert.rejects(api.writeFileAt(path.join(dir, "nowhere", "x"), new Uint8Array(1)), { code: "ENOENT" });
+});
+
+test("hashFile hashes a regular file here, all of it or its start, and refuses anything else", async (t) => {
+  const api = apiFor(t);
+  const dir = await temporaryDirectory(t);
+  const file = path.join(dir, "data.bin");
+  const bytes = Buffer.from(Array.from({ length: 3 * MAX_FILE_CHUNK_BYTES + 7 }, (_, index) => index % 251));
+  await writeFile(file, bytes);
+  const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
+  assert.deepEqual(await api.hashFile(file), { sha256: sha256(bytes), bytes: bytes.length });
+  assert.deepEqual(await api.hashFile(file, MAX_FILE_CHUNK_BYTES + 3), { sha256: sha256(bytes.subarray(0, MAX_FILE_CHUNK_BYTES + 3)), bytes: MAX_FILE_CHUNK_BYTES + 3 });
+  // A file shorter than asked for says how much it held.
+  assert.deepEqual(await api.hashFile(file, bytes.length + 10), { sha256: sha256(bytes), bytes: bytes.length });
+  assert.deepEqual(await api.hashFile(file, 0), { sha256: sha256(new Uint8Array()), bytes: 0 });
+  await assert.rejects(api.hashFile("data.bin"), /absolute/);
+  await assert.rejects(api.hashFile(file, -1), /0|too small/);
+  await assert.rejects(api.hashFile(file, 1.5), /int/);
+  await assert.rejects(api.hashFile(dir), /Cannot hash .*: it is a link, or not a regular file\./);
+  if (!windows) {
+    await symlink("data.bin", path.join(dir, "link"));
+    await assert.rejects(api.hashFile(path.join(dir, "link")), /it is a link, or not a regular file/);
+    assert.equal(spawnSync("mkfifo", [path.join(dir, "pipe")]).status, 0);
+    await assert.rejects(api.hashFile(path.join(dir, "pipe")), /it is a link, or not a regular file/);
+  }
+});
+
+test("renameFile puts a partial copy in place beside its file and nowhere else, synced, sized and with the file's permissions", async (t) => {
+  const api = apiFor(t);
+  const dir = await temporaryDirectory(t);
+  const target = path.join(dir, "report.pdf");
+  const part = path.join(dir, partName("report.pdf"));
+  const encode = (text: string) => new TextEncoder().encode(text);
+  // Written as cns cp writes one: with part, from the start.
+  await api.writeFileAt(part, encode("new copy"), { offset: 0, truncate: true, mode: 0o640 | 0o200, part: true });
+  await assert.rejects(api.renameFile("relative", target), /absolute/);
+  await assert.rejects(api.renameFile(part, "relative"), /absolute/);
+  // Only the hidden name beside the file: not another name, and not the same name in another folder.
+  await writeFile(path.join(dir, "other"), "other");
+  await assert.rejects(api.renameFile(path.join(dir, "other"), target), { message: `renameFile puts a partial copy in place beside its file: for ${target} that is ${part}, not ${path.join(dir, "other")}.` });
+  await mkdir(path.join(dir, "elsewhere"));
+  const away = path.join(dir, "elsewhere", partName("report.pdf"));
+  await writeFile(away, "away");
+  await assert.rejects(api.renameFile(away, target), /beside its file/);
+  await assert.rejects(api.renameFile(path.join(dir, "elsewhere", "..", "elsewhere", partName("report.pdf")), target), /beside its file/);
+  await assert.rejects(api.renameFile(part, target, { size: 3 }), { message: `${part} holds 8 bytes, not 3, so it was not put in place.` });
+  // Never over a directory or a link.
+  const folder = path.join(dir, "folder");
+  await mkdir(folder);
+  await writeFile(path.join(dir, partName("folder")), "x");
+  await assert.rejects(api.renameFile(path.join(dir, partName("folder")), folder), { message: `Cannot replace ${folder}: it is a directory.` });
+  assert.deepEqual((await readdir(dir)).sort(), [partName("folder"), partName("report.pdf"), "elsewhere", "folder", "other"].sort());
+  // A new file gets the copy's permission bits within the source's; then the hidden name is gone.
+  await api.renameFile(part, target, { size: 8, mode: 0o640 });
+  assert.equal(await readFile(target, "utf8"), "new copy");
+  if (!windows) assert.equal((await stat(target)).mode & 0o777, 0o640 & ~process.umask());
+  assert.equal((await readdir(dir)).includes(partName("report.pdf")), false);
+  // An existing file keeps its own.
+  await api.writeFileAt(part, encode("newer"), { offset: 0, truncate: true, mode: 0o777, part: true });
+  if (!windows) await chmod(target, 0o600);
+  await api.renameFile(part, target);
+  assert.equal(await readFile(target, "utf8"), "newer");
+  if (!windows) assert.equal((await stat(target)).mode & 0o777, 0o600);
+});
+
+test("a partial copy is never written or renamed through a link, nor when it has another name", { skip: windows }, async (t) => {
+  const api = apiFor(t);
+  const dir = await temporaryDirectory(t);
+  const victim = path.join(dir, "victim");
+  await writeFile(victim, "precious");
+  const target = path.join(dir, "x");
+  const part = path.join(dir, partName("x"));
+  await symlink("victim", part);
+  const inTheWay = `${part} is in the way of the partial copy: it is not a file of this user's. Remove it and run the same cns cp again.`;
+  await assert.rejects(api.writeFileAt(part, new TextEncoder().encode("evil"), { offset: 0, truncate: true, part: true }), { message: inTheWay });
+  await assert.rejects(api.renameFile(part, target), { message: inTheWay });
+  await rm(part);
+  // A second name for the same file, which emptying would empty too.
+  await link(victim, part);
+  await assert.rejects(api.writeFileAt(part, new TextEncoder().encode("evil"), { offset: 0, truncate: true, part: true }), { message: inTheWay });
+  await assert.rejects(api.renameFile(part, target), { message: inTheWay });
+  assert.equal(await readFile(victim, "utf8"), "precious");
+  await rm(part);
+  await writeFile(part, "copy");
+  await symlink("victim", target);
+  await assert.rejects(api.renameFile(part, target), { message: `Cannot replace ${target}: it is a link.` });
+  assert.equal(await readFile(victim, "utf8"), "precious");
 });
 
 test("reports signal numbers from the executing operating system", { skip: windows }, async (t) => {

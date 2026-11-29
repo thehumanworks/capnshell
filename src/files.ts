@@ -26,6 +26,18 @@ const writeAtOptionsSchema = z.strictObject({
   truncate: z.boolean().default(false),
   /** Permission bits for a file this call creates, less the umask; an existing file keeps its own. */
   mode: z.int().min(0).max(0o777).optional(),
+  /**
+   * The file is a partial copy (cns cp): never written through a link, and only a regular file this
+   * user owns with no other name, which renameFile then puts in place.
+   */
+  part: z.boolean().default(false),
+});
+const lengthSchema = z.int().min(0).max(Number.MAX_SAFE_INTEGER).optional();
+const renameOptionsSchema = z.strictObject({
+  /** Refuse unless the partial copy holds exactly this many bytes once it is on disk. */
+  size: z.int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  /** When nothing is at `to` yet: the permission bits the copy may keep, its source's. */
+  mode: z.int().min(0).max(0o777).optional(),
 });
 const accessOptionsSchema = z.strictObject({ write: z.boolean().default(false) });
 const globOptionsSchema = z.strictObject({
@@ -41,6 +53,16 @@ const dataSchema = z.instanceof(Uint8Array, { message: "data must be a Uint8Arra
 
 export type ReadFileOptions = z.input<typeof readOptionsSchema>;
 export type WriteAtOptions = z.input<typeof writeAtOptionsSchema>;
+export type RenameOptions = z.input<typeof renameOptionsSchema>;
+/** A hash of the start of a file, or all of it. */
+export interface FileHash {
+  /** SHA-256, as lowercase hex. */
+  sha256: string;
+  /** How many bytes it covers: fewer than asked for when the file is shorter. */
+  bytes: number;
+}
+/** How long one hashFile call may take. */
+export const HASH_TIME_LIMIT_MS = 10 * 60 * 1000;
 export type AccessOptions = z.input<typeof accessOptionsSchema>;
 export type GlobOptions = z.input<typeof globOptionsSchema>;
 export type FileKind = "file" | "directory" | "symlink" | "other";
@@ -243,9 +265,13 @@ export async function writeWholeFile(file: string, data: Uint8Array): Promise<vo
 export async function writeFileAt(file: string, data: Uint8Array, options: WriteAtOptions = {}): Promise<void> {
   const target = pathSchema.parse(file);
   const bytes = dataSchema.parse(data);
-  const { offset, truncate, mode } = writeAtOptionsSchema.parse(options);
-  const handle = await open(target, constants.O_WRONLY | constants.O_CREAT | (truncate ? constants.O_TRUNC : 0), mode ?? 0o666);
+  const { offset, truncate, mode, part } = writeAtOptionsSchema.parse(options);
+  const handle = part
+    ? await openRegular(target, constants.O_WRONLY | constants.O_CREAT, { mode: mode ?? 0o666, own: true, refused: () => inTheWay(target) })
+    : await open(target, constants.O_WRONLY | constants.O_CREAT | (truncate ? constants.O_TRUNC : 0), mode ?? 0o666);
   try {
+    // A partial copy is emptied only once it is known to be one.
+    if (part && truncate) await handle.truncate(0);
     for (let written = 0; written < bytes.byteLength;) {
       const { bytesWritten } = await handle.write(bytes, written, bytes.byteLength - written, offset + written);
       written += bytesWritten;
@@ -253,6 +279,62 @@ export async function writeFileAt(file: string, data: Uint8Array, options: Write
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * The SHA-256 of a regular file's first `length` bytes, or of all of it, read in parts so that a
+ * large file is not held at once. A link or anything but a regular file is refused, and a hash
+ * that takes longer than HASH_TIME_LIMIT_MS is stopped. cns cp asks for it to check that a partial
+ * copy holds what its source starts with, without either crossing the link.
+ */
+export async function hashFile(file: string, length?: number): Promise<FileHash> {
+  const target = pathSchema.parse(file);
+  const wanted = lengthSchema.parse(length);
+  const handle = await openRegular(target, constants.O_RDONLY, { refused: () => new Error(`Cannot hash ${target}: it is a link, or not a regular file.`) });
+  try {
+    const hasher = createHash("sha256");
+    const buffer = Buffer.alloc(MAX_FILE_CHUNK_BYTES);
+    const deadline = Date.now() + HASH_TIME_LIMIT_MS;
+    let bytes = 0;
+    while (wanted === undefined || bytes < wanted) {
+      if (Date.now() > deadline) throw new Error(`Hashing ${target} took longer than ${HASH_TIME_LIMIT_MS / 60_000} minutes, so it was stopped.`);
+      const { bytesRead } = await handle.read(buffer, 0, wanted === undefined ? buffer.length : Math.min(buffer.length, wanted - bytes), bytes);
+      if (!bytesRead) break;
+      hasher.update(buffer.subarray(0, bytesRead));
+      bytes += bytesRead;
+    }
+    return { sha256: hasher.digest("hex"), bytes };
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Put a partial copy (cns cp) in place: rename `from`, which must be partName(`to`)'s name beside
+ * `to`, over `to`. `from` must be a regular file this user owns with no other name, and `to`
+ * nothing yet or a regular file, never a link or a directory. The copy is synced to disk first,
+ * checked against `size`, and given `to`'s permission bits, or for a new file `from`'s within `mode`.
+ */
+export async function renameFile(from: string, to: string, options: RenameOptions = {}): Promise<void> {
+  const part = path.resolve(pathSchema.parse(from));
+  const target = path.resolve(pathSchema.parse(to));
+  const { size, mode = 0o777 } = renameOptionsSchema.parse(options);
+  const expected = path.join(path.dirname(target), partName(path.basename(target)));
+  if (part !== expected) throw new Error(`renameFile puts a partial copy in place beside its file: for ${target} that is ${expected}, not ${part}.`);
+  const existing = await lstat(target).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
+  if (existing && !existing.isFile()) {
+    throw new Error(`Cannot replace ${target}: it is ${existing.isDirectory() ? "a directory" : existing.isSymbolicLink() ? "a link" : "not a regular file"}.`);
+  }
+  const handle = await openRegular(part, constants.O_RDWR, { own: true, refused: () => inTheWay(part) });
+  try {
+    await handle.sync();
+    const found = await handle.stat();
+    if (size !== undefined && found.size !== size) throw new Error(`${part} holds ${found.size} bytes, not ${size}, so it was not put in place.`);
+    await handle.chmod(existing ? existing.mode & 0o777 : found.mode & mode);
+  } finally {
+    await handle.close();
+  }
+  await replaceFile(part, target);
 }
 
 /** Set a file's modification time, following links, so that a copy can keep its source's. */

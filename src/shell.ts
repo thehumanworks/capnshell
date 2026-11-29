@@ -4,8 +4,8 @@ import { RpcTarget } from "capnweb";
 import treeKill from "tree-kill";
 import { CNS_VERSION } from "./version.js";
 import {
-  accessPath, globFiles, makeDirectory, readDirectory, readFileChunk, setModified, statPath, writeFileAt, writeWholeFile,
-  type AccessOptions, type GlobOptions, type ReadFileOptions, type WriteAtOptions,
+  accessPath, globFiles, hashFile, makeDirectory, readDirectory, readFileChunk, renameFile, setModified, statPath, writeFileAt, writeWholeFile,
+  type AccessOptions, type GlobOptions, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "./files.js";
 import { listSkillFiles, listSkills, readSkillFile } from "./skills.js";
 import { PortForward, portSchema } from "./forward.js";
@@ -18,7 +18,8 @@ import {
 export { MAX_TIMEOUT_MS, type RunOptions } from "./platform.js";
 export {
   MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_GLOB_RESULTS, MAX_WRITE_BYTES,
-  type AccessOptions, type DirectoryEntry, type FileChunk, type FileKind, type FileStat, type GlobOptions, type ReadFileOptions, type WriteAtOptions,
+  type AccessOptions, type DirectoryEntry, type FileChunk, type FileHash, type FileKind, type FileStat, type GlobOptions, type ReadFileOptions,
+  type RenameOptions, type WriteAtOptions,
 } from "./files.js";
 export {
   FINISHED_SESSION_MS, MAX_NAMED_PTYS, MAX_PTY_BACKLOG_BYTES, MAX_PTY_INPUT_BYTES, MAX_SCREEN_HISTORY, sessionNameSchema,
@@ -46,7 +47,15 @@ export interface ShellInfo {
   pid: number;
   /** The cns version the peer runs; absent from releases before it was reported. */
   version?: string;
+  /** Calls the peer answers that older releases do not, so a caller can tell without trying them (FEATURES). */
+  features?: string[];
 }
+
+/**
+ * The calls this release answers that earlier ones did not: hashFile, renameFile and writeFileAt's
+ * `part`, with which cns cp continues a partial copy on this device.
+ */
+export const FEATURES = ["hashFile", "renameFile"];
 export interface RunResult {
   stdout: string;
   stderr: string;
@@ -100,6 +109,7 @@ export function localShellInfo(): ShellInfo {
     cwd: os.homedir(),
     pid: process.pid,
     version: CNS_VERSION,
+    features: [...FEATURES],
   };
 }
 
@@ -330,6 +340,18 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
   async writeFileAt(path: string, data: Uint8Array, options: WriteAtOptions = {}) {
     if (this.#closed) throw new Error("This shell session is closed.");
     return writeFileAt(path, data, options);
+  }
+
+  /** The SHA-256 of a regular file's first `length` bytes, or all of it, worked out here. */
+  async hashFile(path: string, length?: number) {
+    if (this.#closed) throw new Error("This shell session is closed.");
+    return hashFile(path, length);
+  }
+
+  /** Put a partial copy, written with writeFileAt's `part`, in place over the file beside it it is named for. */
+  async renameFile(from: string, to: string, options: RenameOptions = {}) {
+    if (this.#closed) throw new Error("This shell session is closed.");
+    return renameFile(from, to, options);
   }
 
   /** Set a file's modification time, so that a copy keeps its source's. */
