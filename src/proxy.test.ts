@@ -90,7 +90,8 @@ async function refusal(promise: Promise<unknown>): Promise<[number | undefined, 
   return assert.fail("not refused");
 }
 
-test("names resolve on the device, every address is checked, and the checked literal is dialed once", async (t) => {
+// Windows' resolver asks DNS for the numbers below, which can take seconds each.
+test("names resolve on the device, every address is checked, and the checked literal is dialed once", { timeout: 30000 }, async (t) => {
   const port = await echo(t);
   const { reach, dialed, looked } = simulated(port, {
     "mixed.lan": ["93.184.215.14", "10.0.0.6"], "rebind.lan": ["93.184.215.14", "127.0.0.1"], "localtest.me": ["127.0.0.1"],
@@ -113,8 +114,21 @@ test("names resolve on the device, every address is checked, and the checked lit
   assert.deepEqual(await refusal(proxy.connect("rebind.lan", 80, sink)), [REPLY.notAllowed, "it resolves to 93.184.215.14 and 1 more, none allowed, on none of the local networks there."]);
   const itself = "the device itself, which this device reaches only on a port cns forward could reach: port is not one.";
   assert.deepEqual(await refusal(proxy.connect("localtest.me", 80, sink)), [REPLY.notAllowed, `it resolves to 127.0.0.1, ${itself}`]);
-  // Numbers that this device's resolver turns into 127.0.0.1.
-  for (const name of ["2130706433", "0x7f.1", "localhost"]) assert.deepEqual(await refusal(proxy.connect(name, 80, sink)), [REPLY.notAllowed, `it resolves to 127.0.0.1, ${itself}`], name);
+  // Numbers that glibc's and macOS's resolvers turn into 127.0.0.1. Windows' resolves none of them
+  // (it asks DNS, which knows none), so it refuses them as unresolved; either way none is dialed.
+  const numbers = ["2130706433", "0x7f.1", "127.1", "0177.0.0.1", "localhost"];
+  const verdicts = await Promise.all(numbers.map((name) => refusal(proxy.connect(name, 80, sink))));
+  for (const [index, name] of numbers.entries()) {
+    const [reply, message] = verdicts[index]!;
+    if (process.platform !== "win32") assert.deepEqual([reply, message], [REPLY.notAllowed, `it resolves to 127.0.0.1, ${itself}`], name);
+    // localhost resolves there, perhaps to ::1 first.
+    else if (reply === REPLY.notAllowed) assert.ok(message.startsWith("it resolves to ") && message.endsWith(`, ${itself}`), `${name}: ${message}`);
+    else {
+      assert.equal(reply, REPLY.hostUnreachable, name);
+      assert.ok([`${name} does not resolve there.`, `${name} did not resolve within 10 seconds there.`].includes(message), `${name}: ${message}`);
+    }
+  }
+  const unresolved = verdicts.filter(([reply]) => reply !== REPLY.notAllowed).length;
   assert.deepEqual(await refusal(proxy.connect("127.0.0.1", 80, sink)), [REPLY.notAllowed, `127.0.0.1 is ${itself}`]);
   assert.deepEqual(await refusal(proxy.connect("93.184.215.14", 443, sink)), [REPLY.notAllowed, "93.184.215.14 is on none of the local networks there."]);
   assert.deepEqual(dialed, []);
@@ -139,7 +153,7 @@ test("names resolve on the device, every address is checked, and the checked lit
   proxy[Symbol.dispose]();
   const stats = await proxy.ended;
   assert.deepEqual({ ...stats, bytesIn: 0, bytesOut: 0 }, {
-    connections: 5, bytesIn: 0, bytesOut: 0, refused: 14,
+    connections: 5, bytesIn: 0, bytesOut: 0, refused: 16 - unresolved,
     destinations: [`nas.lan:${port}`, `10.0.0.9:${port}`, `[::ffff:10.0.0.8]:${port}`, `mixed.lan:${port}`, `${longest}:${port}`],
   });
   assert.deepEqual([stats.bytesIn, stats.bytesOut], [25, 25]);
