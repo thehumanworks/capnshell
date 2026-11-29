@@ -160,3 +160,14 @@ test("Finder's ._ and .DS_Store files stay in memory; other clients' files of th
   assert.equal(finderAgent("WebDAVLib/1.3"), true);
   assert.equal(finderAgent("gvfs/1.50.2"), false);
 });
+
+test("on a device that tells cases apart, a move to another case of a name is a move over that file", { skip: process.platform !== "linux" }, async (t) => {
+  const { ask, at } = await drive(t, "linux");
+  await writeFile(at("a.txt"), "a");
+  await writeFile(at("A.txt"), "A");
+  const move = (overwrite: string) => ask("MOVE", "/a.txt", { Destination: "http://127.0.0.1:4918/A.txt", Overwrite: overwrite });
+  assert.equal((await move("F")).status, 412);
+  assert.equal((await move("T")).status, 204);
+  assert.deepEqual(await readdir(at()), ["A.txt"]);
+  assert.equal(await readFile(at("A.txt"), "utf8"), "a");
+});
