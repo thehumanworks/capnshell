@@ -180,10 +180,18 @@ export async function runCopy(config: PeerConfig): Promise<number> {
   }
 }
 
-/** What to run to continue from the partial copies in `parts`, when the devices can. */
+/**
+ * What to run to continue from the partial copies in `parts`; when a device cannot continue them,
+ * as an older source, that they are left here and copied from the start when run again.
+ */
 export function kept(parts: ReadonlySet<string>, continues: boolean): string | undefined {
-  if (!continues || !parts.size) return undefined;
+  if (!parts.size) return undefined;
   const [part] = parts;
+  if (!continues) {
+    return parts.size === 1
+      ? `the partial copy at ${strictlyPrintable(part!)} is left: the same cns cp run again copies the file from the start over it`
+      : `${parts.size} partial copies are left beside their files: the same cns cp run again copies the files from the start over them`;
+  }
   return parts.size === 1
     ? `the partial copy at ${strictlyPrintable(part!)} is kept: run the same cns cp again to continue from it`
     : `${parts.size} partial copies are kept beside their files: run the same cns cp again to continue from them`;

@@ -526,6 +526,30 @@ function reading(during: (file: string) => Promise<void>): Side {
   };
 }
 
+test("two copies to one file at once are not supported: the one that finishes second fails, and says so", async () => {
+  const here = await folder();
+  const there = await folder();
+  const bytes = randomBytes(2 * MiB);
+  await writeFile(path.join(there, "big.bin"), bytes);
+  // Another copy of the same file runs from start to end while this one is about to put its copy in place.
+  const local = localSide();
+  const racing: Side = {
+    ...local,
+    async openWrite(file, mode, options) {
+      const writer = await local.openWrite(file, mode, options);
+      const { finish } = writer;
+      return finish ? { ...writer, finish: async (size: number) => { await copy(localSide(), path.join(there, "big.bin"), localSide(), here); await finish(size); } } : writer;
+    },
+  };
+  const parts = new Set<string>();
+  await assert.rejects(copy(localSide(), path.join(there, "big.bin"), racing, here, { parts }), {
+    message: `The partial copy at ${path.join(here, partName("big.bin"))} went away while this copy wrote it, as when another cns cp to ${path.join(here, "big.bin")} put its copy in place first: run one cns cp to a file at a time.`,
+  });
+  assert.deepEqual([...parts], []);
+  assert.deepEqual(await readFile(path.join(here, "big.bin")), bytes);
+  assert.deepEqual(await readdir(here), ["big.bin"]);
+});
+
 test("a copy whose link drops once the device has put it in place, before it says so, is not copied again", async () => {
   const here = await folder();
   const home = await folder();
@@ -582,7 +606,9 @@ test("a partial copy is put in place only when it is the file this copy wrote, a
   assert.deepEqual([...parts], [path.join(here, partName("grows.log"))]);
   assert.equal(kept(parts, true), `the partial copy at ${path.join(here, partName("grows.log"))} is kept: run the same cns cp again to continue from it`);
   assert.equal(kept(new Set(["a", "b"]), true), "2 partial copies are kept beside their files: run the same cns cp again to continue from them");
-  assert.equal(kept(parts, false), undefined, "not when a device cannot continue it");
+  assert.equal(kept(parts, false), `the partial copy at ${path.join(here, partName("grows.log"))} is left: the same cns cp run again copies the file from the start over it`,
+    "as from an older device, which cannot hash its source");
+  assert.equal(kept(new Set(["a", "b"]), false), "2 partial copies are left beside their files: the same cns cp run again copies the files from the start over them");
   assert.equal(kept(new Set(), true), undefined);
   await copy(localSide(), source, localSide(), here, { parts });
   assert.deepEqual([...parts], [], "once in place, it is no longer kept");
@@ -599,7 +625,7 @@ test("a partial copy is put in place only when it is the file this copy wrote, a
   await writeFile(path.join(here, partName("gone.bin")), bytes.subarray(0, MiB));
   const local = localSide();
   const losing: Side = { ...local, hash: async (file, length) => { const found = await local.hash!(file, length); await rm(file); return found; } };
-  await assert.rejects(copy(localSide(), gone, losing, here), { code: "ENOENT" });
+  await assert.rejects(copy(localSide(), gone, losing, here), { message: new RegExp(`^The partial copy at .*${partName("gone.bin").replaceAll(".", "\\.")} went away while this copy wrote it`) });
   assert.equal((await readdir(here)).some((name) => name.includes("gone.bin")), false);
 });
 

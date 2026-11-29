@@ -294,7 +294,7 @@ export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellI
           async finish(size: number) {
             try { await call(async () => { await files.renameFile(file, partOf, { size, mode }); }); }
             catch (error) {
-              if (error instanceof LinkLost || /^Permission denied/.test(errorMessage(error))) throw error;
+              if (error instanceof LinkLost || /^Permission denied/.test(errorMessage(error)) || missing(error)) throw error;
               if (theirs(file, error) instanceof NoPart) throw theirs(file, error);
               throw new Error(`Cannot put the copy in place at ${device}:${partOf}: ${errorMessage(error)}`, { cause: error });
             }
@@ -596,6 +596,10 @@ async function copyFile(from: Side, source: string, described: Described, to: Si
         into = target;
         done = 0;
         continue;
+      }
+      if (part && missing(error) && errorMessage(error).includes(part)) {
+        parts?.delete(`${to.prefix}${part}`);
+        throw new Error(`The partial copy at ${to.prefix}${part} went away while this copy wrote it, as when another cns cp to ${to.prefix}${target} put its copy in place first: run one cns cp to a file at a time.`, { cause: error });
       }
       if (!(error instanceof LinkLost)) throw error;
       await error.again();
