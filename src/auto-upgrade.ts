@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,14 +23,12 @@ import { CNS_VERSION, compareVersions, describeVersion, reportedVersion } from "
  */
 
 const SETTING = "auto-upgrade";
-/** The quiet window, local time: from 03:00, two hours. */
-export const WINDOW_START_HOUR = 3;
-export const WINDOW_MINUTES = 120;
+/** The quiet window, local time: the hours from 03:00 to 05:00. */
+const WINDOW_START_HOUR = 3;
+const WINDOW_END_HOUR = 5;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-/** A check in the window comes at least this long after the last one, so that a night has one at most. */
-const MIN_GAP = 12 * HOUR;
 /** How long the restart has to bring up a daemon on the new cns before the old one, still running, says it did not. */
 export const RESTART_MS = 10 * MINUTE;
 /** How the audit log names this device, which acts on its own: no paired device's name has a space. */
@@ -43,8 +41,6 @@ const settingsSchema = z.object({
   enabled: z.boolean(),
   /** When it was turned on or off, in milliseconds since the epoch. */
   changedAt: z.number(),
-  /** Picks each day's minute in the window, so that a fleet's devices do not ask GitHub at once. */
-  seed: z.string().regex(/^[0-9a-f]{32}$/),
   /** The last check: when it began, how it ended, the cns it ran and the release it found, and what to run next. */
   last: z.object({ at: z.number(), outcome: z.enum(AUTO_OUTCOMES), from: version, to: version.optional(), reason: note.optional(), next: note.optional() }).optional(),
   /** The last time a check upgraded cns: when the daemon came back on the release. */
@@ -96,57 +92,36 @@ export function setAuto(enabled: boolean, now = Date.now()): { settings: AutoSet
   const settings = updateAuto((current) => {
     if ((current?.enabled ?? false) === enabled) return undefined;
     changed = true;
-    return { ...current, enabled, changedAt: now, seed: current?.seed ?? randomBytes(16).toString("hex") };
+    return { ...current, enabled, changedAt: now };
   });
   return { settings, changed };
 }
 
 // The schedule. Times are local, as a person reads "between 03:00 and 05:00 here".
 const pad = (value: number) => String(value).padStart(2, "0");
-/** Local midnight, `days` after the day of `time`. */
-function localDay(time: number, days = 0): Date {
-  const date = new Date(time);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
-}
-const at = (day: Date, minutes: number) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), WINDOW_START_HOUR, minutes).getTime();
 /** A time as a person reads it here: 2026-11-30 03:41. */
 export function localTime(time: number): string {
   const date = new Date(time);
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 /** The window's hours, as a person reads them. */
-export const WINDOW = `${pad(WINDOW_START_HOUR)}:00 and ${pad(WINDOW_START_HOUR + Math.floor(WINDOW_MINUTES / 60))}:${pad(WINDOW_MINUTES % 60)}`;
-
-/** The minute of `day`'s window at which a device with `seed` checks: another one each day, and on each device. */
-export function slotOn(day: Date, seed: string): number {
-  const minute = createHash("sha256").update(`${seed}:${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`).digest().readUInt32BE(0) % WINDOW_MINUTES;
-  return at(day, minute);
-}
-
-/** The end of the window that `time` falls in; undefined outside one. */
-function windowAround(time: number): number | undefined {
-  const day = localDay(time);
-  return time >= at(day, 0) && time < at(day, WINDOW_MINUTES) ? at(day, WINDOW_MINUTES) : undefined;
-}
+export const WINDOW = `${pad(WINDOW_START_HOUR)}:00 and ${pad(WINDOW_END_HOUR)}:00`;
 
 /**
- * When the next check is due, by the setting alone; undefined while it is off. It is the day's
- * minute in the window (slotOn), from the first window after it was turned on, at least MIN_GAP
- * after the last check, while that window lasts; or, for a device that was asleep then, once a day
- * has passed since the last check (or since it was turned on), but never inside a window, where
- * the day's minute is the time. A time already past means due now.
+ * Whether a check is due, by the setting alone: while it is on, in the window when none ran since
+ * that night's 03:00, or once a day has passed since the last check (or since it was turned on),
+ * as for a device asleep through the window. The daemon looks hourly, from a few minutes after it
+ * starts, which spreads devices across the window.
  */
-export function nextAttempt(settings: AutoSettings | undefined, now: number): number | undefined {
-  if (!settings?.enabled) return undefined;
-  const last = settings.last?.at;
-  let slot = Infinity;
-  for (let days = 0; days <= 2 && slot === Infinity; days++) {
-    const day = localDay(now, days);
-    const minute = slotOn(day, settings.seed);
-    if (at(day, WINDOW_MINUTES) > now && minute >= settings.changedAt && (last === undefined || minute - last >= MIN_GAP)) slot = minute;
-  }
-  const late = Math.max((last ?? settings.changedAt) + DAY, now);
-  return Math.min(slot, windowAround(late) ?? late);
+export function isDue(settings: AutoSettings | undefined, now: number): boolean {
+  if (!settings?.enabled) return false;
+  const last = settings.last?.at ?? settings.changedAt;
+  // A clock that was once ahead left a time to come: due now, rather than once that time has passed.
+  if (last > now) return true;
+  const date = new Date(now);
+  const tonight = new Date(date.getFullYear(), date.getMonth(), date.getDate(), WINDOW_START_HOUR).getTime();
+  const inWindow = date.getHours() >= WINDOW_START_HOUR && date.getHours() < WINDOW_END_HOUR;
+  return (inWindow && last < tonight) || now - last >= DAY;
 }
 
 // Finding mise. A service's daemon has the service's PATH, which may not hold it.
@@ -304,16 +279,14 @@ const iso = (time: number) => new Date(time).toISOString();
 
 /**
  * The daemon's daily check: start() when the daemon is up, stop() when it stops. It reads the
- * setting at each look at the clock, so cns upgrade --auto on or off takes effect within the hour
- * without a restart. One check at a time, and at most one per MIN_GAP in a daemon's life, even
- * when the setting cannot be saved.
+ * setting at each hourly look at the clock, so cns upgrade --auto on or off takes effect within
+ * the hour without a restart. One check at a time.
  */
 export class AutoUpgrader {
   #host: AutoHost;
   #parts: AutoParts;
   #timer: unknown;
   #busy: Promise<void> | undefined;
-  #attemptedAt: number | undefined;
   #stopped = false;
   #unreadable: string | undefined;
 
@@ -354,24 +327,11 @@ export class AutoUpgrader {
     }
   }
 
-  /** When to look next: the next check, not before a restart under way has had its time or MIN_GAP after this daemon's last check, and within the hour. */
-  #due(settings: AutoSettings | undefined, now: number): number | undefined {
-    let next = nextAttempt(settings, now);
-    if (next === undefined) return undefined;
-    if (settings?.pending) next = Math.max(next, settings.pending.at + RESTART_MS);
-    if (this.#attemptedAt !== undefined) next = Math.max(next, this.#attemptedAt + MIN_GAP);
-    return next;
-  }
-
   #arm(ms: number): void {
     if (this.#stopped) return;
     this.#timer = this.#parts.setTimer(() => {
-      void this.check().catch((error: unknown) => this.#host.say(`Auto-upgrade: ${errorMessage(error)}`)).finally(() => {
-        const now = this.#parts.now();
-        const next = this.#due(this.#read(), now);
-        // A timer counts only while the device is awake: looking hourly finds a day passed soon after it wakes.
-        this.#arm(next === undefined ? HOUR : Math.min(HOUR, Math.max(MINUTE, next - now)));
-      });
+      // A timer counts only while the device is awake: looking hourly finds a day passed soon after it wakes.
+      void this.check().catch((error: unknown) => this.#host.say(`Auto-upgrade: ${errorMessage(error)}`)).finally(() => this.#arm(HOUR));
     }, ms);
   }
 
@@ -381,8 +341,9 @@ export class AutoUpgrader {
     if (this.#stopped) return;
     const now = this.#parts.now();
     let settings = this.#read();
-    // A restart that never came: this daemon, or one before it, is still the one that runs.
-    if (settings?.pending && now >= settings.pending.at + RESTART_MS) {
+    // A restart that never came: this daemon, or one before it, is still the one that runs. One
+    // that began at a time to come, by a clock since set back, is over too.
+    if (settings?.pending && (now >= settings.pending.at + RESTART_MS || settings.pending.at > now)) {
       const { pending } = settings;
       const log = path.join(path.dirname(path.resolve(this.#host.state)), "restart.log");
       this.#finish(pending.at, {
@@ -392,8 +353,8 @@ export class AutoUpgrader {
       }, pending.id);
       settings = this.#read();
     }
-    const due = this.#due(settings, now);
-    if (!settings || due === undefined || due > now) return;
+    // A restart under way has its time before another check starts.
+    if (!settings || !isDue(settings, now) || (settings.pending && now < settings.pending.at + RESTART_MS)) return;
     this.#busy = this.#attempt(now).finally(() => { this.#busy = undefined; });
     await this.#busy;
   }
@@ -413,7 +374,6 @@ export class AutoUpgrader {
 
   /** One check: learn the latest release and, when it is newer, upgrade to it with the steps cns upgrade takes. */
   async #attempt(started: number): Promise<void> {
-    this.#attemptedAt = started;
     const { version: from, executable } = this.#parts;
     let target: string;
     try { target = await this.#parts.latest(); }
@@ -490,15 +450,13 @@ export function describeRecord(record: AutoRecord): string {
 }
 
 /** Auto-upgrade as cns status --json gives it, for this device and for cns upgrade --all --dry-run on others. */
-export function autoJson(now = Date.now()): Record<string, unknown> {
+export function autoJson(): Record<string, unknown> {
   let settings: AutoSettings | undefined;
   try { settings = readAuto(); } catch (error) { return { enabled: false, error: errorMessage(error) }; }
-  const next = nextAttempt(settings, now);
   const { last, lastUpgrade, pending } = settings ?? {};
   return {
     enabled: settings?.enabled === true,
     changedAt: settings ? iso(settings.changedAt) : null,
-    next: next === undefined ? null : iso(Math.max(next, now)),
     last: last ? { at: iso(last.at), outcome: last.outcome, from: last.from, to: last.to ?? null, reason: last.reason ?? null, next: last.next ?? null } : null,
     lastUpgrade: lastUpgrade ? { at: iso(lastUpgrade.at), from: lastUpgrade.from, to: lastUpgrade.to } : null,
     upgrading: pending ? { since: iso(pending.at), to: pending.to } : null,
@@ -515,7 +473,7 @@ export interface DaemonFacts {
 }
 
 /** cns upgrade --auto status: the setting, whether the daemon here acts on it, the next check and how the last ones went. */
-export function describeAuto(settings: AutoSettings | undefined, daemon: DaemonFacts, { now = Date.now(), hostname = os.hostname(), platform = process.platform } = {}): string[] {
+export function describeAuto(settings: AutoSettings | undefined, daemon: DaemonFacts, { hostname = os.hostname(), platform = process.platform } = {}): string[] {
   const here = `this device (${hostname})`;
   if (!settings?.enabled) {
     const lines = [`Auto-upgrade is off for ${here}${settings ? ` since ${localTime(settings.changedAt)}` : ""}. cns upgrade --auto on turns it on: its daemon then upgrades cns itself once a day, between ${WINDOW} here.`];
@@ -528,10 +486,7 @@ export function describeAuto(settings: AutoSettings | undefined, daemon: DaemonF
   if (!daemon.running) lines.push("No daemon runs here, so nothing checks: cns up starts it.");
   else if (!daemon.upgradesItself) lines.push(`The daemon runs ${describeVersion(daemon.version)}, which does not upgrade itself: cns daemon restart moves it onto this cns, ${CNS_VERSION}.`);
   if (settings.pending) lines.push(`Upgrading:    mise installed cns ${settings.pending.to} at ${localTime(settings.pending.at)}, and the daemon is restarting on it.`);
-  const next = nextAttempt(settings, now);
-  if (next !== undefined) {
-    lines.push(`Next check:   ${next <= now ? "within the hour" : `around ${localTime(next)}`}. Each day's check comes at a minute picked between ${WINDOW} here; a device asleep then checks within an hour of waking, once a day has passed since its last check.`);
-  }
+  lines.push(`Checks:       once a day between ${WINDOW} here; a device asleep then checks within an hour of waking, once a day has passed since its last check.`);
   lines.push(`Last check:   ${settings.last ? `${localTime(settings.last.at)}, ${describeRecord(settings.last)}` : "none yet."}`);
   lines.push(`Last upgrade: ${settings.lastUpgrade ? `${localTime(settings.lastUpgrade.at)}, from cns ${settings.lastUpgrade.from} to ${settings.lastUpgrade.to}.` : "none yet."}`);
   lines.push("cns audit lists each check and how it went, as the action upgrade.");

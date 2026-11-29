@@ -5,7 +5,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import type { AuditEntry } from "./audit.js";
 import {
-  autoFile, autoJson, AutoUpgrader, describeAuto, findMise, HERE, localDevice, nextAttempt, readAuto, RESTART_MS, setAuto, slotOn, THIS_DEVICE, updateAuto, usualMisePlaces,
+  autoFile, autoJson, AutoUpgrader, describeAuto, findMise, HERE, isDue, localDevice, readAuto, RESTART_MS, setAuto, THIS_DEVICE, updateAuto, usualMisePlaces,
   type AutoParts, type AutoSettings, type FoundMise, type MiseSearch,
 } from "./auto-upgrade.js";
 import { autoSummary, commandLine, MISE_TOOL, type Device } from "./commands/upgrade.js";
@@ -73,38 +73,45 @@ function fakeDevice({ sessions = [] as string[], keepsSessions = false, answers 
 function upgrader({ at, feed, release = "2.20.0", ...parts }: Partial<AutoParts> & { at?: number; feed?: true; release?: string } = {}) {
   const said: string[] = [];
   const audited: AuditEntry[] = [];
-  const timers: number[] = [];
+  const timers: Array<{ run: () => void; ms: number }> = [];
   let now = at ?? local(2026, 11, 30, 12);
   let asked = 0;
   const checker = new AutoUpgrader({ state, say: (line) => said.push(line), audit: (entry) => audited.push(entry) }, {
     now: () => now, random: () => 0.5, version: "2.19.0", executable: old, pid: 4242, platform: "linux",
     ...feed ? {} : { latest: async () => { asked++; return release; } },
     findMise: async () => mise,
-    setTimer: (_run, ms) => { timers.push(ms); return ms; }, clearTimer: () => {},
+    setTimer: (run, ms) => { timers.push({ run, ms }); return ms; }, clearTimer: () => {},
     ...parts,
   });
   return { checker, said, audited, timers, asked: () => asked, set: (time: number) => { now = time; } };
 }
 
-/** The setting as it would be once turned on at `on`, with a seed of the test's. */
+/** The setting as it would be once turned on at `on`. */
 function enabled(on: number, more: Partial<AutoSettings> = {}): AutoSettings {
-  return { enabled: true, changedAt: on, seed: "0123456789abcdef0123456789abcdef", ...more };
+  return { enabled: true, changedAt: on, ...more };
 }
 
-/** The first time the check is due at `on`'s setting, looking minute by minute from `from`. */
+/** The first time the check is due, looking minute by minute from `from`. */
 function firstDue(settings: AutoSettings, from: number, within = 3 * DAY): number | undefined {
-  for (let time = from; time < from + within; time += MINUTE) {
-    const next = nextAttempt(settings, time);
-    if (next !== undefined && next <= time) return time;
-  }
+  for (let time = from; time < from + within; time += MINUTE) if (isDue(settings, time)) return time;
   return undefined;
 }
+
+/** When a device awake from `from` checks, looked at minute by minute for `days`, each check kept as the last. */
+function checksFrom(settings: AutoSettings, from: number, days: number): number[] {
+  const checks: number[] = [];
+  for (let time = from; time < from + days * DAY; time += MINUTE) {
+    if (isDue(settings, time)) { checks.push(time); settings = { ...settings, last: { at: time, outcome: "current", from: "2.19.0" } }; }
+  }
+  return checks;
+}
+const hourOf = (time: number) => new Date(time).getHours();
 
 test("auto-upgrade is off by default: nothing is saved, nothing is due, and a check asks nothing", async (t) => {
   await configured(t);
   assert.equal(readAuto(), undefined);
-  assert.equal(nextAttempt(undefined, Date.now()), undefined);
-  assert.deepEqual(autoJson(), { enabled: false, changedAt: null, next: null, last: null, lastUpgrade: null, upgrading: null });
+  assert.equal(isDue(undefined, Date.now()), false);
+  assert.deepEqual(autoJson(), { enabled: false, changedAt: null, last: null, lastUpgrade: null, upgrading: null });
   const { checker, asked, audited } = upgrader();
   await checker.check();
   assert.equal(asked(), 0);
@@ -116,16 +123,15 @@ test("auto-upgrade is off by default: nothing is saved, nothing is due, and a ch
   assert.equal(autoSummary(autoJson()), "Auto-upgrade: off.");
 });
 
-test("cns upgrade --auto on and off are kept in a private file, with the seed that picks each day's minute", async (t) => {
+test("cns upgrade --auto on and off are kept in a private file", async (t) => {
   await configured(t);
   const on = setAuto(true, 1000);
   assert.equal(on.changed, true);
-  assert.equal(on.settings?.enabled, true);
-  assert.match(on.settings!.seed, /^[0-9a-f]{32}$/);
+  assert.deepEqual(on.settings, { enabled: true, changedAt: 1000 });
   if (process.platform !== "win32") assert.equal((await stat(autoFile())).mode & 0o777, 0o600);
   assert.equal(setAuto(true, 2000).changed, false, "already on");
   const off = setAuto(false, 3000);
-  assert.deepEqual(off.settings, { enabled: false, changedAt: 3000, seed: on.settings!.seed });
+  assert.deepEqual(off.settings, { enabled: false, changedAt: 3000 });
   // What a check kept stays across the switch.
   updateAuto((current) => current && { ...current, last: { at: 2500, outcome: "current", from: "2.19.0", to: "2.19.0" } });
   assert.equal(setAuto(true, 4000).settings?.last?.outcome, "current");
@@ -138,69 +144,70 @@ test("cns upgrade --auto on and off are kept in a private file, with the seed th
   assert.throws(() => readAuto(), /cns cannot read .*auto-upgrade .*To start over, delete it and run cns upgrade --auto on, or off\./);
 });
 
-test("each day's check comes at a minute in the quiet window, another one each day and on each device", () => {
-  const seed = "0123456789abcdef0123456789abcdef";
-  const minutes = new Set<number>();
-  for (let day = 1; day <= 30; day++) {
-    const slot = slotOn(new Date(2026, 10, day), seed);
-    const at = new Date(slot);
-    assert.equal(at.getDate(), day);
-    assert.ok(at.getHours() >= 3 && at.getHours() < 5, at.toString());
-    minutes.add(at.getHours() * 60 + at.getMinutes());
-  }
-  assert.ok(minutes.size > 15, `${minutes.size} distinct minutes in 30 days`);
-  const others = Array.from({ length: 20 }, (_, index) => slotOn(new Date(2026, 10, 30), index.toString(16).padStart(32, "0")));
-  assert.ok(new Set(others).size > 10, "devices spread out");
-});
-
-test("the check is due once a day: at the day's minute in the window, or for a device asleep then, at its next hourly check once a day has passed", () => {
+test("the check is due once a night in the window, or once a day has passed since the last, as after a night asleep", () => {
   const on = local(2026, 11, 29, 14);
-  const settings = enabled(on);
-  // Turned on in the afternoon: the first check is that night's minute, and not a minute before.
-  const night = slotOn(new Date(2026, 10, 30), settings.seed);
-  assert.equal(nextAttempt(settings, on), night);
-  assert.equal(firstDue(settings, on), night);
-  // Once it has checked, the next is the next night's, not 24 hours after.
-  const checked = enabled(on, { last: { at: night, outcome: "current", from: "2.19.0", to: "2.19.0" } });
-  const next = slotOn(new Date(2026, 11, 1), settings.seed);
-  assert.equal(firstDue(checked, night + MINUTE), next);
-  // Asleep through the window: due once 24 hours have passed since the last check, outside the window.
-  const asleep = local(2026, 12, 1, 8);
-  assert.equal(nextAttempt(checked, asleep), asleep, "a day and more since the last check: due now");
-  const afternoon = enabled(on, { last: { at: local(2026, 11, 30, 10), outcome: "current", from: "2.19.0" } });
-  assert.equal(nextAttempt(afternoon, local(2026, 12, 1, 9)), local(2026, 12, 1, 10), "the night's window is over: a day after the last check");
-  assert.equal(nextAttempt(afternoon, local(2026, 12, 1, 6)), local(2026, 12, 1, 10), "23 hours after: not yet");
-  // A day overdue but awake in the window: the day's minute, not at once.
-  const overdue = enabled(on, { last: { at: local(2026, 11, 29, 10), outcome: "failed", from: "2.19.0" } });
-  const inside = local(2026, 12, 1, 3, 0);
-  const minute = slotOn(new Date(2026, 11, 1), settings.seed);
-  assert.equal(nextAttempt(overdue, inside), minute);
-  // Turned on inside the window, after its minute: that night is passed by, unless a day passes first.
-  const late = enabled(minute + MINUTE);
-  assert.ok(nextAttempt(late, minute + MINUTE)! > local(2026, 12, 1, 5));
+  // Turned on in the afternoon: the first check is that night, from 03:00, and not a minute before.
+  assert.equal(firstDue(enabled(on), on), local(2026, 11, 30, 3, 0));
+  // Once it has checked in the window, not again that night; the next is the next night's.
+  const checked = enabled(on, { last: { at: local(2026, 11, 30, 4, 30), outcome: "current", from: "2.19.0" } });
+  assert.equal(firstDue(checked, local(2026, 11, 30, 4, 31)), local(2026, 12, 1, 3, 0));
+  // Asleep through the window: due once a day has passed since the last check, and not before.
+  const asleep = enabled(on, { last: { at: local(2026, 11, 30, 10), outcome: "current", from: "2.19.0" } });
+  assert.equal(isDue(asleep, local(2026, 12, 1, 9, 59)), false);
+  assert.equal(isDue(asleep, local(2026, 12, 1, 10)), true);
+  // Turned on inside the window: that night is passed by, unless a day passes first.
+  assert.equal(firstDue(enabled(local(2026, 12, 1, 3, 30)), local(2026, 12, 1, 3, 30)), local(2026, 12, 2, 3, 0));
   // Off: never due.
-  assert.equal(nextAttempt({ ...settings, enabled: false }, night), undefined);
+  assert.equal(firstDue({ ...checked, enabled: false }, on), undefined);
 });
 
-test("the daemon looks at the clock a few minutes after it starts, then at the next check or within the hour, and checks once", async (t) => {
+test("a device that wakes in the evening checks then, and comes back to the window the next night", () => {
+  for (const hour of [10, 17, 19, 23]) {
+    const wake = local(2026, 12, 1, hour);
+    // A day and more asleep: due the minute it wakes, then each night in the window, once.
+    const checks = checksFrom(enabled(wake - 10 * DAY, { last: { at: wake - 2 * DAY, outcome: "current", from: "2.19.0" } }), wake, 14);
+    assert.equal(checks[0], wake);
+    assert.deepEqual(checks.slice(1).map(hourOf), Array(checks.length - 1).fill(3), `woke at ${hour}:00: ${checks.map((time) => new Date(time).toString()).join(", ")}`);
+    assert.equal(checks.length, 15, `woke at ${hour}:00: one check that evening, then one a night`);
+  }
+});
+
+test("a clock that was once ahead does not stop the checks until its time comes", async (t) => {
+  const now = local(2026, 12, 1, 14);
+  // A check, or the switch, kept at a time a year to come: due now, and then as usual.
+  assert.equal(isDue(enabled(now - DAY, { last: { at: now + 365 * DAY, outcome: "current", from: "2.19.0" } }), now), true);
+  assert.equal(isDue(enabled(now + 365 * DAY), now), true);
+  // A restart handed off at a time to come is over: it says so and the checks go on.
+  await configured(t);
+  updateAuto(() => enabled(now - DAY, { pending: { id: "0123456789abcdef", at: now + 365 * DAY, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh } }));
+  const { checker, asked } = upgrader({ at: now, release: "2.19.0" });
+  await checker.check();
+  assert.equal(readAuto()?.pending, undefined);
+  assert.equal(asked(), 1);
+  assert.equal(readAuto()?.last?.outcome, "current");
+});
+
+test("the daemon looks at the clock a few minutes after it starts, then hourly, and checks once", async (t) => {
   await configured(t);
   const on = local(2026, 11, 29, 14);
   updateAuto(() => enabled(on));
-  const night = slotOn(new Date(2026, 10, 30), enabled(on).seed);
+  const night = local(2026, 11, 30, 3, 30);
   const { checker, timers, asked, set, audited } = upgrader({ at: on, release: "2.19.0" });
   checker.start();
-  assert.deepEqual(timers, [MINUTE + 0.5 * 9 * MINUTE]);
-  // Not due in the afternoon.
-  await checker.check();
+  assert.deepEqual(timers.map((timer) => timer.ms), [MINUTE + 0.5 * 9 * MINUTE]);
+  // Not due in the afternoon; the next look is an hour on.
+  timers[0]!.run();
+  for (let tick = 0; tick < 20 && timers.length < 2; tick++) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(asked(), 0);
-  // Due at the night's minute: two looks at once make one check.
+  assert.deepEqual(timers.map((timer) => timer.ms), [MINUTE + 0.5 * 9 * MINUTE, HOUR]);
+  // Due in the night's window: two looks at once make one check.
   set(night);
   await Promise.all([checker.check(), checker.check()]);
   assert.equal(asked(), 1);
   assert.equal(readAuto()?.last?.outcome, "current");
-  set(night + 5 * MINUTE);
+  set(night + HOUR);
   await checker.check();
-  assert.equal(asked(), 1, "once a day");
+  assert.equal(asked(), 1, "once a night");
   assert.deepEqual(audited.map((entry) => [entry.peer, entry.action, entry.outcome, entry.target]), [[THIS_DEVICE, "upgrade", "current", "cns 2.19.0"]]);
   checker.stop();
 });
@@ -209,7 +216,7 @@ test("a newer release is installed with mise as cns upgrade does it, and the dae
   await configured(t);
   const on = local(2026, 11, 29, 14);
   updateAuto(() => enabled(on));
-  const night = slotOn(new Date(2026, 10, 30), enabled(on).seed);
+  const night = local(2026, 11, 30, 3, 30);
   const here = fakeDevice();
   const { checker, audited, said } = upgrader({ at: night, device: here.device });
   await checker.check();
@@ -246,17 +253,17 @@ test("a newer release is installed with mise as cns upgrade does it, and the dae
     start: new Date(night).toISOString(), end: new Date(night + MINUTE).toISOString(), id: pending!.id, peer: THIS_DEVICE, fingerprint: null, action: "upgrade", target: "cns 2.19.0 to 2.20.0", outcome: "upgraded",
   }]);
   assert.equal(formatAudit([back.audited[0]!]).split("\n")[1], `${new Date(night).toISOString().slice(0, 19).replace("T", " ")}  this device  upgrade  upgraded  cns 2.19.0 to 2.20.0`);
-  const lines = describeAuto(settings, { running: true, upgradesItself: true, executable: fresh, version: "2.20.0" }, { now: night + HOUR, hostname: "studio" });
+  const lines = describeAuto(settings, { running: true, upgradesItself: true, executable: fresh, version: "2.20.0" }, { hostname: "studio" });
   assert.match(lines.join("\n"), /^Last check: {3}\d{4}-\d\d-\d\d 0[34]:\d\d, upgraded from cns 2\.19\.0 to 2\.20\.0\.$/m);
   assert.match(lines.join("\n"), /^Last upgrade: \d{4}-\d\d-\d\d 0[34]:\d\d, from cns 2\.19\.0 to 2\.20\.0\.$/m);
-  assert.equal(autoSummary(autoJson(night + HOUR)), `Auto-upgrade: on, last upgraded itself on ${new Date(night + MINUTE).toISOString().slice(0, 10)}, to 2.20.0.`);
+  assert.equal(autoSummary(autoJson()), `Auto-upgrade: on, last upgraded itself on ${new Date(night + MINUTE).toISOString().slice(0, 10)}, to 2.20.0.`);
   back.checker.stop();
 });
 
 test("a restart that brings back the old cns, or none at all, is recorded as failed with what to run", async (t) => {
   await configured(t);
   const on = local(2026, 11, 29, 14);
-  const night = slotOn(new Date(2026, 10, 30), enabled(on).seed);
+  const night = local(2026, 11, 30, 3, 30);
   updateAuto(() => enabled(on, { pending: { id: "0123456789abcdef", at: night, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh } }));
   const same = upgrader({ at: night + MINUTE });
   same.checker.start();
@@ -295,7 +302,7 @@ test("named sessions that a restart would end leave the daemon as it is, and it 
   await configured(t);
   const on = local(2026, 11, 29, 14);
   updateAuto(() => enabled(on));
-  const night = slotOn(new Date(2026, 10, 30), enabled(on).seed);
+  const night = local(2026, 11, 30, 3, 30);
   const busy = fakeDevice({ sessions: ["build", "agent-1"] });
   const { checker, audited } = upgrader({ at: night, device: busy.device });
   await checker.check();
@@ -309,8 +316,7 @@ test("named sessions that a restart would end leave the daemon as it is, and it 
   assert.equal(audited[0]?.reason, "restarting the daemon would end its named sessions build, agent-1");
   assert.match(formatAudit(audited).split("\n")[1]!, /this device {2}upgrade {2}skipped {2}cns 2\.19\.0 to 2\.20\.0: restarting the daemon would end its named sessions build, agent-1$/);
   // The next check is the next night's.
-  const tomorrow = slotOn(new Date(2026, 11, 1), enabled(on).seed);
-  assert.equal(nextAttempt(readAuto(), night + MINUTE), tomorrow);
+  assert.equal(firstDue(readAuto()!, night + MINUTE), local(2026, 12, 1, 3, 0));
   assert.match(describeAuto(readAuto(), { running: true, upgradesItself: true }).join("\n"), /, skipped: restarting the daemon would end its named sessions build, agent-1\. It tries again the next day\./);
   // Sessions that outlive the restart go on running through it.
   await rm(autoFile());
@@ -325,7 +331,7 @@ test("a failed mise step is recorded with what to run here, and nothing restarts
   await configured(t);
   const on = local(2026, 11, 29, 14);
   updateAuto(() => enabled(on));
-  const night = slotOn(new Date(2026, 10, 30), enabled(on).seed);
+  const night = local(2026, 11, 30, 3, 30);
   const offline = fakeDevice({ answers: { "mise use -g": { code: 1, stderr: "mise ERROR failed to download\nmise ERROR HTTP status client error (404 Not Found)." } } });
   const { checker, audited } = upgrader({ at: night, device: offline.device });
   await checker.check();
@@ -360,7 +366,7 @@ test("a cns that Nix manages is left alone, without asking for mise, and status 
   await configured(t);
   const on = local(2026, 11, 29, 14);
   updateAuto(() => enabled(on));
-  const night = slotOn(new Date(2026, 10, 30), enabled(on).seed);
+  const night = local(2026, 11, 30, 3, 30);
   let looked = false;
   const nix = "/nix/store/abc-capnweb-shell-2.19.0/bin/cns";
   const { checker, audited } = upgrader({ at: night, executable: nix, findMise: async () => { looked = true; return mise; } });
@@ -380,7 +386,7 @@ test("mise found nowhere is recorded with what to run, never thrown", async (t) 
   await configured(t);
   const on = local(2026, 11, 29, 14);
   updateAuto(() => enabled(on));
-  const night = slotOn(new Date(2026, 10, 30), enabled(on).seed);
+  const night = local(2026, 11, 30, 3, 30);
   const { checker, audited } = upgrader({ at: night, findMise: async () => undefined });
   await checker.check();
   const last = readAuto()!.last!;
@@ -451,7 +457,7 @@ test("the release feed is asked as cns upgrade asks it", async (t) => {
   t.after(() => { server.stop(true); if (saved === undefined) delete process.env.CNS_RELEASES; else process.env.CNS_RELEASES = saved; });
   const on = local(2026, 11, 29, 14);
   updateAuto(() => enabled(on));
-  const night = slotOn(new Date(2026, 10, 30), enabled(on).seed);
+  const night = local(2026, 11, 30, 3, 30);
   const here = fakeDevice({ answers: { "mise use -g": { code: 1, stderr: "mise ERROR stop here" } } });
   const { checker } = upgrader({ at: night, device: here.device, feed: true });
   await checker.check();
