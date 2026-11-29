@@ -207,8 +207,11 @@ function sendFrom(senders: readonly Sender[], sleeper: string, here: readonly La
 /** How long cns run, cp, shell and forward wait for a device they woke, before their own limits apply. */
 export const WAKE_WAIT_MS = 30_000;
 
-/** Where openOrWake says what it does, and for tests, how it reaches senders and how long it waits. */
-export interface WakeOnUse { say?: (message: string) => void; waitMs?: number; reach?: Reach; here?: () => LanCard[]; send?: SendPacket }
+/**
+ * Where openOrWake says what it does, what it calls once a wake packet went out (cns cp, which
+ * wakes one device of two at most, counts so), and for tests, how it reaches senders and how long it waits.
+ */
+export interface WakeOnUse { say?: (message: string) => void; sent?: () => void; waitMs?: number; reach?: Reach; here?: () => LanCard[]; send?: SendPacket }
 
 /** Whether opening a link failed as nothing answered, or a relay closed it so: not a refusal by the device, such as a changed identity, nor a cancel. */
 const unanswered = (error: unknown, signal: AbortSignal) => !signal.aborted && (error instanceof AuthError ? error.code === "closed" : authExitCode(error) === 1);
@@ -243,6 +246,7 @@ export async function openOrWake<T>(name: string, open: (signal: AbortSignal, le
       for (const outcome of outcomes) say(reportLine(name, outcome));
       throw error;
     }
+    options.sent?.();
     const started = Date.now();
     const deadline = started + waitMs;
     const awake = () => say(`${name} is awake: it answered ${seconds(Date.now() - started)} after the wake packet`);

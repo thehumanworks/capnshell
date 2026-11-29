@@ -294,8 +294,10 @@ test("a command that finds a device not answering wakes it through a device on i
   await fleet(t);
   const { reach, commands } = devices({ nas: () => ({ code: 0 }), pi: () => ({ code: 0 }) });
   const target = link(2);
-  const { value, lines } = await opening("studio", target, reach);
+  let sent = 0;
+  const { value, lines } = await opening("studio", target, reach, { sent: () => sent++ });
   assert.equal(value, "link");
+  assert.equal(sent, 1);
   // The daemon's link first, as always; once woken, never: a link that new may still be replaced.
   assert.deepEqual(target.lends, [true, false, false]);
   assert.equal(lines.length, 2);
@@ -334,8 +336,10 @@ test("when the woken device does not answer in time, the command fails with the 
   const changed = await opening("studio", link(2, (attempt) => attempt === 1 ? new Error("unreachable") : new AuthError("identity-changed", "studio's identity changed.")), reach);
   assert.ok(changed.error instanceof AuthError && changed.error.code === "identity-changed");
   // No packet went out: each sender's line says why, and the command fails as it did.
-  const none = await opening("studio", link(1), devices({}).reach);
+  let sent = 0;
+  const none = await opening("studio", link(1), devices({}).reach, { sent: () => sent++ });
   assert.equal((none.error as Error).message, "Timed out connecting to ws://192.168.1.23:47381.");
+  assert.equal(sent, 0);
   assert.deepEqual(none.lines.slice(1).sort(), [
     "studio: not sent from nas: unreachable (Cannot connect to nas: connect ECONNREFUSED 192.168.1.9:47381). cns doctor nas shows how it is reached",
     "studio: not sent from pi: unreachable (Cannot connect to pi: connect ECONNREFUSED 192.168.1.9:47381). cns doctor pi shows how it is reached",
