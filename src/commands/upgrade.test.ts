@@ -412,17 +412,12 @@ test("--dry-run also says whether each device upgrades itself, and how its last 
   const plan = await upgradeDevice("studio", "2.9.0", behind.reach, { ...quick, dryRun: true });
   assert.match(reportLine(plan), /, which ends any open shells\. Auto-upgrade: on, last check on 2026-11-29: skipped\.$/);
   assert.equal(upgradeExitCode([plan]), 0);
-  // A device already current is asked too, for the plan alone; a cns too old to say, or one that refuses, says nothing.
-  const current = device({ version: "2.9.0", answers: { "cns status --json": status("2.9.0", { autoUpgrade: { enabled: false } }) } });
-  assert.equal(reportLine(await upgradeDevice("nas", "2.9.0", current.reach, { ...quick, dryRun: true })), "nas: already current (2.9.0). Auto-upgrade: off.");
-  assert.deepEqual(current.state.commands, ["cns status --json"]);
-  assert.equal(reportLine(await upgradeDevice("nas", "2.9.0", device({ version: "2.9.0" }).reach, { ...quick, dryRun: true })), "nas: already current (2.9.0)");
-  const refusing: Reach = async (name) => ({ ...await device({ version: "2.9.0" }).reach(name), run: async () => { throw new Error("Permission denied: shell not granted to laptop."); } });
-  assert.equal(reportLine(await upgradeDevice("nas", "2.9.0", refusing, { ...quick, dryRun: true })), "nas: already current (2.9.0)");
-  // Not without --dry-run: a current device runs nothing, and an upgrade's report is what it did.
-  const again = device({ version: "2.9.0", answers: { "cns status --json": status("2.9.0", { autoUpgrade: auto }) } });
-  assert.equal(reportLine(await upgradeDevice("nas", "2.9.0", again.reach, quick)), "nas: already current (2.9.0)");
-  assert.deepEqual(again.state.commands, []);
+  // A device already current is not asked anything, for the plan neither; a cns too old to say says nothing.
+  const current = device({ version: "2.9.0", answers: { "cns status --json": status("2.9.0", { autoUpgrade: auto }) } });
+  assert.equal(reportLine(await upgradeDevice("nas", "2.9.0", current.reach, { ...quick, dryRun: true })), "nas: already current (2.9.0)");
+  assert.deepEqual(current.state.commands, []);
+  const old = device({ answers: { "cns status --json": status("2.7.0", {}) } });
+  assert.doesNotMatch(reportLine(await upgradeDevice("studio", "2.9.0", old.reach, { ...quick, dryRun: true })), /Auto-upgrade/);
   const manual = device({ executable: "/nix/store/abc-capnweb-shell-2.7.0/bin/cns", answers: { "cns status --json": { code: 0, stdout: JSON.stringify({ version: "2.7.0", daemon: { executable: "/nix/store/abc-capnweb-shell-2.7.0/bin/cns", sessions: [] }, autoUpgrade: { ...auto, last: { ...auto.last, outcome: "left alone" } } }) } } });
   assert.match(reportLine(await upgradeDevice("nixbox", "2.9.0", manual.reach, { ...quick, dryRun: true })), /then cns daemon restart\. Auto-upgrade: on, last check on 2026-11-29: left alone\.$/);
 });

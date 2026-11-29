@@ -196,7 +196,7 @@ export interface Device {
 
 export type Reach = (name: string) => Promise<Device>;
 
-/** What became of one device, or for --dry-run, what would; with --dry-run, also whether it upgrades itself (autoSummary). */
+/** What became of one device, or for --dry-run, what would; with --dry-run, also whether one behind upgrades itself (autoSummary). */
 export type Outcome = (
   | { device: string; result: "upgraded"; from?: string; to: string }
   | { device: string; result: "current"; version: string }
@@ -369,12 +369,9 @@ export async function prepareUpgrade(name: string, device: Device, target: strin
     return { probed, facts: probed.code === 0 ? statusFacts(probed.stdout) : undefined };
   };
   // The daemon is what other devices use, whatever cns comes first on PATH there.
-  if (from !== undefined && compareVersions(from, target) >= 0) {
-    // A plan also says whether the device upgrades itself; a device too old to say, or that refuses, does not.
-    const auto = options.dryRun ? await status(cns).then(({ facts }) => facts?.autoUpgrade, () => undefined) : undefined;
-    return { device: name, result: "current", version: from, ...auto ? { auto } : {} };
-  }
+  if (from !== undefined && compareVersions(from, target) >= 0) return { device: name, result: "current", version: from };
   const { probed, facts } = await status(cns);
+  // A plan also says whether the device upgrades itself, from the status it read; one too old to say does not.
   const auto = options.dryRun && facts?.autoUpgrade ? { auto: facts.autoUpgrade } : {};
   const executable = facts?.daemon?.executable ?? undefined;
   if (installPath(executable) === "nix") return { device: name, result: "manual", reason: `Nix manages cns ${there}`, next: nixSteps(device.platform), ...auto };
