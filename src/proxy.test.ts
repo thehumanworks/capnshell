@@ -8,7 +8,7 @@ import { MessageChannel } from "node:worker_threads";
 import { newMessagePortRpcSession, RpcTarget, type RpcStub } from "capnweb";
 import type { AuditEntry } from "./audit.js";
 import { handshake, proxyFailure, replyFor } from "./commands/proxy.js";
-import { dialFailure, MAX_ADDRESSES, MAX_DESTINATIONS, MAX_FORWARDS, NetworkProxy, PortForward, type ForwardSink, type Reach } from "./forward.js";
+import { dialFailure, MAX_ADDRESSES, MAX_DESTINATIONS, MAX_FORWARD_CONNECTIONS, MAX_FORWARDS, NetworkProxy, PortForward, type ForwardSink, type Reach } from "./forward.js";
 import { GrantedShell, type GrantHolder } from "./granted-shell.js";
 import type { Interfaces } from "./local-networks.js";
 import { expandGrants } from "./peers.js";
@@ -143,6 +143,26 @@ test("names resolve on the device, every address is checked, and the checked lit
     destinations: [`nas.lan:${port}`, `10.0.0.9:${port}`, `[::ffff:10.0.0.8]:${port}`, `mixed.lan:${port}`, `${longest}:${port}`],
   });
   assert.deepEqual([stats.bytesIn, stats.bytesOut], [25, 25]);
+});
+
+test("a name that did not resolve in time keeps its place until its lookup ends: 32 at once at most", { timeout: 30000 }, async (t) => {
+  const port = await echo(t);
+  const { reach, looked } = simulated(port);
+  // Lookups of slow.lan end only when the test says: dns.lookup cannot be cancelled.
+  const ends: Array<() => void> = [];
+  const slow: Reach = { ...reach, lookup: (name) => name === "slow.lan" ? new Promise((resolve) => { ends.push(() => resolve([{ address: "10.0.0.5" }])); }) : reach.lookup(name) };
+  const proxy = new NetworkProxy("lookups", () => undefined, undefined, slow);
+  t.after(() => proxy[Symbol.dispose]());
+  const late = await Promise.all(Array.from({ length: MAX_FORWARD_CONNECTIONS }, () => refusal(proxy.connect("slow.lan", port, sink))));
+  for (const each of late) assert.deepEqual(each, [REPLY.hostUnreachable, "slow.lan did not resolve within 10 seconds there."]);
+  // Their connections are gone and their lookups still run: another name waits, an address needs none.
+  assert.deepEqual(await refusal(proxy.connect("nas.lan", port, sink)), [REPLY.failure, `${MAX_FORWARD_CONNECTIONS} names are still resolving there for this proxy; try again once one has.`]);
+  assert.equal(await echoed((given) => proxy.connect("10.0.0.9", port, given)), "hello");
+  assert.ok(!looked.includes("nas.lan"));
+  ends.shift()!();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(await echoed((given) => proxy.connect("nas.lan", port, given)), "hello");
+  for (const end of ends) end();
 });
 
 test("a host that cannot be reached says why, and on macOS that the device may need Local Network access", () => {

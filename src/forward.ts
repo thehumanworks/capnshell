@@ -320,6 +320,8 @@ const NAME = /^[A-Za-z0-9_.-]{1,253}$/;
 export const MAX_ADDRESSES = 8;
 /** Distinct destinations a proxy's audit entry names at most. */
 export const MAX_DESTINATIONS = 16;
+/** Names one proxy resolves at once at most. */
+export const MAX_LOOKUPS = MAX_FORWARD_CONNECTIONS;
 
 export interface ProxyStats extends ForwardStats { refused: number; destinations: string[] }
 /** How a proxy reaches the network here; tests pass their own. */
@@ -334,8 +336,8 @@ const here: Reach = {
   connect: connectBy,
 };
 
-/** A refused destination, with the SOCKS reply cns proxy gives for it: 2 not allowed, 4 unreachable or not resolved, 5 refused. */
-const refusal = <R extends 2 | 4 | 5>(message: string, reply: R) => Object.assign(new Error(message), { reply });
+/** A refused destination, with the SOCKS reply cns proxy gives for it: 1 failure, 2 not allowed, 4 unreachable or not resolved, 5 refused. */
+const refusal = <R extends 1 | 2 | 4 | 5>(message: string, reply: R) => Object.assign(new Error(message), { reply });
 /** Why a connection to `target` failed on this device, with its SOCKS reply: 5 refused there, else 4. */
 export function dialFailure(error: unknown, target: string, platform = process.platform): Error & { reply: 4 | 5 } {
   const code = (error as NodeJS.ErrnoException).code;
@@ -363,6 +365,8 @@ export class NetworkProxy extends RpcTarget {
   #reach: Reach;
   #refused = 0;
   #destinations = new Set<string>();
+  /** Lookups that have not ended, those that took too long included. */
+  #lookups = 0;
   /** What the proxy carried, once it has ended and its connections have closed. */
   readonly ended: Promise<ProxyStats>;
 
@@ -395,9 +399,14 @@ export class NetworkProxy extends RpcTarget {
     const literal = ipOf(host) !== undefined;
     let addresses = [host];
     if (!literal) {
+      if (this.#lookups >= MAX_LOOKUPS) throw refusal(`${MAX_LOOKUPS} names are still resolving there for this proxy; try again once one has.`, 1);
+      // A lookup cannot be cancelled: one that took too long keeps its place until it ends.
+      this.#lookups++;
+      const lookup = (async () => this.#reach.lookup(host))();
+      void lookup.then(() => { this.#lookups--; }, () => { this.#lookups--; });
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(refusal(`${host} did not resolve within ${CONNECT_MS / 1000} seconds there.`, 4)), CONNECT_MS); });
-      try { addresses = (await Promise.race([this.#reach.lookup(host), late])).map((found) => found.address); }
+      try { addresses = (await Promise.race([lookup, late])).map((found) => found.address); }
       catch (error) { throw (error as { reply?: unknown }).reply ? error : refusal(`${host} does not resolve there.`, 4); }
       finally { clearTimeout(timer); }
       if (!addresses.length) throw refusal(`${host} does not resolve there.`, 4);
