@@ -55,26 +55,56 @@ export const finderAgent = (userAgent: string | null) => /\bWebDAV(FS|Lib)\//.te
 const PART = /^\..+\.cns-part$/;
 const FOLDED_PART = /^\..+\.cns-part$/i;
 
-type Shell = "Bash" | "PowerShell";
-/** One word for `shell`: as it is where no character in it means anything there, else in single quotes, inside which neither reads anything. */
-function word(value: string, shell: Shell): string {
-  if ((shell === "Bash" ? /^[\w./:@%+=,-]+$/ : /^[\w./\\:-]+$/).test(value) && !value.startsWith("-")) return value;
+/** The quoting a line is written in: a POSIX shell's (bash, zsh) or PowerShell's. */
+export type Shell = "Bash" | "PowerShell";
+/** The shell a line is pasted into here: fish quotes as bash does, but reads \\ and \' inside single quotes. */
+export type LocalShell = Shell | "Fish";
+/**
+ * One word for `shell`: as it is where no character in it means anything there, else in single
+ * quotes, inside which neither reads anything. `always`: quoted even so, as a PowerShell string
+ * passed to a .NET method must be.
+ */
+function word(value: string, shell: Shell, always = false): string {
+  if (!always && (shell === "Bash" ? /^[\w./:@%+=,-]+$/ : /^[\w./\\:-]+$/).test(value) && !value.startsWith("-")) return value;
   // PowerShell also ends a string at the typographic single quotes; doubling escapes each.
   return shell === "Bash" ? `'${value.replaceAll("'", "'\\''")}'` : `'${value.replace(/['\u2018-\u201b]/g, "$&$&")}'`;
+}
+
+/** A word for the device's shell; `always` quoted. */
+export type Quote = (value: string, always?: boolean) => string;
+
+/**
+ * The command a device on `platform` runs to move `from` to `to`, for runLine: on Windows,
+ * Directory.Move, which reads no wildcards, and whose arguments are PowerShell strings.
+ */
+export const moveCommand = (platform: string, from: string, to: string) => (quote: Quote) => platform === "win32"
+  ? `[System.IO.Directory]::Move(${quote(from, true)}, ${quote(to, true)})` : `mv -- ${quote(from)} ${quote(to)}`;
+/** The command a device on `platform` runs to delete `target`, with all it holds when it is a `folder`, for runLine. */
+export const removeCommand = (platform: string, target: string, folder: boolean) => (quote: Quote) => platform === "win32"
+  ? `Remove-Item -LiteralPath ${quote(target)}${folder ? " -Recurse" : ""}` : `rm ${folder ? "-r " : ""}-- ${quote(target)}`;
+
+/**
+ * The shell a line pasted here meets: PowerShell on Windows, unless a POSIX shell runs there, as
+ * Git Bash, MSYS2 and Cygwin do (MSYSTEM, or a SHELL that names one); elsewhere bash or zsh, or
+ * fish where SHELL names it.
+ */
+export function localShell(platform: string = process.platform, env: Record<string, string | undefined> = process.env): LocalShell {
+  if (/(^|[\\/])fish(\.exe)?$/i.test(env.SHELL ?? "")) return "Fish";
+  return platform === "win32" && !env.MSYSTEM && !/(^|[\\/])(ba|da|k|mk|z)?sh(\.exe)?$/i.test(env.SHELL ?? "") ? "PowerShell" : "Bash";
 }
 
 /**
  * The line to paste here that does on `device`, with cns run and the shell grant, what the drive
  * does not: `command` is written with `quote`, a word for the device's shell, and the whole of it
- * is one word for this device's shell, which cns run hands to the device's shell as it is.
+ * is one word for `here`, this device's shell, which cns run hands to the device's shell as it is.
  * Undefined where no line would do exactly that: a name with control or format characters, which
- * stderr cannot show as they are, or a " on Windows, which Windows PowerShell 5.1 passes to a
- * program unescaped.
+ * stderr cannot show as they are, a " for PowerShell here, which Windows PowerShell 5.1 passes
+ * to a program unescaped, or a backslash for fish, which reads one inside single quotes.
  */
-export function runLine(device: string, platform: string, command: (quote: (value: string) => string) => string, here: string = process.platform): string | undefined {
-  const line = command((value) => word(value, platform === "win32" ? "PowerShell" : "Bash"));
-  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line) || (here === "win32" && line.includes('"'))) return undefined;
-  return `cns run ${device} -- ${word(line, here === "win32" ? "PowerShell" : "Bash")}`;
+export function runLine(device: string, platform: string, command: (quote: Quote) => string, here: LocalShell = localShell()): string | undefined {
+  const line = command((value, always) => word(value, platform === "win32" ? "PowerShell" : "Bash", always));
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line) || (here === "PowerShell" && line.includes('"')) || (here === "Fish" && line.includes("\\"))) return undefined;
+  return `cns run ${device} -- ${word(line, here === "PowerShell" ? "PowerShell" : "Bash")}`;
 }
 
 /**
@@ -85,15 +115,15 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
   const paths = platform === "win32" ? path.win32 : path.posix;
   const at = (names: string[]) => names.length ? paths.join(root, ...names) : root;
   const key = (names: string[]) => names.join("/");
-  // A Mac's and Windows' file systems take A.txt and a.txt for one file, as they usually are.
+  // A Mac's and Windows' file systems take A.txt and a.txt for one file, as they usually are; a Mac's also é in either Unicode form.
   const folds = platform === "darwin" || platform === "win32";
-  const fold = (text: string) => folds ? text.normalize("NFC").toLowerCase() : text;
+  const fold = (text: string) => platform === "darwin" ? text.normalize("NFC").toLowerCase() : folds ? text.toLowerCase() : text;
   const isPart = (name: string) => (folds ? FOLDED_PART : PART).test(name);
   const said = new Set<string>();
   const once = (what: string, message: string) => { if (!said.has(what)) { said.add(what); say(message); } };
   /** What to run instead, as `To delete it, run: LINE`, or where no line is safe to paste, to do it on the device. */
-  const instead = (what: string, bash: (quote: (value: string) => string) => string, powershell: (quote: (value: string) => string) => string) => {
-    const line = runLine(device, platform, platform === "win32" ? powershell : bash);
+  const instead = (what: string, command: (quote: Quote) => string) => {
+    const line = runLine(device, platform, command);
     return line ? `To ${what}, run: ${line}` : `Its name cannot be written on a command line here as it is: ${what} on ${device} itself.`;
   };
 
@@ -137,7 +167,7 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
     return value;
   };
   const forget = (names: string[]) => {
-    const [it, parent] = [key(names), key(names.slice(0, -1))];
+    const [it, parent] = [fold(key(names)), fold(key(names.slice(0, -1)))];
     for (const each of [...kept.keys()]) {
       const named = each.slice(5);
       if (named === it || named.startsWith(`${it}/`) || each === `list:${parent}`) kept.delete(each);
@@ -145,8 +175,8 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
   };
   /** The device's stat of `names`, kept; `fresh`, asked again. */
   const look = (names: string[], fresh = false) => {
-    if (fresh) kept.delete(`stat:${key(names)}`);
-    return cached(`stat:${key(names)}`, () => call<FileStat>((files) => plain(files.stat(at(names))), true)
+    if (fresh) kept.delete(`stat:${fold(key(names))}`);
+    return cached(`stat:${fold(key(names))}`, () => call<FileStat>((files) => plain(files.stat(at(names))), true)
       .catch((error: unknown) => { if (error instanceof DavError && (error.status === 404 || error.status === 409)) return undefined; throw error; }));
   };
 
@@ -281,7 +311,7 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
       },
       async list(names) {
         checked(names);
-        const entries = await cached(`list:${key(names)}`, () => call<DirectoryEntry[]>((files) => plain(files.readdir(at(names))), true));
+        const entries = await cached(`list:${fold(key(names))}`, () => call<DirectoryEntry[]>((files) => plain(files.readdir(at(names))), true));
         if (entries.length >= MAX_DIRECTORY_ENTRIES) once(`full:${key(names)}`, `${at(names)} on ${device} holds ${MAX_DIRECTORY_ENTRIES} entries or more: the drive shows the first ${MAX_DIRECTORY_ENTRIES} that ${device} lists.`);
         // Links, pipes and devices are left out, and so are partial copies and, from Finder, the device's own ._ and .DS_Store files.
         const shown = entries.filter((each) => (each.kind === "file" || each.kind === "directory") && !isPart(each.name) && !(finder && finderName(each.name, folds)) && partOfPath(each.name, platform));
@@ -391,8 +421,7 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
         try { await call((files) => files.moveFile(root, key(from), key(to), { overwrite })); }
         catch (error) {
           if (!(error instanceof DavError && /: ENOTEMPTY\b/.test(error.message))) throw error;
-          const why = `did not move ${at(from)} on ${device}: the drive moves a file or an empty folder, and this folder holds files. ${instead("move it",
-            (quote) => `mv -- ${quote(at(from))} ${quote(at(to))}`, (quote) => `[System.IO.Directory]::Move(${quote(at(from))}, ${quote(at(to))})`)}`;
+          const why = `did not move ${at(from)} on ${device}: the drive moves a file or an empty folder, and this folder holds files. ${instead("move it", moveCommand(platform, at(from), at(to)))}`;
           say(why);
           throw new DavError(403, why);
         } finally {
@@ -422,8 +451,7 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
         // has, a delete is refused with the command that does it with the shell grant; a device that
         // lists removeFile would then get it here, by root and name, as moveFile is.
         const recursive = found.kind === "directory";
-        const why = `did not delete ${at(names)} on ${device}: cns mount does not delete files yet. ${instead("delete it",
-          (quote) => `rm ${recursive ? "-r " : ""}-- ${quote(at(names))}`, (quote) => `Remove-Item -LiteralPath ${quote(at(names))}${recursive ? " -Recurse" : ""}`)}`;
+        const why = `did not delete ${at(names)} on ${device}: cns mount does not delete files yet. ${instead("delete it", removeCommand(platform, at(names), recursive))}`;
         say(why);
         throw new DavError(403, why);
       },

@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFi
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { finderAgent, mountStore, runLine, type MountFiles } from "./mount.js";
+import { finderAgent, localShell, mountStore, moveCommand, removeCommand, runLine, type MountFiles } from "./mount.js";
 import { FEATURES, ShellApi } from "./shell.js";
 import { CNS_VERSION } from "./version.js";
 import { davHandler } from "./webdav.js";
@@ -39,6 +39,16 @@ async function drive(t: TestContext, platform: string = process.platform) {
   return { dir, ask, said, calls, at: (...parts: string[]) => path.join(dir, ...parts) };
 }
 
+/**
+ * The two strings of `[System.IO.Directory]::Move('FROM', 'TO')` as PowerShell reads them: inside
+ * single quotes, any single quote, typographic ones too, ends the string unless it is doubled.
+ */
+function dotnetMove(command: string): string[] | undefined {
+  const quoted = (pair: number) => `'((?:[^'\\u2018-\\u201b]|(['\\u2018-\\u201b])\\${pair})*)'`;
+  const match = new RegExp(`^\\[System\\.IO\\.Directory\\]::Move\\(${quoted(2)}, ${quoted(4)}\\)$`).exec(command);
+  return match ? [match[1]!, match[3]!].map((each) => each.replace(/(['\u2018-\u201b])\1/g, "$1")) : undefined;
+}
+
 /** Read a body to its end: rejects when the drive cut it off. */
 async function drain(reader: { read(): Promise<{ done: boolean; value?: Uint8Array }> }): Promise<number> {
   let size = 0;
@@ -70,27 +80,53 @@ test("the lines printed for a move or a delete the drive refuses do just that, p
   };
   const names = ["/home/me/proj/My Folder", "/home/me/it's", "/home/me/$(touch PWNED)", "/home/me/`touch PWNED`", "/home/me/a\\b \"c\"; touch PWNED", "/home/me/*", "/home/me/~x", "/home/me/plain-name.txt", "/home/me/‘curly’ ’"];
   for (const target of names) {
-    const command = await sent(runLine("studio", "linux", (quote) => `rm -r -- ${quote(target)}`, "linux")!);
+    const command = await sent(runLine("studio", "linux", removeCommand("linux", target, true), "Bash")!);
     assert.equal(spawnSync("sh", ["-c", command], { cwd: dir, env }).status, 0, command);
     assert.deepEqual(await words("rm"), ["-r", "--", target], command);
-    const moved = await sent(runLine("studio", "darwin", (quote) => `mv -- ${quote(target)} ${quote(`${target} 2`)}`, "darwin")!);
+    const moved = await sent(runLine("studio", "darwin", moveCommand("darwin", target, `${target} 2`), "Bash")!);
     assert.equal(spawnSync("sh", ["-c", moved], { cwd: dir, env }).status, 0, moved);
     assert.deepEqual(await words("mv"), ["--", target, `${target} 2`], moved);
   }
   assert.deepEqual((await readdir(dir)).sort(), ["bin", "cns.words", "mv.words", "rm.words"]);
-  assert.equal(runLine("studio", "linux", (quote) => `rm -- ${quote("/home/me/plain.txt")}`, "linux"), "cns run studio -- 'rm -- /home/me/plain.txt'");
+  assert.equal(runLine("studio", "linux", removeCommand("linux", "/home/me/plain.txt", false), "Bash"), "cns run studio -- 'rm -- /home/me/plain.txt'");
 
-  // A Windows device reads PowerShell: its quotes are doubled, typographic ones too.
-  const windows = await sent(runLine("studio", "win32", (quote) => `Remove-Item -LiteralPath ${quote("C:\\Users\\me\\it's ‘x’ $(y)")} -Recurse`, "linux")!);
+  // A Windows device reads PowerShell: its quotes are doubled, typographic ones too; a plain path is a bare argument.
+  const windows = await sent(runLine("studio", "win32", removeCommand("win32", "C:\\Users\\me\\it's ‘x’ $(y)", true), "Bash")!);
   assert.equal(windows, "Remove-Item -LiteralPath 'C:\\Users\\me\\it''s ‘‘x’’ $(y)' -Recurse");
-  assert.equal(runLine("studio", "win32", (quote) => `Remove-Item -LiteralPath ${quote("C:\\Users\\me\\proj")}`, "linux"), "cns run studio -- 'Remove-Item -LiteralPath C:\\Users\\me\\proj'");
+  assert.equal(await sent(runLine("studio", "win32", removeCommand("win32", "C:\\Users\\me\\proj", false), "Bash")!), "Remove-Item -LiteralPath C:\\Users\\me\\proj");
+  // Directory.Move takes PowerShell strings, quoted even where a path is plain.
+  for (const [from, to] of [["C:\\Users\\me\\proj\\sub", "C:\\Users\\me\\proj\\sub2"], ["C:\\Users\\me\\My Folder", "C:\\Users\\me\\it's ‘here’"]]) {
+    const command = await sent(runLine("studio", "win32", moveCommand("win32", from!, to!), "Bash")!);
+    assert.deepEqual(dotnetMove(command), [from, to], command);
+  }
+  assert.equal(await sent(runLine("studio", "win32", moveCommand("win32", "C:\\a\\sub", "C:\\a\\sub2"), "Bash")!), "[System.IO.Directory]::Move('C:\\a\\sub', 'C:\\a\\sub2')");
   // Pasted into PowerShell here: one word in its quotes; none where Windows PowerShell would pass a " on unescaped.
-  assert.equal(runLine("studio", "linux", (quote) => `rm -- ${quote("/home/me/it's")}`, "win32"), "cns run studio -- 'rm -- ''/home/me/it''\\''''s'''");
-  assert.equal(runLine("studio", "linux", (quote) => `rm -- ${quote("/home/me/\"q\"")}`, "win32"), undefined);
+  assert.equal(runLine("studio", "linux", removeCommand("linux", "/home/me/it's", false), "PowerShell"), "cns run studio -- 'rm -- ''/home/me/it''\\''''s'''");
+  assert.equal(runLine("studio", "linux", removeCommand("linux", "/home/me/\"q\"", false), "PowerShell"), undefined);
+  assert.equal(runLine("studio", "linux", removeCommand("linux", "/home/me/\"q\"", false), "Bash"), "cns run studio -- 'rm -- '\\''/home/me/\"q\"'\\'''");
   // Nor where stderr would not show the name as it is.
   for (const name of ["/home/me/new\nline", "/home/me/\u202ereversed", "/home/me/zero\u200bwidth"]) {
-    assert.equal(runLine("studio", "linux", (quote) => `rm -- ${quote(name)}`, "linux"), undefined, JSON.stringify(name));
+    assert.equal(runLine("studio", "linux", removeCommand("linux", name, false), "Bash"), undefined, JSON.stringify(name));
   }
+});
+
+test("a line is quoted for PowerShell on Windows, but for the POSIX shell of Git Bash, MSYS2 or Cygwin there, and for fish where it runs", () => {
+  assert.equal(localShell("linux", {}), "Bash");
+  assert.equal(localShell("darwin", { SHELL: "/bin/zsh" }), "Bash");
+  assert.equal(localShell("win32", {}), "PowerShell");
+  assert.equal(localShell("win32", { SHELL: "C:\\Program Files\\PowerShell\\7\\pwsh.exe" }), "PowerShell");
+  for (const env of [{ MSYSTEM: "MINGW64" }, { MSYSTEM: "UCRT64", SHELL: "/usr/bin/bash" }, { SHELL: "/bin/bash" }, { SHELL: "C:\\cygwin64\\bin\\zsh.exe" }, { SHELL: "/usr/bin/sh" }]) {
+    assert.equal(localShell("win32", env), "Bash", JSON.stringify(env));
+  }
+  // So Git Bash gets the line a POSIX shell keeps whole.
+  assert.equal(runLine("studio", "linux", removeCommand("linux", "/home/me/My Folder", true), localShell("win32", { MSYSTEM: "MINGW64" })), "cns run studio -- 'rm -r -- '\\''/home/me/My Folder'\\'''");
+
+  // fish quotes as bash does, but reads a backslash inside single quotes: a line that holds one is not printed for it.
+  assert.equal(localShell("linux", { SHELL: "/usr/bin/fish" }), "Fish");
+  assert.equal(localShell("win32", { SHELL: "C:\\msys64\\usr\\bin\\fish.exe", MSYSTEM: "MSYS" }), "Fish");
+  assert.equal(runLine("studio", "linux", removeCommand("linux", "/home/me/My Folder", false), "Fish"), "cns run studio -- 'rm -- '\\''/home/me/My Folder'\\'''");
+  assert.equal(runLine("studio", "linux", removeCommand("linux", "/home/me/a\\b", false), "Fish"), undefined);
+  assert.equal(runLine("studio", "win32", removeCommand("win32", "C:\\Users\\me\\x", false), "Fish"), undefined);
 });
 
 test("a read is of the file as it is now, and is cut off when the file changes under it, also to its own size", async (t) => {
