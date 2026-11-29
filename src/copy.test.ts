@@ -657,6 +657,31 @@ test("a copy into a folder another user owns and this one may write never fills 
   assert.deepEqual(notes, [`${path.join(shared, "secret.txt")} is written in place, so if this copy stops it starts over: ${trap} is not a file of this user's`]);
 });
 
+test("a copy over a program that is running replaces it, as an installer does", { skip: process.platform !== "linux" }, async () => {
+  const here = await folder();
+  const there = await folder();
+  const tool = path.join(here, "tool");
+  await writeFile(tool, await readFile("/bin/sleep"));
+  await chmod(tool, 0o755);
+  await writeFile(path.join(there, "tool"), "#!/bin/sh\necho new\n");
+  const running = spawn(tool, ["30"], { stdio: "ignore" });
+  try {
+    // Once it runs, it cannot be opened to write (ETXTBSY), though this user may write it.
+    for (let tries = 0; ; tries++) {
+      const busy = await open(tool, "r+").then(async (handle) => { await handle.close(); return false; }, (error: NodeJS.ErrnoException) => error.code === "ETXTBSY");
+      if (busy) break;
+      assert.ok(tries < 100, "the program did not start");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await copy(localSide(), path.join(there, "tool"), localSide(), here);
+    assert.equal(await readFile(tool, "utf8"), "#!/bin/sh\necho new\n");
+    assert.deepEqual(await readdir(here), ["tool"]);
+  } finally {
+    running.kill("SIGKILL");
+    if (running.exitCode === null && running.signalCode === null) await new Promise((resolve) => running.once("exit", resolve));
+  }
+});
+
 test("a file system that refuses to set permission bits, as FAT does, still gets its copies, here and on a device", async () => {
   const here = await folder();
   const home = await folder();

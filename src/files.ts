@@ -165,10 +165,16 @@ export async function openRegular(file: string, flags: number, { mode = 0o666, o
 /**
  * Refuse a file this user may not write, as writing it would be, by opening it to write without
  * changing it. Replacing a file needs only its folder to be writable, so a partial copy is put in
- * place only over a file it could have been written into.
+ * place only over a file it could have been written into. A program that is running cannot be
+ * opened to write (ETXTBSY) but may be replaced, as installers do: the rename gives the path a new
+ * file and leaves the running one as it is.
  */
 export async function writable(file: string): Promise<void> {
-  await (await openRegular(file, constants.O_WRONLY, { refused: () => new Error(`Cannot replace ${file}: it is not a regular file.`) })).close();
+  try {
+    await (await openRegular(file, constants.O_WRONLY, { refused: () => new Error(`Cannot replace ${file}: it is not a regular file.`) })).close();
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ETXTBSY")) throw error;
+  }
 }
 
 /**
