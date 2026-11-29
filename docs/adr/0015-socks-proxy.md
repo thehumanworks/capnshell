@@ -50,9 +50,11 @@ the two devices already hold, direct or through the relay.
   land on 127.0.0.1. Under A and B no public page loads through the proxy, so none can rebind its own
   name to a home address and read the router's page.
 - **Limits.** The forward stream's, unchanged: 64 KiB per call; 4 calls (256 KiB) unanswered per
-  connection and 8 (512 KiB) per proxy, each end closing a connection that sends more. At most 32
-  connections per proxy, counting those resolving or dialing; one more gets reply 1 and one stderr
-  line. A proxy counts as one of the 8 forwards a device holds on another. The SOCKS request must
+  connection and 8 (512 KiB) per proxy, each end closing a connection that sends more, before the
+  SOCKS reply too. At most 32 connections per proxy, counting those resolving or dialing; one more
+  is closed unanswered, as a forward's is, with one stderr line. At most 32 names resolving per
+  proxy: `dns.lookup` cannot be cancelled, so one that took too long keeps its place until it ends,
+  and one more gets reply 1. The start line names the first 64 networks and how many more. A proxy counts as one of the 8 forwards a device holds on another. The SOCKS request must
   arrive within 10 s, and resolving and connecting take 10 s at most. No idle timeout and no byte
   quota, as for forwards: browsers close idle connections, and the 45 s heartbeat finds dead links.
 - **Audit.** One `net.proxy` entry per proxy session: a start line, and an end line with
@@ -142,7 +144,7 @@ table, `cli-program.ts`, completion, the README and the skills.
 
 - **Linux** is tested end to end with real daemons (`src/proxy-e2e.test.ts`): curl and a hand-made
   SOCKS5 client reach a page by name, refusals of a public address, the device itself, a name that
-  lands on it and a VPN's route, 32 connections and a 33rd, a revoked grant ending with 4, and the
+  lands on it and a VPN's route, 32 connections and a 33rd closed, a revoked grant ending with 4, and the
   audit entry. A test machine has no second host on a private network, so the device's daemon
   there runs with `src/test-fixtures/proxy-network.ts`, which gives it a card on 10.77.0.0/24, a
   VPN's tunnel, the name `nas.lan`, and routes to that network that reach services on 127.0.0.1.
@@ -160,6 +162,13 @@ table, `cli-program.ts`, completion, the README and the skills.
   port is reachable with `proxy`.
 - A host with only a global IPv6 or a link-local address is out of reach; its IPv4 works, by name
   too. UDP is not carried; browsers use TCP through a SOCKS proxy anyway.
+- With WSL's default NAT networking, the network to the Windows host is the only local one, and
+  `proxy` alone reaches every port of the Windows host at its gateway address, not only those
+  `cns forward` could reach, as far as the Windows firewall lets it.
+- ZeroTier and other overlays whose TAP adapter has a MAC address count as local networks, as
+  OpenVPN's TAP adapter does: a device with `proxy` reaches the overlay's other hosts.
+- A name that resolves to public and private addresses dials a private one, so a public name with
+  a private record reaches that host on the device's network.
 
 ## Alternatives considered
 
