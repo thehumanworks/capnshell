@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, chown, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, chown, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -43,9 +43,12 @@ test("moveFile renames a file or an empty folder within its root, and replaces o
   await assert.rejects(api.moveFile(dir, "gone.txt", "x.txt"), { code: "ENOENT" });
   await assert.rejects(api.moveFile(dir, "d.txt", "nowhere/d.txt"), { code: "ENOENT" });
   await assert.rejects(api.moveFile(dir, "d.txt/x", "x"), { code: "ENOTDIR" });
-  // Another case of the same name renames it, also where the file system takes the two for one.
-  await api.moveFile(dir, "d.txt", "D.txt");
-  assert.ok((await readdir(dir)).includes("D.txt"));
+  // Another case of the same name renames it, also where the file system takes the two for one,
+  // when it numbers its files (Windows' FAT may not, and the name is then taken).
+  if ((await stat(at("d.txt"))).ino !== 0) {
+    await api.moveFile(dir, "d.txt", "D.txt");
+    assert.ok((await readdir(dir)).includes("D.txt"));
+  } else await rename(at("d.txt"), at("D.txt"));
   assert.equal(await readFile(at("D.txt"), "utf8"), "d");
   // Only names below the root, joined by /.
   for (const bad of ["..", "../x", "sub/../D.txt", "", "/D.txt", "sub//b.txt", "./D.txt", "sub/"]) {

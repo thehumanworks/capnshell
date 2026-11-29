@@ -178,7 +178,7 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
       try { await call((files) => files.writeFileAt(target, data, offset ? { offset, ...partial } : { ...first, ...partial })); }
       catch (error) {
         // No partial copy can be made there, as in a folder this user may not write that holds a file it may: in place, as by cns cp.
-        if (target !== part || offset || !(error instanceof DavError && error.status === 403)) throw error;
+        if (target !== part || offset || !(error instanceof DavError && /: (EACCES|EPERM)\b|in the way of the partial copy/.test(error.message))) throw error;
         say(`saved ${file} on ${device} in place, as no partial copy can be made beside it (${error.message})`);
         check?.(current && resource(names.at(-1)!, current));
         target = file;
