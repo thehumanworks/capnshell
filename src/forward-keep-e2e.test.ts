@@ -88,6 +88,7 @@ test("a kept forward runs in the daemon: through its restart and the link's loss
   assert.equal(keeping.code, 0, keeping.output);
   assert.equal(keeping.stderr, `cns: kept: 127.0.0.1:${local} to localhost:${port} on studio, by this device's daemon; listening, via a direct link. cns forward --list shows it; cns forward --stop studio ${port} ends it.\n`);
   assert.equal(await echoed(local, "hello"), "hello");
+  assert.equal(await echoed(local, "hello again"), "hello again");
   // Saved beside the daemon's state, private, with names, keys and ports alone.
   const file = path.join(laptop.dir, ".cns", "daemon-forwards.json");
   assert.equal((await stat(file)).mode & 0o777, 0o600);
@@ -148,6 +149,24 @@ test("a kept forward runs in the daemon: through its restart and the link's loss
   const after = await devices.cli(laptop, ["forward", "--stop", "studio", port]);
   assert.equal(after.code, 1, after.output);
   assert.match(after.stderr, new RegExp(`No forward to port ${port} on studio is kept here\\. cns forward --list shows those that are\\.`));
+
+  // studio's audit, as for cns forward: one entry for each forward it opened, over each link, with
+  // what it carried, and one for each refusal; none for each connection. Five were carried.
+  type Entry = Record<string, unknown>;
+  const audited = async () => (JSON.parse((await devices.cli(studio, ["audit", "--json", "--limit", "200"])).stdout) as Entry[]).filter((entry) => entry.action === "port.forward");
+  const carried = (entries: Entry[]) => entries.filter((entry) => typeof entry.connections === "number");
+  const connections = (entries: Entry[]) => carried(entries).reduce((sum, entry) => sum + (entry.connections as number), 0);
+  let entries = await audited();
+  // The last forward's entry is written as its link ends.
+  for (let tries = 0; connections(entries) < 5 && tries < 50; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    entries = await audited();
+  }
+  assert.ok(entries.every((entry) => entry.peer === "laptop" && entry.target === `localhost:${port}`), JSON.stringify(entries));
+  assert.equal(connections(entries), 5, JSON.stringify(entries));
+  // The first link's two, in one entry.
+  assert.ok(carried(entries).some((entry) => (entry.connections as number) >= 2), JSON.stringify(entries));
+  assert.ok(entries.some((entry) => typeof entry.error === "string" && entry.connections === undefined), JSON.stringify(entries));
 });
 
 test("cns forward --keep says a refusal at once and keeps nothing, and --stop ends a kept forward", { skip: !posix, timeout: 120000 }, async (t) => {

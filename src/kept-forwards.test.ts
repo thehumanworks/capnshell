@@ -52,6 +52,19 @@ async function echoed(port: number, text: string): Promise<string> {
   });
 }
 
+/** Whether anything answers at host:port. */
+const answers = (host: string, port: number) => new Promise<boolean>((resolve) => {
+  const socket = net.connect({ host, port });
+  socket.once("connect", () => { socket.destroy(); resolve(true); });
+  socket.once("error", () => resolve(false));
+});
+/** Listening on 127.0.0.1 only: never at this machine's other addresses, nor at ::1. */
+async function loopbackOnly(port: number) {
+  assert.ok(await answers("127.0.0.1", port), `127.0.0.1:${port}`);
+  const others = Object.values(os.networkInterfaces()).flat().filter((card) => card && !card.internal && card.family === "IPv4").map((card) => card!.address);
+  for (const host of [...others, "::1"]) assert.equal(await answers(host, port), false, `${host}:${port} answers`);
+}
+
 /**
  * The device, as the daemon's standing link reaches it: its shell over RPC, as `grants` let this
  * device use it, which the test changes in place as cns peer grant and revoke would, and a link
@@ -116,6 +129,7 @@ test("a kept forward listens at once, is saved privately with names, keys and po
   assert.ok("kept" in result, JSON.stringify(result));
   assert.equal(result.kept.state, "listening");
   assert.equal(await echoed(local, "hello"), "hello");
+  await loopbackOnly(local);
   const saved = JSON.parse(await readFile(file, "utf8"));
   assert.deepEqual(Object.keys(saved), ["version", "forwards"]);
   assert.deepEqual(saved.forwards.map((each: object) => Object.keys(each).sort()), [["device", "keptAt", "local", "port", "publicKey"]]);
@@ -200,6 +214,7 @@ test("a kept forward waits for the link, comes back with it, survives a restart 
   const second = await keeper(t, device, first.directory);
   await until(() => stateOf(second.forwards, local)?.state === "listening", "listening after a restart");
   assert.equal(await echoed(local, "again"), "again");
+  await loopbackOnly(local);
 
   // Its port in use as a daemon starts: said, shown, and taken once it is free.
   await second.forwards.close();
