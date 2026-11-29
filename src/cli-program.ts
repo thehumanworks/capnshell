@@ -467,7 +467,7 @@ export function createCli(): Command {
     .option("-t, --since <time>", "Only what happened since then: a time ago such as 30m, 2h or 7d, or a date such as 2026-11-28")
     .option("-l, --limit <n>", "How many entries, newest first (default: 50)")
     .option("-f, --follow", "Print the entries oldest first, then each new one as the daemon writes it, until Ctrl-C")
-    .option("-j, --json", "Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, cwd, command, secrets, variables, exitCode, signal, timedOut, error } per entry, each field only when it applies; with --follow, one entry per line, oldest first")
+    .option("-j, --json", "Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, cwd, command, secrets, variables, exitCode, signal, timedOut, outcome, reason, error } per entry, each field only when it applies; with --follow, one entry per line, oldest first")
     .addHelpText("after", [
       "",
       "The daemon appends a line to audit.log in ~/.cns (or CNS_CONFIG_DIR) for each command and terminal a",
@@ -476,7 +476,8 @@ export function createCli(): Command {
       "it starts and one as it ends, with its exit status; this shows them once, as \"no end recorded\" while",
       "it runs or when the daemon stopped before it ended. A program's line names the mesh secrets it got",
       "here (secrets) and the variables the device gave it (variables), such as a --secret from cns run;",
-      "never their values. File contents and typed keys never appear either.",
+      "never their values. File contents and typed keys never appear either. The daemon's own upgrades",
+      "(cns upgrade --auto) are there too, as the action upgrade by this device, with their outcome.",
       "Past 10 MB the log moves to audit.log.1, so the two hold at most 20 MB. Only your user can read them.",
       "With --follow, a command's line as it starts says started, and its line as it ends follows later.",
       "Piped into head or grep -m1, --follow ends only when the next entry is written, not when they exit.",
@@ -555,12 +556,13 @@ export function createCli(): Command {
       "with what to run later. Exit 1 when a device did not answer or a step failed there, else 4 when a",
       "device needs a manual step, else 0, also for a --dry-run whose plans would all go ahead.",
       "",
-      "--auto on: once a day, at a minute picked between 03:00 and 05:00 here (or, for a device asleep",
-      "then, within an hour of waking once a day has passed), this device's daemon learns the latest",
-      "release and, when it is newer, takes these same steps on itself. It never restarts while named",
-      "sessions are open that the restart would end, and tries again the next day; Nix and other",
-      "installs are left alone. Off by default, per device; another one: cns run DEVICE -- cns upgrade",
-      "--auto on. Each check goes to cns audit; --auto status, cns status and --dry-run say how it went.",
+      "--auto on: once a day between 03:00 and 05:00 here (or, for a device asleep then, within an hour",
+      "of waking once a day has passed), this device's daemon learns the latest release and, when it is",
+      "newer, takes these same steps on itself, with the mise on its PATH. It never restarts while named",
+      "sessions are open that the restart would end, and tries again the next day; it does not try a",
+      "release again that the daemon failed to come back on. Nix and other installs are left alone. Off",
+      "by default, per device; another one: cns run DEVICE -- cns upgrade --auto on. Each check goes to",
+      "cns audit; --auto status says how the last one went. It undoes a downgrade: turn it off first.",
     ].join("\n"))
     .action(async (name: string | undefined, { device, auto, state, ...options }: { device?: string; all?: boolean; dryRun?: boolean; endSessions?: boolean; auto?: "on" | "off" | "status"; state?: string }) => {
       if (auto !== undefined) {
