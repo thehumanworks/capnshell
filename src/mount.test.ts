@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -206,4 +206,25 @@ test("on a device that tells cases apart, a move to another case of a name is a 
   assert.equal((await move("T")).status, 204);
   assert.deepEqual(await readdir(at()), ["A.txt"]);
   assert.equal(await readFile(at("A.txt"), "utf8"), "a");
+});
+
+test("on a Mac's or Windows' device whose volume tells cases apart, a link named as a folder in another case is not taken for it", { skip: process.platform !== "linux" }, async (t) => {
+  const { ask, at } = await drive(t, "darwin");
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), "cns-outside-")));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  await writeFile(path.join(outside, "secret"), "secret");
+  await mkdir(at("docs"));
+  await writeFile(at("docs", "readme"), "readme");
+  await symlink(outside, at("Docs"));
+  // docs/ is listed, and kept, as a real folder: Docs is still the link it is.
+  assert.equal((await ask("PROPFIND", "/docs/", { Depth: "1" })).status, 207);
+  assert.equal((await ask("GET", "/Docs/secret")).status, 403);
+  assert.equal((await ask("PUT", "/Docs/planted", {}, "planted")).status, 403);
+  assert.equal((await ask("PROPFIND", "/Docs/", { Depth: "1" })).status, 403);
+  assert.equal((await ask("PROPFIND", "/Docs/secret", { Depth: "0" })).status, 403);
+  assert.deepEqual(await readdir(outside), ["secret"]);
+  // A save to one case drops what was kept for the other, as the device may take them for one.
+  assert.equal(await (await ask("GET", "/docs/readme")).text(), "readme");
+  assert.equal((await ask("PUT", "/docs/README", {}, "changed")).status, 201);
+  assert.match(await (await ask("PROPFIND", "/docs/", { Depth: "1" })).text(), /README/);
 });

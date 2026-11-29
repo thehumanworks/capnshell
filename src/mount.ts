@@ -166,17 +166,19 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
     value.catch(() => { if (kept.get(what) === held) kept.delete(what); });
     return value;
   };
+  // Kept by the exact name, as a volume that tells cases apart may hold a folder and a link that
+  // differ only in case; dropped in any case, so a change to A.txt also drops what a.txt had.
   const forget = (names: string[]) => {
     const [it, parent] = [fold(key(names)), fold(key(names.slice(0, -1)))];
     for (const each of [...kept.keys()]) {
-      const named = each.slice(5);
-      if (named === it || named.startsWith(`${it}/`) || each === `list:${parent}`) kept.delete(each);
+      const named = fold(each.slice(5));
+      if (named === it || named.startsWith(`${it}/`) || (each.startsWith("list:") && named === parent)) kept.delete(each);
     }
   };
   /** The device's stat of `names`, kept; `fresh`, asked again. */
   const look = (names: string[], fresh = false) => {
-    if (fresh) kept.delete(`stat:${fold(key(names))}`);
-    return cached(`stat:${fold(key(names))}`, () => call<FileStat>((files) => plain(files.stat(at(names))), true)
+    if (fresh) kept.delete(`stat:${key(names)}`);
+    return cached(`stat:${key(names)}`, () => call<FileStat>((files) => plain(files.stat(at(names))), true)
       .catch((error: unknown) => { if (error instanceof DavError && (error.status === 404 || error.status === 409)) return undefined; throw error; }));
   };
 
@@ -311,7 +313,7 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
       },
       async list(names) {
         checked(names);
-        const entries = await cached(`list:${fold(key(names))}`, () => call<DirectoryEntry[]>((files) => plain(files.readdir(at(names))), true));
+        const entries = await cached(`list:${key(names)}`, () => call<DirectoryEntry[]>((files) => plain(files.readdir(at(names))), true));
         if (entries.length >= MAX_DIRECTORY_ENTRIES) once(`full:${key(names)}`, `${at(names)} on ${device} holds ${MAX_DIRECTORY_ENTRIES} entries or more: the drive shows the first ${MAX_DIRECTORY_ENTRIES} that ${device} lists.`);
         // Links, pipes and devices are left out, and so are partial copies and, from Finder, the device's own ._ and .DS_Store files.
         const shown = entries.filter((each) => (each.kind === "file" || each.kind === "directory") && !isPart(each.name) && !(finder && finderName(each.name, folds)) && partOfPath(each.name, platform));
