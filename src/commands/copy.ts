@@ -26,6 +26,15 @@ export interface CopyRequest {
   recursive: boolean;
 }
 
+/** A size as people read it: 512 B, 1.5 KiB, 18.4 MiB. */
+export function size(bytes: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unit = 0;
+  while (Math.abs(value) >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  return unit ? `${value.toFixed(1)} ${units[unit]}` : `${Math.round(value)} B`;
+}
+
 /** The peer's path style, from the platform its handshake reported. */
 const pathsOf = (info: Pick<ShellInfo, "platform">) => info.platform === "win32" ? path.win32 : path.posix;
 
@@ -388,7 +397,7 @@ function within<T extends { close(): void }>(opening: Promise<T>, signal: AbortS
 }
 
 /** A duration in whole minutes from one minute, else seconds. */
-const duration = (ms: number) => {
+export const duration = (ms: number) => {
   const [count, unit] = ms >= 60_000 ? [Math.round(ms / 60_000), "minute"] : [Math.max(1, Math.round(ms / 1000)), "second"];
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 };
@@ -573,7 +582,8 @@ async function transfer(from: Side, source: string, to: Side, file: string, mode
  * confirmed if the source's size and modification time are unchanged and the destination still
  * holds that part; otherwise the file starts over.
  */
-async function copyFile(from: Side, source: string, described: Described, to: Side, target: string, { progress, parts, note }: CopyOptions) {
+async function copyFile(from: Side, source: string, described: Described, to: Side, target: string, { progress, parts, note, starting, copied }: CopyOptions) {
+  starting?.(source, described.size);
   let part = to.partFor ? await relinked(() => to.partFor!(target)) : undefined;
   let into = part ?? target;
   const unchecked = (reason: string) => note?.(`${to.prefix}${target} is copied from the start, as its partial copy could not be checked against its source: ${reason}`);
@@ -617,6 +627,7 @@ async function copyFile(from: Side, source: string, described: Described, to: Si
     }
   }
   if (part) parts?.delete(`${to.prefix}${part}`);
+  copied?.(source, target, described.size);
 }
 
 /** Run at most `limit` tasks at once; `drain` waits for the rest and throws the first failure. */
@@ -648,6 +659,14 @@ export interface CopyOptions {
   parts?: Set<string>;
   /** Told what the person should know of how a file is copied, such as that it is written in place. */
   note?: (message: string) => void;
+  /** Files of a directory copied at once; PARALLEL_FILES unless set. */
+  parallel?: number;
+  /** Told where on `to` the source goes, once that is known and before anything is copied. */
+  into?: (target: string) => void;
+  /** Told of each file and its size before any of its bytes are copied; what it throws ends the copy there, without that file. */
+  starting?: (source: string, size: number) => void;
+  /** Told of each file once it is whole and in place at `target`, with the size its source had. */
+  copied?: (source: string, target: string, size: number) => void;
 }
 
 /**
@@ -677,6 +696,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
       throw new Error(`Cannot copy ${from.prefix}${source} into itself, ${to.prefix}${target}.`);
     }
   }
+  options.into?.(target);
   if (described.kind === "file") {
     options.progress?.total(described.size);
     await copyFile(from, source, described, to, target, options);
@@ -686,7 +706,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
   const skip = (entry: string, reason: string) => { skips++; options.skipped?.(`${from.prefix}${entry}`, reason); };
   // A name from a listing is one entry's, never a path: on either side's separators, nor on Windows a stream's name.
   const separators = from.paths.sep === "\\" || to.paths.sep === "\\" ? /[\\/:\0]/ : /[/\0]/;
-  const files = pool(PARALLEL_FILES);
+  const files = pool(options.parallel ?? PARALLEL_FILES);
   // Directories are walked in order and created before their entries; their files are copied a few at a time.
   const walk = async (directory: string, into: string): Promise<void> => {
     await relinked(() => to.mkdir(into));

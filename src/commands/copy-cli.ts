@@ -5,7 +5,9 @@ import { secureReady } from "../secure.js";
 import { connectDevice } from "./connect-device.js";
 import { describeVersion } from "../version.js";
 import { explainDenial } from "../peers.js";
-import { continuesCopies, copy, LinkGone, localSide, relinkingSide, type CopyProgress, type Linked, type RelinkingSide, type Side } from "./copy.js";
+import { continuesCopies, copy, LinkGone, localSide, relinkingSide, size, type CopyProgress, type Linked, type RelinkingSide, type Side } from "./copy.js";
+
+export { size };
 
 /** How long cns cp keeps trying to reach a device again after its link drops. */
 export const RETRY_MS = Number(process.env.CNS_COPY_RETRY_MS) > 0 ? Number(process.env.CNS_COPY_RETRY_MS) : 2 * 60 * 1000;
@@ -13,15 +15,6 @@ export const RETRY_MS = Number(process.env.CNS_COPY_RETRY_MS) > 0 ? Number(proce
 export const REDRAW_MS = 250;
 /** The rate is what moved over about this long. */
 const RATE_MS = 5000;
-
-/** A size as people read it: 512 B, 1.5 KiB, 18.4 MiB. */
-export function size(bytes: number): string {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let value = bytes;
-  let unit = 0;
-  while (Math.abs(value) >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
-  return unit ? `${value.toFixed(1)} ${units[unit]}` : `${Math.round(value)} B`;
-}
 
 /** A duration as m:ss, or h:mm:ss from an hour on. */
 export function clock(ms: number): string {
