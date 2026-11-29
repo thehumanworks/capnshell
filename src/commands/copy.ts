@@ -600,7 +600,13 @@ async function copyFile(from: Side, source: string, described: Described, to: Si
       if (!(error instanceof LinkLost)) throw error;
       await error.again();
       const [now, held] = await relinked(() => Promise.all([from.stat(source), to.stat(into)]));
-      if (now?.size !== described.size || now.mtimeMs !== described.mtimeMs || !held || held.size < done) {
+      const unchanged = now?.size === described.size && now.mtimeMs === described.mtimeMs;
+      // Dropped once the device had put the whole copy in place, before it could say so: done, if it holds the source's bytes.
+      if (part && unchanged && !held && done === described.size) {
+        const placed = await relinked(() => to.stat(target));
+        if (placed?.kind === "file" && placed.size === done && await relinked(() => matches(from, source, to, target, done, unchecked))) break;
+      }
+      if (!unchanged || !held || held.size < done) {
         progress?.kept(-done);
         done = 0;
       }

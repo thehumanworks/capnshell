@@ -42,15 +42,17 @@ type Call = { link: number; call: string; file: string; offset?: number; truncat
  * "studio", whose file calls this process answers from `home`, over links that `drop` ends at a
  * chosen read or write, as a dropped link fails the call in flight. `refusals` connects that fail
  * before one succeeds again; `onConnect` runs before each reconnect. With `continues`, it is a
- * release that hashes and renames files (FEATURES); without, an older one.
+ * release that hashes and renames files (FEATURES); without, an older one. `dropAfter` drops the
+ * link once a call of that name is done, before its answer arrives.
  */
-function studio(home: string, options: { dropAt?: number[]; refusals?: number; onConnect?: () => Promise<void>; readdir?: (directory: string) => unknown; continues?: boolean } = {}) {
+function studio(home: string, options: { dropAt?: number[]; refusals?: number; onConnect?: () => Promise<void>; readdir?: (directory: string) => unknown; continues?: boolean; dropAfter?: string } = {}) {
   const calls: Call[] = [];
   const said: string[] = [];
   const drops = new Set(options.dropAt ?? []);
   let data = 0;
   let links = 0;
   let refusals = options.refusals ?? 0;
+  let dropAfter = options.dropAfter;
   const connect = async (): Promise<Linked> => {
     if (links) await options.onConnect?.();
     if (links && refusals-- > 0) throw new Error("Cannot connect to studio: connection refused");
@@ -63,7 +65,13 @@ function studio(home: string, options: { dropAt?: number[]; refusals?: number; o
         throw new Error("The connection closed.");
       }
       calls.push({ link, call, file, ...extra });
-      return await run();
+      const result = await run();
+      if (call === dropAfter) {
+        dropAfter = undefined;
+        open = false;
+        throw new Error("The connection closed.");
+      }
+      return result;
     };
     const files = {
       stat: (file: string) => guard("stat", file, () => statPath(file)),
@@ -517,6 +525,30 @@ function reading(during: (file: string) => Promise<void>): Side {
     },
   };
 }
+
+test("a copy whose link drops once the device has put it in place, before it says so, is not copied again", async () => {
+  const here = await folder();
+  const home = await folder();
+  const bytes = randomBytes(5 * MiB);
+  await writeFile(path.join(here, "big.bin"), bytes);
+  const device = studio(home, { continues: true, dropAfter: "renameFile" });
+  const to = await relinkingSide("studio", device.connect, device.relink);
+  const { seen, progress } = recorder();
+  try {
+    await copy(localSide(), path.join(here, "big.bin"), to, "", { progress });
+  } finally { to.close(); }
+  assert.deepEqual(await readFile(path.join(home, "big.bin")), bytes);
+  assert.equal(seen.moved, bytes.length);
+  assert.deepEqual(seen.kept, []);
+  // Once back, the partial copy is gone and the file holds the source's bytes, hashed there: nothing is written again.
+  assert.deepEqual(device.calls.slice(-5).map(({ link, call, file }) => `${link} ${call} ${path.basename(file)}`), [
+    `1 writeFileAt ${partName("big.bin")}`,
+    "1 renameFile big.bin",
+    `2 stat ${partName("big.bin")}`,
+    "2 stat big.bin",
+    "2 hashFile big.bin",
+  ]);
+});
 
 test("a partial copy that could not be hashed, as one that took too long, is copied again from the start, as said", async () => {
   const here = await folder();
