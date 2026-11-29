@@ -71,7 +71,8 @@ cns find '*.pdf' studio nas --in Documents --json  # one { device, path, size, m
 ```
 
 - It searches every device that grants `files` (or those named) at once, from the home or
-  `--in PATH` down, skipping hidden folders, `node_modules` and a Windows home's `AppData`.
+  `--in PATH` down, skipping hidden folders and `node_modules`, and in a home a Mac's
+  `Library` or a Windows `AppData`; `--in` names any of them to search it.
 - PATTERN is a file's name, not a path, in either case; a word without `* ? [ {` matches
   names that contain it. Each `DEVICE:PATH` is quoted for the shell, ready for `cns cp`.
 - At most 200 per device and 1000 in all. stderr says when it cut, and has a line for each
