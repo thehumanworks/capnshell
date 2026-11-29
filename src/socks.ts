@@ -6,7 +6,7 @@ import { formatIp } from "./local-networks.js";
  */
 
 /** The reply codes cns proxy sends. */
-export const REPLY = { ok: 0, failure: 1, notAllowed: 2, networkUnreachable: 3, hostUnreachable: 4, refused: 5, unsupportedCommand: 7, unsupportedAddress: 8 } as const;
+export const REPLY = { ok: 0, failure: 1, notAllowed: 2, hostUnreachable: 4, refused: 5, unsupportedCommand: 7, unsupportedAddress: 8 } as const;
 
 /** What a client's first bytes hold: the greeting's length and whether it offers no authentication, more to come, or a close. */
 export type Greeting = { length: number; noAuthentication: boolean } | "more" | "close";

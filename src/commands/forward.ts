@@ -62,6 +62,5 @@ export async function forward(name: string, portText: string, options: { local?:
     },
     failure: (error, first) => forwardFailure(error, name, port, first),
     accept: async () => ({ connect: (handle, sink) => handle.connect(sink) }),
-    turnAway: (socket) => socket.destroy(),
   });
 }

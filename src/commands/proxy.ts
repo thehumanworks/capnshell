@@ -2,7 +2,7 @@ import type net from "node:net";
 import type { RpcStub } from "capnweb";
 import { z } from "zod";
 import { errorMessage } from "../errors.js";
-import { hostPort, type NetworkProxy } from "../forward.js";
+import { endWith, hostPort, type NetworkProxy } from "../forward.js";
 import type { ShellApi } from "../shell.js";
 import { methodReply, readGreeting, readRequest, REPLY, requestReply } from "../socks.js";
 import { linkFailure, portOf } from "./forward.js";
@@ -44,7 +44,7 @@ export function handshake(socket: net.Socket): Promise<{ host: string; port: num
       socket.off("data", read);
       socket.off("close", closed);
       socket.pause();
-      if (!to && last && !socket.destroyed) socket.end(last, () => socket.destroy());
+      if (!to && last) endWith(socket, last);
       else if (!to) socket.destroy();
       resolve(to);
     };
@@ -119,9 +119,6 @@ export async function proxy(name: string, options: { local?: string }): Promise<
         reply: (error) => requestReply(error === undefined ? REPLY.ok : replyFor(error)),
         failed: (error) => `${name} ${replyFor(error) === REPLY.notAllowed ? "refused" : "could not reach"} ${target}: ${errorMessage(error)}`,
       };
-    },
-    turnAway(socket) {
-      void handshake(socket).then((to) => { if (to && !socket.destroyed) socket.end(requestReply(REPLY.failure), () => socket.destroy()); });
     },
   });
 }

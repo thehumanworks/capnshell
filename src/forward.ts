@@ -162,7 +162,7 @@ export class Tunnel {
   closeWith(last: Uint8Array, reason: string) {
     this.#error ??= reason;
     this.#queue = [];
-    this.socket.end(last, () => this.socket.destroy());
+    endWith(this.socket, last);
   }
 
   /** Close the socket at once, and stop sending, for `reason` when there is one. */
@@ -172,6 +172,11 @@ export class Tunnel {
     // A socket that had closed already has nothing to send now.
     this.#finish();
   }
+}
+
+/** Write `last` to `socket`, then close it: what a refused connection gets, such as cns proxy's SOCKS reply. */
+export function endWith(socket: net.Socket, last: Uint8Array) {
+  if (!socket.destroyed) socket.end(last, () => socket.destroy());
 }
 
 /** What a device calls on the forwarding device's end of a connection. */

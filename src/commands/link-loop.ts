@@ -3,7 +3,7 @@ import type { RpcStub } from "capnweb";
 import { AuthError } from "../auth.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
-import { carry, CONNECT_MS, Flow, MAX_FORWARD_CONNECTIONS, type ForwardSink, type Tunnel } from "../forward.js";
+import { carry, CONNECT_MS, endWith, Flow, MAX_FORWARD_CONNECTIONS, type ForwardSink, type Tunnel } from "../forward.js";
 import { ensureIdentity } from "../identity.js";
 import { resolvePeer } from "../peers.js";
 import { secureReady } from "../secure.js";
@@ -65,8 +65,6 @@ export interface Carrying<H extends Handle> {
   failure(error: unknown, first: boolean): Final | undefined;
   /** What a new connection reaches, or undefined once it was answered and closed. */
   accept(socket: net.Socket): Promise<Accepted<H> | undefined>;
-  /** Close a connection past MAX_FORWARD_CONNECTIONS. */
-  turnAway(socket: net.Socket): void;
 }
 
 /**
@@ -133,7 +131,7 @@ export async function overLink<H extends Handle>(name: string, local: number, ho
     // A reset shows as the connection closing.
     socket.on("error", () => {});
     if (open >= MAX_FORWARD_CONNECTIONS) {
-      how.turnAway(socket);
+      socket.destroy();
       say(`refused a connection to 127.0.0.1:${local}: ${MAX_FORWARD_CONNECTIONS} connections are open through this ${how.what} already, as many as it carries.`);
       return;
     }
@@ -151,7 +149,7 @@ export async function overLink<H extends Handle>(name: string, local: number, ho
     if (!at) {
       const why = `the link to ${name} did not come back within ${CONNECT_MS / 1000} seconds.`;
       if (!socket.destroyed && code === undefined) say(`closed a new connection: ${why}`);
-      if (target.reply && !socket.destroyed) socket.end(target.reply(new Error(why)), () => socket.destroy());
+      if (target.reply) endWith(socket, target.reply(new Error(why)));
       else socket.destroy();
       return;
     }

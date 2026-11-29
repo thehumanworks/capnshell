@@ -148,12 +148,17 @@ test("a browser-like client reaches a host on the device's network by name; publ
   assert.equal((await socks(local, "10.77.0.5", echo, 2)).reply, 7);
   assert.equal((await socks(local, "93.184.215.14", 443)).reply, 2);
 
-  // 32 connections at once, and the 33rd gets reply 1 and is said so.
+  // 32 connections at once, and the 33rd is closed unanswered, as cns forward's is, and is said so.
   const open = await Promise.all(Array.from({ length: 32 }, () => socks(local, "10.77.0.5", echo)));
   assert.deepEqual(open.map((each) => each.reply), open.map(() => 0));
   assert.deepEqual(await Promise.all(open.map((each, index) => echoed(each, `c${index}`))), open.map((_, index) => `c${index}`));
-  const extra = await socks(local, "10.77.0.5", echo);
-  assert.equal(extra.reply, 1);
+  const extra = net.connect({ host: "127.0.0.1", port: Number(local) });
+  extra.on("error", () => {});
+  const heard: Buffer[] = [];
+  extra.on("data", (chunk: Buffer) => heard.push(chunk));
+  extra.write(Buffer.from([5, 1, 0]));
+  await once(extra, "close");
+  assert.equal(Buffer.concat(heard).length, 0);
   await proxy.waitFor(`cns: refused a connection to 127.0.0.1:${local}: 32 connections are open through this proxy already, as many as it carries.`);
   open.pop()!.socket.destroy();
   await new Promise((resolve) => setTimeout(resolve, 200));
