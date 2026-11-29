@@ -240,6 +240,11 @@ test("a granted shell records what the peer does, by name and fingerprint, with 
   await assert.rejects(async () => { await shell.renameFile(path.join(dir, "notes.txt"), copy); }, /beside its file/);
   assert.deepEqual(recorded("file.hash").map((entry) => entry.target), [file]);
   assert.deepEqual(recorded("file.rename").map((entry) => [entry.target, /beside its file/.test(entry.error ?? "")]), [[copy, false], [copy, true]]);
+  // cns mount's move, by both names as paths here, with why one was refused.
+  await shell.moveFile(dir, "copy.txt", "moved.txt");
+  await assert.rejects(async () => { await shell.moveFile(dir, "../outside", "x"); }, /EINVAL/);
+  assert.deepEqual(recorded("file.move").map((entry) => [entry.target, entry.to, /^EINVAL/.test(entry.error ?? "")]),
+    [[copy, path.join(dir, "moved.txt"), false], [`${dir}${path.sep}..${path.sep}outside`, path.join(dir, "x"), true]]);
 
   // A session's start, each attach but nothing typed through it, its kill and its end.
   const session = await shell.startPtySession("work", { command: "sleep 30", secrets: ["API_KEY"] });
@@ -274,7 +279,8 @@ test("a granted shell records what the peer does, by name and fingerprint, with 
   await writeFile(path.join(dir, partName("notes.txt")), "part");
   assert.throws(() => reader.hashFile(file), /Permission denied: files not granted to laptop/);
   assert.throws(() => reader.renameFile(path.join(dir, partName("notes.txt")), file), /Permission denied: files not granted to laptop/);
-  assert.deepEqual(entries.slice(-2).map((entry) => [entry.action, entry.target, /^Permission denied/.test(entry.error ?? "")]), [["file.hash", file, true], ["file.rename", file, true]]);
+  assert.throws(() => reader.moveFile(dir, "notes.txt", "gone.txt"), /Permission denied: files not granted to laptop/);
+  assert.deepEqual(entries.slice(-3).map((entry) => [entry.action, entry.target, /^Permission denied/.test(entry.error ?? "")]), [["file.hash", file, true], ["file.rename", file, true], ["file.move", file, true]]);
   assert.equal(await readFile(file, "utf8"), "0123456789");
   // What a refusal keeps is cut short, so that refusals cannot cheaply push older entries out.
   const long = `/${"x".repeat(9000)}`;

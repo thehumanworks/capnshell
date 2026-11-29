@@ -4,8 +4,8 @@ import { RpcTarget } from "capnweb";
 import treeKill from "tree-kill";
 import { CNS_VERSION } from "./version.js";
 import {
-  accessPath, globFiles, hashFile, makeDirectory, readDirectory, readFileChunk, renameFile, setModified, statPath, writeFileAt, writeWholeFile,
-  type AccessOptions, type GlobOptions, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
+  accessPath, globFiles, hashFile, makeDirectory, moveFile, readDirectory, readFileChunk, renameFile, setModified, statPath, writeFileAt, writeWholeFile,
+  type AccessOptions, type GlobOptions, type MoveOptions, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "./files.js";
 import { listSkillFiles, listSkills, readSkillFile } from "./skills.js";
 import { NetworkProxy, PortForward, portSchema } from "./forward.js";
@@ -18,8 +18,8 @@ import {
 export { MAX_TIMEOUT_MS, type RunOptions } from "./platform.js";
 export {
   MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_GLOB_RESULTS, MAX_WRITE_BYTES,
-  type AccessOptions, type DirectoryEntry, type FileChunk, type FileHash, type FileKind, type FileStat, type GlobOptions, type ReadFileOptions,
-  type RenameOptions, type WriteAtOptions,
+  type AccessOptions, type DirectoryEntry, type FileChunk, type FileHash, type FileKind, type FileStat, type GlobOptions, type MoveOptions,
+  type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "./files.js";
 export {
   FINISHED_SESSION_MS, MAX_NAMED_PTYS, MAX_PTY_BACKLOG_BYTES, MAX_PTY_INPUT_BYTES, MAX_SCREEN_HISTORY, sessionNameSchema,
@@ -53,9 +53,10 @@ export interface ShellInfo {
 
 /**
  * The calls this release answers that earlier ones did not: hashFile, renameFile and writeFileAt's
- * `part`, with which cns cp continues a partial copy on this device.
+ * `part`, with which cns cp continues a partial copy on this device, and moveFile, with which
+ * cns mount renames a file or an empty folder.
  */
-export const FEATURES = ["hashFile", "renameFile"];
+export const FEATURES = ["hashFile", "renameFile", "moveFile"];
 export interface RunResult {
   stdout: string;
   stderr: string;
@@ -357,6 +358,12 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
   async renameFile(from: string, to: string, options: RenameOptions = {}) {
     if (this.#closed) throw new Error("This shell session is closed.");
     return renameFile(from, to, options);
+  }
+
+  /** Rename a file, or an empty folder, within `root` (cns mount's MOVE); `from` and `to` are below it, separated by `/`. */
+  async moveFile(root: string, from: string, to: string, options: MoveOptions = {}) {
+    if (this.#closed) throw new Error("This shell session is closed.");
+    return moveFile(root, from, to, options);
   }
 
   /** Set a file's modification time, so that a copy keeps its source's. */

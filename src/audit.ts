@@ -12,7 +12,7 @@ import { errorMessage } from "./errors.js";
  * input, environment variables or secret values.
  */
 
-export type AuditAction = "run" | "terminal" | "session.start" | "session.attach" | "session.end" | "session.kill" | "file.read" | "file.write" | "file.mkdir" | "file.hash" | "file.rename" | "skill.read" | "port.forward" | "net.proxy" | "upgrade";
+export type AuditAction = "run" | "terminal" | "session.start" | "session.attach" | "session.end" | "session.kill" | "file.read" | "file.write" | "file.mkdir" | "file.hash" | "file.rename" | "file.move" | "skill.read" | "port.forward" | "net.proxy" | "upgrade";
 
 export interface AuditEntry {
   /** When it started, as an ISO time. */
@@ -33,6 +33,8 @@ export interface AuditEntry {
   action: AuditAction;
   /** The command line, path, session name, skill/file, localhost:PORT, or "local networks" for a proxy. */
   target: string;
+  /** Where file.move put what `target` named. */
+  to?: string;
   /** Where a program ran, when the device chose. */
   cwd?: string;
   /** The program a session started; none for a login shell. */

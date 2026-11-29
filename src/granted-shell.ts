@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import path from "node:path";
 import { RpcTarget } from "capnweb";
 import { z } from "zod";
 import { clip, type AuditEntry, type AuditLog } from "./audit.js";
@@ -40,6 +41,9 @@ const MAX_PARTS = 64;
 
 /** A value a peer sent, as the audit log keeps it. */
 const text = (value: unknown) => typeof value === "string" ? value : "(invalid)";
+/** A path below a root as a peer sent the two, joined as given, so the entry shows what was asked: moveFile's. */
+const below = (root: unknown, relative: unknown) => typeof root === "string" && typeof relative === "string"
+  ? `${root}${/[\\/]$/.test(root) ? "" : path.sep}${relative.split("/").join(path.sep)}` : "(invalid)";
 /** The name of an environment variable, as envSchema allows it. */
 const variableName = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /**
@@ -90,9 +94,9 @@ function audited<T>(record: Recorder, given: Pick<AuditEntry, "action" | "target
   // A start line and the line that ends it share an id, which pairs them.
   const entry = starts ? { ...given, id: randomBytes(6).toString("base64url") } : given;
   const failed = (error: unknown) => {
-    const { target, cwd, command, secrets, variables } = entry;
+    const { target, to, cwd, command, secrets, variables } = entry;
     record({
-      start, ...entry, target: clip(target, FAILED_FIELD), ...cwd === undefined ? {} : { cwd: clip(cwd, FAILED_FIELD) },
+      start, ...entry, target: clip(target, FAILED_FIELD), ...to === undefined ? {} : { to: clip(to, FAILED_FIELD) }, ...cwd === undefined ? {} : { cwd: clip(cwd, FAILED_FIELD) },
       ...command === undefined ? {} : { command: clip(command, FAILED_FIELD) }, ...secrets ? { secrets: fewNames(secrets) } : {},
       ...variables ? { variables: fewNames(variables) } : {}, error: clip(errorMessage(error), FAILED_FIELD),
     });
@@ -269,6 +273,11 @@ export class GrantedShell extends RpcTarget {
   /** Recorded by the file it replaces; the partial copy it renames is always the hidden name beside it. */
   renameFile(...args: Parameters<ShellApi["renameFile"]>) {
     return audited(this.#record, { action: "file.rename", target: text(args[1]) }, () => { this.#require("files"); return this.#shell.renameFile(...args); });
+  }
+  /** Recorded by both names, each as the path it is on this device. */
+  moveFile(...args: Parameters<ShellApi["moveFile"]>) {
+    const [root, from, to] = args;
+    return audited(this.#record, { action: "file.move", target: below(root, from), to: below(root, to) }, () => { this.#require("files"); return this.#shell.moveFile(...args); });
   }
   setModified(...args: Parameters<ShellApi["setModified"]>) { this.#require("files"); return this.#shell.setModified(...args); }
   /** Reading skills needs `skills`, or `files`, which can read the same files anyway. */

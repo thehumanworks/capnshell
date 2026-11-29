@@ -43,6 +43,12 @@ const renameOptionsSchema = z.strictObject({
   /** When nothing is at `to` yet: the permission bits the copy may keep, its source's. */
   mode: z.int().min(0).max(0o777).optional(),
 });
+const moveOptionsSchema = z.strictObject({
+  /** Replace a regular file this user may write at `to`; never a folder. */
+  overwrite: z.boolean().default(false),
+});
+/** A path below a root, its parts separated by `/`. */
+const relativeSchema = z.string().min(1).max(32768);
 const accessOptionsSchema = z.strictObject({ write: z.boolean().default(false) });
 const globOptionsSchema = z.strictObject({
   /** Glob patterns, relative to cwd, whose matches are left out. */
@@ -58,6 +64,7 @@ const dataSchema = z.instanceof(Uint8Array, { message: "data must be a Uint8Arra
 export type ReadFileOptions = z.input<typeof readOptionsSchema>;
 export type WriteAtOptions = z.input<typeof writeAtOptionsSchema>;
 export type RenameOptions = z.input<typeof renameOptionsSchema>;
+export type MoveOptions = z.input<typeof moveOptionsSchema>;
 /** A hash of the start of a file, or all of it. */
 export interface FileHash {
   /** SHA-256, as lowercase hex. */
@@ -409,6 +416,80 @@ export async function renameFile(from: string, to: string, options: RenameOption
     await handle.close();
   }
   await replaceFile(part, target);
+}
+
+/**
+ * Whether `name` can be one part of a path on a device that runs `platform`: not empty, `.` or
+ * `..`, and without `/` or NUL; on Windows also without `\ : * ? " < > |` or a control character,
+ * a trailing dot or space, or CON, PRN, AUX, NUL, COM1-9 or LPT1-9 with any extension, so that
+ * none names another folder, a drive, a device or an NTFS stream.
+ */
+export function partOfPath(name: string, platform: string = process.platform): boolean {
+  if (!name || name === "." || name === ".." || /[/\0]/.test(name)) return false;
+  return platform !== "win32" || !(/[\\:*?"<>|\x00-\x1f]|[. ]$/.test(name) || /^(con|prn|aux|nul|(com|lpt)[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$|clock\$)(\.|$)/i.test(name));
+}
+
+/** A refusal whose message starts with its code, as the system's errors do, so a caller can tell it over RPC. */
+const refusal = (code: string, message: string) => Object.assign(new Error(`${code}: ${message}`), { code });
+
+/**
+ * `root` joined with `relative`, whose parts partOfPath allows, once each folder below `root` on
+ * the way is a real one (lstat), never a link or a Windows junction. `root` itself is followed.
+ */
+async function below(root: string, relative: string): Promise<string> {
+  const parts = relative.split("/");
+  if (!parts.every((part) => partOfPath(part))) throw refusal("EINVAL", `${relative} is not a path below ${root}: its parts must be names, without . or .. or an empty one.`);
+  let at = root;
+  for (const part of parts.slice(0, -1)) {
+    at = path.join(at, part);
+    const found = await lstat(at);
+    if (!found.isDirectory()) throw refusal(found.isSymbolicLink() ? "ELOOP" : "ENOTDIR", `${at} is ${found.isSymbolicLink() ? "a link" : "not a folder"}, which a move does not go through.`);
+  }
+  return path.join(at, parts.at(-1)!);
+}
+
+/**
+ * Rename `from` to `to`, both below `root` (cns mount's MOVE): one rename within one root, never a
+ * copy. `from` is a regular file this user may write (writable, as renameFile's target is) or an
+ * empty folder that is this user's and that it may write; `to` is missing or, with `overwrite`, a regular file this user may write, never a
+ * folder. Every folder below `root` on both paths must be a real one (below). A name that differs
+ * only in case or Unicode form, on a file system that ignores either, is the same entry and may be
+ * renamed. Disks are never crossed (EXDEV), and on Windows a busy rename is tried again (replaceFile).
+ */
+export async function moveFile(root: string, from: string, to: string, options: MoveOptions = {}): Promise<void> {
+  const base = path.resolve(pathSchema.parse(root));
+  const { overwrite } = moveOptionsSchema.parse(options);
+  if (!(await stat(base)).isDirectory()) throw refusal("ENOTDIR", `${base} is not a folder.`);
+  const source = await below(base, relativeSchema.parse(from));
+  const target = await below(base, relativeSchema.parse(to));
+  const moving = await lstat(source);
+  if (moving.isDirectory()) {
+    if ((await readdir(source)).length) throw refusal("ENOTEMPTY", `${source} is a folder that holds files or folders: a move takes a file or an empty folder.`);
+    // Another user's empty folder, in a folder this one may write, is not this one's to rename, and then to make again as its own.
+    // On Windows, whose stat names no owner, the folder's ACL decides, as for any rename there.
+    const user = process.geteuid?.();
+    if (user !== undefined) {
+      if (moving.uid !== user) throw refusal("EACCES", `${source} is another user's folder, which a move does not take.`);
+      // Its owner's write bit: access() would ask for the real user, not the effective one.
+      if (!(moving.mode & 0o200)) throw refusal("EACCES", `${source} is a folder this user may not write, which a move does not take.`);
+    }
+  } else if (moving.isFile()) await writable(source);
+  else throw refusal("EPERM", `${source} is ${moving.isSymbolicLink() ? "a link" : "not a regular file"}, which a move does not take.`);
+  const there = await lstat(target).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
+  const same = (a: string, b: string) => a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
+  // The same entry under another case or form, as a Mac's or Windows' file system finds it: a rename of its name.
+  const itself = there !== undefined && there.ino !== 0 && there.ino === moving.ino && there.dev === moving.dev && same(source, target);
+  if (there && !itself) {
+    if (!overwrite) throw refusal("EEXIST", `${target} exists already.`);
+    if (moving.isDirectory() || !there.isFile()) throw refusal("EISDIR", `Cannot replace ${target}: a move puts a folder only where nothing is, and replaces only a regular file.`);
+    if (there.ino !== 0 && there.ino === moving.ino && there.dev === moving.dev) throw refusal("EEXIST", `${target} is another name of the file ${source}.`);
+    await writable(target);
+  }
+  try { await replaceFile(source, target); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EXDEV") throw refusal("EXDEV", `${source} and ${target} are on different disks, which a move does not cross.`);
+    throw error;
+  }
 }
 
 /** Set a file's modification time, following links, so that a copy can keep its source's. */

@@ -160,6 +160,9 @@ test("--since takes a time ago or a date", () => {
   assert.equal(sinceTime("2026-11-28T09:00Z", now), Date.parse("2026-11-28T09:00Z"));
   assert.throws(() => sinceTime("1w", now), /--since takes/);
   assert.equal(formatAudit([]).split("\n").length, 1);
+  // A move shows both its names.
+  assert.match(formatAudit([{ start: "2026-11-29T10:00:00.000Z", peer: "laptop", fingerprint: null, action: "file.move", target: "/home/me/a.txt", to: "/home/me/b.txt" }]).split("\n")[1]!,
+    /laptop +file\.move +ok +\/home\/me\/a\.txt -> \/home\/me\/b\.txt$/);
 });
 
 test("following the audit log gives each new entry once, holds a line back until it ends, and goes on across rotation, removal and a log cut short", async (t) => {
