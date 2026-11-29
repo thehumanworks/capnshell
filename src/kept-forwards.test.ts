@@ -271,7 +271,7 @@ test("a device's words reach the daemon's log, --list and --keep without control
   const refused = await forwards.keep({ publicKey: device.publicKey, port: 5432, local });
   assert.ok("refused" in refused, JSON.stringify(refused).slice(0, 200));
   assert.match(refused.refused, /^studio: \?\]52;c;[A-Za-z0-9+/=]+\?\?\[2Jxxx/);
-  assert.ok(safe(refused.refused, 1024), refused.refused.slice(0, 200));
+  assert.ok(safe(refused.refused, 1024), JSON.stringify(refused.refused.slice(0, 200)));
   // Let through, and refused for a connection: said, and shown by --list.
   at.connect = true;
   assert.ok("kept" in await forwards.keep({ publicKey: device.publicKey, port: 5432, local }));
@@ -279,9 +279,9 @@ test("a device's words reach the daemon's log, --list and --keep without control
   await until(() => stateOf(forwards, local)?.state === "error", "the refusal in --list");
   const { why } = stateOf(forwards, local) as { why: string };
   assert.match(why, /\?\]52;c;/);
-  assert.ok(safe(why, 1024), why.slice(0, 200));
-  assert.ok(log.filter((line) => line.includes("?]52;c;")).length >= 2, log.join("\n").slice(0, 2000));
-  for (const line of log) assert.ok(line.startsWith(prefix) && safe(line, prefix.length + 1024), line.slice(0, 200));
+  assert.ok(safe(why, 1024), JSON.stringify(why.slice(0, 200)));
+  assert.ok(log.filter((line) => line.includes("?]52;c;")).length >= 2, JSON.stringify(log.map((line) => line.slice(0, 200))));
+  for (const line of log) assert.ok(line.startsWith(prefix) && safe(line, prefix.length + 1024), JSON.stringify(line.slice(0, 200)));
 });
 
 test("a file that cannot be read starts nothing, is never written over, and says what to do", { skip: !posix }, async (t) => {
