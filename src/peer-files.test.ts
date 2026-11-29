@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, chmodSync, symlinkSync, mkdirSync } from "node:fs"
 import os from "node:os";
 import path from "node:path";
 import { generateIdentity } from "./identity.js";
-import { peerNames, queueFiles, removePeerFile } from "./peer-files.js";
+import { peerNames, queueFiles, removePeerFile, renameRetrying } from "./peer-files.js";
 import { getPeer, listPeers, savePairedPeer } from "./peers.js";
 
 let dir: string;
@@ -96,4 +96,24 @@ test.skipIf(process.platform !== "win32")("on Windows, a paired device is saved 
   expect(getPeer("studio")?.name).toBe("studio");
   removePeerFile("studio");
   expect(getPeer("studio")).toBeUndefined();
+});
+
+test("a rename refused as busy or denied is tried again over about a second and a half on Windows and WSL, and nothing else is", () => {
+  const busy = (code: string) => Object.assign(new Error(code), { code });
+  let tries = 0;
+  // Busy twice, then renamed.
+  renameRetrying("a", "b", { windows: true, move: () => { if (++tries < 3) throw busy(["EBUSY", "EPERM"][tries - 1]!); } });
+  expect(tries).toBe(3);
+  // Always busy: given up after about a second and a half.
+  tries = 0;
+  const started = Date.now();
+  expect(() => renameRetrying("a", "b", { windows: true, move: () => { tries++; throw busy("EACCES"); } })).toThrow("EACCES");
+  expect(tries).toBe(6);
+  expect(Date.now() - started).toBeGreaterThanOrEqual(1500);
+  // Elsewhere, or for another error, at once.
+  for (const [windows, code] of [[false, "EBUSY"], [true, "ENOENT"]] as const) {
+    tries = 0;
+    expect(() => renameRetrying("a", "b", { windows, move: () => { tries++; throw busy(code); } })).toThrow(code);
+    expect(tries).toBe(1);
+  }
 });

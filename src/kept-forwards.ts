@@ -23,6 +23,8 @@ import { RETRY_MAX_MS, RETRY_MIN_MS } from "./shell-recovery.js";
 export const MAX_KEPT = 64;
 /** How long cns forward --keep waits for the device's answer, when the daemon has a link to it. */
 export const KEEP_WAIT_MS = 5000;
+/** The largest kept forwards' file the daemon reads: MAX_KEPT forwards take less than a quarter of it. */
+const MAX_FILE_BYTES = 64 * 1024;
 /** The most of one message a forward puts in the daemon's log, or in --list's why. */
 const MAX_SAID = 1024;
 /** Words that can be a paired device's, made safe for a log a terminal shows: no control characters, and short. */
@@ -116,7 +118,7 @@ export class KeptForwards {
   start(): void {
     let saved: Kept[];
     try {
-      const text = readPrivateFile(this.#host.file, "The kept forwards' file");
+      const text = readPrivateFile(this.#host.file, "The kept forwards' file", MAX_FILE_BYTES);
       saved = text === undefined ? [] : fileSchema.parse(JSON.parse(text)).forwards;
     } catch (error) {
       this.#unreadable = clean(errorMessage(error));

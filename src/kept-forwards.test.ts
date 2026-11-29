@@ -298,4 +298,10 @@ test("a file that cannot be read starts nothing, is never written over, and says
   await writeFile(looseFile, JSON.stringify({ version: 1, forwards: [] }), { mode: 0o644 });
   loose.start();
   assert.match(looseLog.join("\n"), /must be a private file owned by your user/);
+  // Nor one larger than cns writes, which is not read at all: here, valid JSON padded past 64 KiB.
+  const { forwards: large, log: largeLog, file: largeFile } = await keeper(t, device);
+  await writeFile(largeFile, JSON.stringify({ version: 1, forwards: [] }) + " ".repeat(65536), { mode: 0o600 });
+  large.start();
+  assert.match(largeLog.join("\n"), /The kept forwards' file holds \d+ bytes, more than the 65536 cns writes there at most: .*Fix or remove that file, then restart the daemon: cns daemon restart\./);
+  assert.throws(() => large.list(), /cannot read its kept forwards/);
 });

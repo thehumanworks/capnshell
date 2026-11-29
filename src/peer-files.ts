@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkConfigDirectory, checkPrivateDirectory, configDirectory, isPrivateFile, makePrivateDirectory } from "./config.js";
+import { retriesRenames } from "./files.js";
 
 // One private file per paired device, named by this user's alias for it. peers.ts reads
 // and writes the JSON records; this module only handles the files. Meshes (mesh.ts) keep
@@ -30,9 +31,27 @@ function syncDirectory(directory: string): void {
 }
 
 /**
+ * Rename `from` over `to`, as replaceFile (files.ts) does but synchronously: on Windows, where a
+ * virus scanner or indexer briefly holds a file just written, and under WSL (retriesRenames), a
+ * rename refused as busy or denied is tried a few more times over about a second and a half.
+ */
+export function renameRetrying(from: string, to: string, { windows = retriesRenames(), move = renameSync } = {}): void {
+  for (let wait = 50; ; wait *= 2) {
+    try { return move(from, to); }
+    catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (!windows || wait > 800 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw error;
+      // A synchronous write waits where it is.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    }
+  }
+}
+
+/**
  * Write `content` to `target` whole or not at all: to a private temporary file beside it, whose
- * name starts with a dot, which is synced and then renamed over `target`, so a crash leaves
- * either version whole. On Windows the file has its directory's ACL, as the daemon's state does.
+ * name starts with a dot, which is synced and then renamed over `target` (renameRetrying), so a
+ * crash leaves either version whole. On Windows the file has its directory's ACL, as the
+ * daemon's state does.
  */
 export function writeAtomically(target: string, content: string): void {
   const directory = path.dirname(target);
@@ -43,7 +62,7 @@ export function writeAtomically(target: string, content: string): void {
       writeFileSync(fd, content);
       fsyncSync(fd);
     } finally { closeSync(fd); }
-    renameSync(temporary, target);
+    renameRetrying(temporary, target);
     syncDirectory(directory);
   } catch (error) {
     rmSync(temporary, { force: true });
@@ -53,9 +72,10 @@ export function writeAtomically(target: string, content: string): void {
 
 /**
  * A private regular file's contents, opened without following a link or waiting (NO_WAIT);
- * undefined when there is none. `what` names it in the error for a file that is not private.
+ * undefined when there is none. `what` names it in the error for a file that is not private, or
+ * holds more than `most` bytes, which is refused before it is read.
  */
-export function readPrivateFile(target: string, what: string): string | undefined {
+export function readPrivateFile(target: string, what: string, most?: number): string | undefined {
   let fd: number;
   try { fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | NO_WAIT); }
   catch (error) {
@@ -63,7 +83,9 @@ export function readPrivateFile(target: string, what: string): string | undefine
     throw error;
   }
   try {
-    if (!isPrivateFile(fstatSync(fd))) throw new Error(`${what} must be a private file owned by your user: ${target}`);
+    const stats = fstatSync(fd);
+    if (!isPrivateFile(stats)) throw new Error(`${what} must be a private file owned by your user: ${target}`);
+    if (most !== undefined && stats.size > most) throw new Error(`${what} holds ${stats.size} bytes, more than the ${most} cns writes there at most: ${target}`);
     return readFileSync(fd, "utf8");
   } finally { closeSync(fd); }
 }
