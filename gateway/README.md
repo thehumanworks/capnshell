@@ -74,7 +74,7 @@ status` and `cns gateway approve` say when the gateway runs another cns than the
 and which tools it lacks; `approve` then grants the tools the gateway has. Before 2.3.1, an
 approval at a gateway older than cns failed with `Unknown tool list_skills`. Redeploying
 leaves connectors as they were, each with the tools it was approved for: to get a tool a
-release adds, such as `copy_files` in the next release, remove the connector and add it again. On a device that
+release adds, such as `copy_files` in 2.26.0, remove the connector and add it again. On a device that
 uses the gateway (`CNS_GATEWAY` set, or paired with it under the name `gateway`), `cns doctor` warns when the gateway is
 older than the `MIN_GATEWAY` in `src/worker-versions.ts`, the oldest this cns works with, which
 a release raises when it changes gateway code that cns relies on.
@@ -137,8 +137,8 @@ Upgrade every member to 2.6.0 or newer first. A member on an older cns cannot re
 that names the gateway, and leaves the mesh: after upgrading it, run `cns mesh join` there
 again. `cns mesh remove home gateway` takes the gateway out.
 [ADR 0009](../docs/adr/0009-gateway-in-a-mesh.md) has the design. A connector keeps the tools it was approved for: when a cns release
-adds tools, such as the skill tools and `list_secrets` in 2.3.0, or `copy_files` in the next
-release, remove the connector and add it again to approve them. `--tools read` includes the skill tools. Other commands:
+adds tools, such as the skill tools and `list_secrets` in 2.3.0, or `copy_files` in 2.26.0,
+remove the connector and add it again to approve them. `--tools read` includes the skill tools. Other commands:
 
 | Command | Does |
 | --- | --- |
@@ -185,7 +185,7 @@ As anywhere, a copy whose path exists is refused unless `overwrite`, links are s
 listed, and a copy that stopped names the `copy_files` call that finishes it where it went.
 
 A gateway deployed before `copy_files` lacks it, as `cns gateway status` says: redeploy it.
-A connector keeps the tools it was approved for, so one added before the next release has no
+A connector keeps the tools it was approved for, so one added before 2.26.0 has no
 `copy_files`: remove it and add it again to approve it. It writes files, so `--tools read`
 leaves it out.
 
