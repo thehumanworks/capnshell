@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { constants } from "node:fs";
 import { appendFile, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +10,7 @@ import { AuthError } from "./auth.js";
 import { clock, lasting, Meter, meterFor, REDRAW_MS, size } from "./commands/copy-cli.js";
 import { copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions, type Side } from "./commands/copy.js";
 import type { RemoteFiles } from "./console.js";
-import { makeDirectory, readDirectory, readFileChunk, statPath, writeFileAt, type WriteAtOptions } from "./files.js";
+import { makeDirectory, openRegular, readDirectory, readFileChunk, replaceFile, statPath, writeFileAt, type WriteAtOptions } from "./files.js";
 
 const posix = process.platform !== "win32";
 const MiB = 1024 * 1024;
@@ -469,6 +470,30 @@ test("a partial file that is a link, or not this user's, is never written throug
     await assert.rejects(copy(from, "big.bin", localSide(), here), /is in the way of the partial copy: it is not a file of this user's\. Remove it and run the same cns cp again\./);
   } finally { from.close(); }
   assert.equal(await readFile(path.join(here, "victim"), "utf8"), "precious");
+});
+
+test("without O_NOFOLLOW, a link is seen before it is opened; on Windows, a rename refused as busy is tried again", { skip: !posix }, async () => {
+  const here = await folder();
+  await writeFile(path.join(here, "victim"), "precious");
+  await symlink("victim", path.join(here, "link"));
+  const refused = () => new Error("not opened");
+  await assert.rejects(openRegular(path.join(here, "link"), constants.O_RDWR, { refused, noFollow: 0 }), /not opened/);
+  await assert.rejects(openRegular(here, constants.O_RDONLY, { refused, noFollow: 0 }), /not opened/);
+  // A pipe is refused, not waited on until something writes to it.
+  assert.equal(spawnSync("mkfifo", [path.join(here, "pipe")]).status, 0);
+  await assert.rejects(openRegular(path.join(here, "pipe"), constants.O_RDONLY, { refused }), /not opened/);
+  await (await openRegular(path.join(here, "victim"), constants.O_RDWR, { refused, noFollow: 0, own: true })).close();
+  let tries = 0;
+  const busy = async () => { if (++tries < 3) throw Object.assign(new Error("EBUSY: resource busy or locked, rename"), { code: "EBUSY" }); };
+  await replaceFile("from", "to", { windows: true, move: busy });
+  assert.equal(tries, 3);
+  tries = 0;
+  await assert.rejects(replaceFile("from", "to", { windows: false, move: busy }), /EBUSY/);
+  assert.equal(tries, 1, "elsewhere a refused rename is not tried again");
+  tries = 0;
+  const denied = async () => { tries++; throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" }); };
+  await assert.rejects(replaceFile("from", "to", { windows: true, move: denied }), /EPERM/);
+  assert.equal(tries, 6, "and on Windows given up after about a second and a half");
 });
 
 test("a directory listing's name that is not one entry's is skipped, so nothing is written outside the copy", async () => {

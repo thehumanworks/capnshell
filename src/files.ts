@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { access, lstat, mkdir, open, readdir, stat, utimes, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, open, readdir, rename, stat, utimes, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 
@@ -67,6 +68,66 @@ function kindOf(stats: { isFile(): boolean; isDirectory(): boolean; isSymbolicLi
   if (stats.isDirectory()) return "directory";
   if (stats.isSymbolicLink()) return "symlink";
   return "other";
+}
+
+const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
+
+/** The name a copy to a file named `name` has until it is whole (cns cp): hidden, and short enough for any file system. */
+export function partName(name: string): string {
+  return `.${Buffer.byteLength(name) <= 200 ? name : createHash("sha256").update(name).digest("hex").slice(0, 40)}.cns-part`;
+}
+
+/** Why a partial copy's name is not written to. */
+export const inTheWay = (file: string) => new Error(`${file} is in the way of the partial copy: it is not a file of this user's. Remove it and run the same cns cp again.`);
+
+export interface OpenRegularOptions {
+  /** Permission bits for a file `flags` creates, less the umask. */
+  mode?: number;
+  /** Only a file this user owns and that has no other name, so one someone else put there is not written to. */
+  own?: boolean;
+  /** The error for a file that is not one to open. */
+  refused: () => Error;
+  /** O_NOFOLLOW, or 0 where there is none (Windows), for tests. */
+  noFollow?: number;
+}
+
+/**
+ * Open `file` itself, never through a link, and only when it is a regular file. Where there is no
+ * O_NOFOLLOW (Windows), what is at the path is looked at first, and the file opened must be that one.
+ * `flags` should not hold O_TRUNC, which would empty a file before it is checked.
+ */
+export async function openRegular(file: string, flags: number, { mode = 0o666, own = false, refused, noFollow = NO_FOLLOW }: OpenRegularOptions): Promise<FileHandle> {
+  const before = noFollow ? undefined : await lstat(file).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
+  let handle: FileHandle;
+  // Without blocking, so that a pipe with no writer is refused rather than waited on.
+  try { handle = await open(file, flags | noFollow | (constants.O_NONBLOCK ?? 0), mode); }
+  catch (error) { throw error instanceof Error && "code" in error && (error.code === "ELOOP" || error.code === "EMLINK") ? refused() : error; }
+  try {
+    const found = await handle.stat();
+    const uid = process.getuid?.();
+    const another = before !== undefined && (before.dev !== found.dev || before.ino !== found.ino);
+    if (!found.isFile() || another || (own && (found.nlink > 1 || (uid !== undefined && found.uid !== uid)))) throw refused();
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+/**
+ * Rename `from` over `to`. On Windows, where a virus scanner or indexer briefly holds a file just
+ * written, a rename refused as busy or denied is tried a few more times over about a second and a half.
+ */
+export async function replaceFile(from: string, to: string, { windows = process.platform === "win32", move = rename } = {}): Promise<void> {
+  for (let wait = 50; ; wait *= 2) {
+    try { return await move(from, to); }
+    catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (!windows || wait > 800 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
 }
 
 /** Describe a path, following a symbolic link to its target when it has one. */

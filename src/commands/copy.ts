@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, rename, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { RemoteFiles } from "../console.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
-import { MAX_DIRECTORY_ENTRIES, type FileKind, type ReadFileOptions, type WriteAtOptions } from "../files.js";
+import { inTheWay, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, type FileKind, type ReadFileOptions, type WriteAtOptions } from "../files.js";
 import { explainDenial } from "../peers.js";
 import { MAX_WRITE_BYTES, type ShellInfo } from "../shell.js";
 import { RETRY_MAX_MS, RETRY_MIN_MS } from "../shell-recovery.js";
@@ -99,32 +99,16 @@ export interface Side {
 const kindOf = (stats: { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }): FileKind =>
   stats.isFile() ? "file" : stats.isDirectory() ? "directory" : stats.isSymbolicLink() ? "symlink" : "other";
 
-/** The name a copy to a file named `name` has until it is whole: hidden, and short enough for any file system. */
-export function partName(name: string): string {
-  return `.${Buffer.byteLength(name) <= 200 ? name : createHash("sha256").update(name).digest("hex").slice(0, 40)}.cns-part`;
-}
+export { partName };
 
 /** A name partName gives. */
 const PART = /^\..+\.cns-part$/;
-const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
-const inTheWay = (file: string) => new Error(`${file} is in the way of the partial copy: it is not a file of this user's. Remove it and run the same cns cp again.`);
 
 /**
  * Open a partial copy, creating it if needed: never through a link, and only a file this user owns
  * and that has no other name, so a file someone else put there in a shared folder is not written to.
  */
-async function openPart(file: string, mode: number) {
-  let handle;
-  try { handle = await open(file, constants.O_RDWR | constants.O_CREAT | NO_FOLLOW, (mode | 0o200) & 0o777); }
-  catch (error) { throw /^(ELOOP|EMLINK)\b/.test(errorMessage(error)) ? inTheWay(file) : error; }
-  const found = await handle.stat();
-  const uid = process.getuid?.();
-  if (!found.isFile() || found.nlink > 1 || (uid !== undefined && found.uid !== uid)) {
-    await handle.close();
-    throw inTheWay(file);
-  }
-  return handle;
-}
+const openPart = (file: string, mode: number) => openRegular(file, constants.O_RDWR | constants.O_CREAT, { mode: (mode | 0o200) & 0o777, own: true, refused: () => inTheWay(file) });
 
 /** This device's files, as this process sees them. */
 export function localSide(): Side {
@@ -193,7 +177,7 @@ export function localSide(): Side {
             } finally {
               await handle.close();
             }
-            try { await rename(file, partOf); }
+            try { await replaceFile(file, partOf); }
             catch (error) {
               throw new Error(`Cannot put the copy in place at ${partOf} (${errorMessage(error)}); it is whole in ${file}. Run the same cns cp again once ${partOf} can be replaced${windows ? ", such as after closing the program that has it open" : ""}.`, { cause: error });
             }
