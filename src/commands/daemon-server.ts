@@ -5,6 +5,7 @@ import Bun from "bun";
 import { newBunWebSocketRpcSession, RpcTarget, type BunWebSocketTransport } from "capnweb";
 import type { ConnectionController, PeerController } from "../console.js";
 import type { Decision, Proposal } from "../pairing.js";
+import type { KeptForwards } from "../kept-forwards.js";
 import type { CommandQueue } from "../queue.js";
 import type { AccessOptions, GlobOptions, PtyOptions, PtySessionOptions, PtySink, ReadFileOptions, RunOptions, ShellApi } from "../shell.js";
 import { selfPath } from "../runtime.js";
@@ -36,6 +37,8 @@ export interface PairingController {
   cancel(id: string): void;
   /** The commands queued with cns run --when-online or --at, which the daemon runs (queue.ts). */
   queue: Pick<CommandQueue, "add" | "list" | "cancel">;
+  /** The forwards cns forward --keep hands the daemon, which it keeps (kept-forwards.ts). */
+  forwards: Pick<KeptForwards, "keep" | "list" | "stop">;
 }
 import { daemonStatePath, removeOwnedState, stateSchema, type DaemonStatus, type ListenerInfo } from "./daemon.js";
 
@@ -116,6 +119,12 @@ export class ControlApi extends RpcTarget {
   /** Every queued command without its output, or the one with `id` with it. */
   queueList(id?: string) { return this.#paired().queue.list(id); }
   queueCancel(id: string) { return this.#paired().queue.cancel(id); }
+  /** Keep a forward on this device (cns forward --keep): the daemon validates the request, and listens on 127.0.0.1 only. */
+  forwardKeep(request: unknown) { return this.#paired().forwards.keep(request); }
+  /** The forwards the daemon keeps, with what each does now. */
+  forwardList() { return this.#paired().forwards.list(); }
+  /** End a kept forward (cns forward --stop DEVICE PORT). */
+  forwardStop(device: unknown, port: unknown) { return this.#paired().forwards.stop(device, port); }
   peers() { return this.#controller.peers(); }
   info(id: string) { return this.#controller.info(id); }
   /** Pending commands keep running when an attached console detaches. */

@@ -37,6 +37,7 @@ import { secretsFor, takeSecrets, type SecretCopy } from "../secrets.js";
 import { secretsHere } from "./secret-cli.js";
 import { auditLog } from "../audit.js";
 import { CommandQueue, type QueuedShell } from "../queue.js";
+import { KeptForwards, keptForwardsFile } from "../kept-forwards.js";
 
 export { authExitCode } from "../auth.js";
 
@@ -167,6 +168,8 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     for (const link of [...links.values()]) if (link.publicKey === publicKey) link.stop();
     // Its queued commands are cancelled, never sent to whatever is paired under its name next.
     queue?.changed();
+    // Its kept forwards stop, and are no longer kept.
+    forwards?.changed();
   }
   /**
    * Commands queued with cns run --when-online or --at (queue.ts): the daemon runs each over its
@@ -183,6 +186,37 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       return session?.info && !stopping ? await forkShell(session.remote) as unknown as QueuedShell : undefined;
     },
     paired: (publicKey) => pairedHere(publicKey)?.name,
+    say: announce,
+  }) : undefined;
+  /**
+   * Forwards kept with cns forward --keep (kept-forwards.ts): each carries its connections over the
+   * standing link to the device, which authenticated as the key it was kept for, with the device's
+   * own shell on that link, as cns forward does on a link the daemon lends it. No fork: a forward
+   * needs none, and the device's grant is checked by forward and by each connection either way.
+   */
+  const forwards = daemon ? new KeptForwards({
+    file: keptForwardsFile(daemonStatePath(daemon.state)),
+    paired(publicKey) {
+      const entry = pairedHere(publicKey);
+      return entry && { name: entry.name, publicKey: entry.publicKey, addresses: entry.addresses };
+    },
+    online: (publicKey) => !stopping && !!linkTo(publicKey)?.info,
+    standing(publicKey) {
+      const session = linkTo(publicKey);
+      if (!session?.info || stopping) return undefined;
+      const { promise: done, resolve } = Promise.withResolvers<string>();
+      let open = true;
+      const lost = () => { if (!open) return; open = false; session.borrowers.delete(lost); resolve("The daemon's link to the device ended."); };
+      // Told when the link ends, as a command borrowing it is.
+      session.borrowers.add(lost);
+      return {
+        // Its own reference: releasing it leaves the link as it is.
+        remote: session.remote.dup(),
+        via: session.via, lent: true, address: "this daemon's link", done,
+        get open() { return open; },
+        close: lost,
+      };
+    },
     say: announce,
   }) : undefined;
   /** When both devices dialed each other, the one with the smaller key keeps its outbound link. */
@@ -213,6 +247,8 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     process.exitCode = code;
     cancelled.abort();
     queue?.stop();
+    // They stay saved, and start again with the next daemon.
+    const forwarding = forwards?.close();
     upgrades?.stop();
     for (const link of links.values()) link.stop();
     for (const channel of relayAnswers.values()) channel?.close("The daemon is stopping");
@@ -223,7 +259,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     ptys[Symbol.dispose]();
     if (kept.length && keeps) announce(keptSessions(kept));
     try {
-      await Promise.all([listener?.stop(true), controlCleanup?.()]);
+      await Promise.all([listener?.stop(true), controlCleanup?.(), forwarding]);
     } catch (error) {
       process.exitCode = 1;
       console.error(errorMessage(error));
@@ -336,6 +372,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
           void learnFromPeer(session);
           void exchangeMeshes(session).then(() => exchangeSecrets(session));
           queue?.linked(session.peer.publicKey);
+          forwards?.linked(session.peer.publicKey);
         }
         if (command) await stop(await runOneShot(command, controller, id, cancelled.signal));
       } catch (error) {
@@ -563,6 +600,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     async forget(publicKey) { forget(publicKey); },
     cancel: (id) => invites.cancel(id),
     queue: queue!,
+    forwards: forwards!,
   } : undefined;
 
   /** Keep a link to a paired device, redialing its saved addresses, and this daemon's relay, with backoff while this daemon runs. */
@@ -827,6 +865,8 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       if (process.connected) process.disconnect?.();
       const label = process.platform === "win32" ? "Windows" : process.platform === "darwin" ? "Mac" : "Linux";
       announce(`${label} listening at ${daemon.url}.`);
+      // Once the state is this daemon's, so that a second daemon starting at once never takes their ports; before any link.
+      try { forwards!.start(); } catch (error) { announce(`Kept forwards: ${errorMessage(error)}`); }
       if (relay) registerAtRelay(relay);
       for (const entry of listPeers()) dial(entry.name);
       // cns upgrade --auto: it reads its setting at each look at the clock, and does nothing while it is off.
