@@ -13,7 +13,7 @@ import {
   byNewest, listSkillFiles, listSkills, mainFile, readSkillFile, skillNameSchema, skillsDirectory, type SkillFile, type SkillSummary,
 } from "../skills.js";
 import { plain } from "../terminal.js";
-import { copy, localSide, remoteSide, type Side } from "./copy.js";
+import { copy, localSide, remoteSide, type Described, type Side } from "./copy.js";
 
 /**
  * `cns skills`: the agent skills of this device and of every paired device that lets this one
@@ -331,7 +331,7 @@ export async function rgCommand(pattern: string, targets: string[], options: { i
  */
 function skillSide(host: Host, name: string, files: readonly SkillFile[]): Side {
   const paths = path.posix;
-  const entries = new Map<string, { kind: FileKind; mode: number }>([[`/${name}`, { kind: "directory", mode: 0o755 }]]);
+  const entries = new Map<string, Described>([[`/${name}`, { kind: "directory", mode: 0o755, size: 0, mtimeMs: 0 }]]);
   const children = new Map<string, Map<string, FileKind>>();
   for (const file of files) {
     let parent = `/${name}`;
@@ -341,7 +341,7 @@ function skillSide(host: Host, name: string, files: readonly SkillFile[]): Side 
       const kind: FileKind = index === parts.length - 1 ? "file" : "directory";
       if (!children.has(parent)) children.set(parent, new Map());
       children.get(parent)!.set(part, kind);
-      if (!entries.has(child)) entries.set(child, { kind, mode: kind === "file" ? file.mode : 0o755 });
+      if (!entries.has(child)) entries.set(child, kind === "file" ? { kind, mode: file.mode, size: file.size, mtimeMs: file.modifiedMs } : { kind, mode: 0o755, size: 0, mtimeMs: 0 });
       parent = child;
     });
   }

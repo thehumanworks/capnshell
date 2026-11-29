@@ -262,6 +262,14 @@ export class GrantedShell extends RpcTarget {
     return this.#part("file.write", text(file), options, () => { this.#require("files"); return this.#shell.writeFileAt(...args); },
       () => data instanceof Uint8Array ? data.byteLength : undefined);
   }
+  /** A hash says what a file holds, as reading it does, so it is recorded as a read is. */
+  hashFile(...args: Parameters<ShellApi["hashFile"]>) {
+    return audited(this.#record, { action: "file.hash", target: text(args[0]) }, () => { this.#require("files"); return this.#shell.hashFile(...args); });
+  }
+  /** Recorded by the file it replaces; the partial copy it renames is always the hidden name beside it. */
+  renameFile(...args: Parameters<ShellApi["renameFile"]>) {
+    return audited(this.#record, { action: "file.rename", target: text(args[1]) }, () => { this.#require("files"); return this.#shell.renameFile(...args); });
+  }
   setModified(...args: Parameters<ShellApi["setModified"]>) { this.#require("files"); return this.#shell.setModified(...args); }
   /** Reading skills needs `skills`, or `files`, which can read the same files anyway. */
   #requireSkills() { if (!this.#grants.current.includes("files")) this.#require("skills"); }
