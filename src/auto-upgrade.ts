@@ -177,7 +177,7 @@ function recordOf(outcome: Outcome, from: string, to: string): AutoRecord {
     case "current": return { outcome: "current", from, to };
     case "manual": return { outcome: outcome.sessions ? "skipped" : "left alone", from, to, reason: outcome.reason, next: outcome.next };
     case "failed": return { outcome: "failed", from, to, reason: outcome.reason, next: outcome.next };
-    default: return { outcome: "failed", from, to, reason: reportLine(outcome), next: "cns upgrade --auto status shows the next check." };
+    default: return { outcome: "failed", from, to, reason: reportLine(outcome), next: "It tries again the next day." };
   }
 }
 
