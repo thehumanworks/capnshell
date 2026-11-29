@@ -24,7 +24,8 @@
     "pi/**/*.ts",
     "scripts/**/*.ts",
     "relay/**/*.ts",
-    "gateway/**/*.ts"
+    "gateway/**/*.ts",
+    "sdk/**/*.ts"
   ],
   "exclude": [
     "node_modules",

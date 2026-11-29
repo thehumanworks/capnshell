@@ -1,4 +1,4 @@
-import { choices, flagsOf, long, short, spec, takesValue, type AnyCommand, type FlagSpec, type Spec } from "./cli-kit.js";
+import { choices, flagsOf, listed, long, short, spec, takesValue, type AnyCommand, type FlagSpec, type Spec } from "./cli-kit.js";
 import { remotePath } from "./commands/copy.js";
 import { strictlyPrintable } from "./errors.js";
 import type { DirectoryEntry, FileKind } from "./files.js";
@@ -182,7 +182,7 @@ export async function complete(program: AnyCommand, words: readonly string[], lo
   if (pending) found = await offer(OTHER_DEVICES.has(commandPath(command)) ? undefined : VALUES[pending.name], choices(pending));
   else if (delimited) found = [];
   else if (current.startsWith("-")) found = flagsOf(command).map(long);
-  else if (!operands.length && command.subcommands.length) found = command.subcommands.filter((sub) => !sub.unlisted).map((sub) => sub.name);
+  else if (!operands.length && command.subcommands.length) found = command.subcommands.filter(listed).map((sub) => sub.name);
   else {
     // With --device, the DEVICE operand is left out.
     const shifted = values.has("device") && kinds[0] === "device" ? kinds.slice(1) : kinds;

@@ -23,12 +23,14 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
  * usage-spec-effect can export them as a usage spec (`cns --usage-spec`), and this file is all
  * that stands between them and the rest of cns:
  *
- * - how an option or an operand is declared (text, toggle, choice, list; operand, operands);
+ * - how an option or an operand is declared (text, toggle, choice, list; operand, operands,
+ *   commandLine);
  * - how a command's action runs: a plain function that may throw, as the commands always were;
  * - what help and errors look like, which stays what cns printed before: a device with an older
  *   cns is recognised by its "error: unknown command" (commands/wake.ts, remove-everywhere.ts),
  *   and the next cns will recognise this one the same way;
- * - what tab completion and the tests read about a command (spec, flagsOf).
+ * - what tab completion and the tests read about a command (spec, flagsOf);
+ * - the usage spec itself (usageSpec), with what the exporter leaves out.
  */
 
 export type AnyCommand = Command.Command.Any;
@@ -74,6 +76,15 @@ export const optionalOperand = (name: string, description?: string): Argument.Ar
 /** Every operand from here on, `[name...]`, or `<name...>` with `min` 1. It is a command's last operand. */
 export const operands = (name: string, description?: string, min = 0): Argument.Argument<string[]> =>
   Argument.map(Argument.variadic(described(Argument.String(name), description), { min }), (values) => [...values]);
+/** Marks the operands a command line gives after `--`. */
+const AfterDelimiter = Context.Reference<boolean>("cns/cli/AfterDelimiter", { defaultValue: () => false });
+/**
+ * A command's last operands, which its command line gives after `--`: another program's command
+ * line, whose own options cns must not read. The usage spec says so (double_dash), and a client
+ * generated from it writes the `--`.
+ */
+export const commandLine = (name: string, description?: string): Argument.Argument<string[]> =>
+  Argument.map(Argument.variadic(Argument.annotate(described(Argument.String(name), description), AfterDelimiter, true), { min: 0 }), (values) => [...values]);
 /** A required operand that is one of `choices`. */
 export const choiceOperand = <const Choices extends ReadonlyArray<string>>(name: string, choices: Choices, description?: string): Argument.Argument<Choices[number]> =>
   described(Argument.Literals(name, choices), description);
@@ -174,7 +185,13 @@ export const actionFlag = (name: string, short: string, description: string, pri
 
 /** `help [command...]`, as each command with subcommands has it: the help of the command named, or of `parent`. */
 export const helpCommand = (parent: readonly string[]) => Command.make("help", { command: operands("command") },
-  handler(({ command }, invocation) => invocation.help([...parent, ...command]))).pipe(describe("display help for command"));
+  handler(({ command }, invocation) => invocation.help([...parent, ...command]))).pipe(describe("display help for command"), Command.unlisted);
+
+/**
+ * Whether cns's own help and tab completion show a subcommand. `help` is unlisted only so that
+ * the usage spec hides it: a client generated from the spec has no use for it.
+ */
+export const listed = (sub: { name: string; unlisted: boolean }) => !sub.unlisted || sub.name === "help";
 
 const builtIns = [GlobalFlag.Help] as const;
 
@@ -221,7 +238,7 @@ const argumentTerm = (argument: ArgumentSpec) => {
   const name = `${argument.metavar ?? argument.name}${argument.variadic ? "..." : ""}`;
   return argument.required ? `<${name}>` : `[${name}]`;
 };
-const listed = (values: readonly string[]) => `(choices: ${values.map((value) => JSON.stringify(value)).join(", ")})`;
+const allowed = (values: readonly string[]) => `(choices: ${values.map((value) => JSON.stringify(value)).join(", ")})`;
 
 /** `text` in lines of at most `width` characters, broken at spaces; lines it already has are kept. */
 function wrap(text: string, width: number): string[] {
@@ -259,11 +276,11 @@ export function helpText(root: AnyCommand, path: readonly string[], width = 80):
   if (!command) throw new Error(`error: unknown command '${path.slice(1).join(" ")}'`);
   const summary = command.shortDescription ?? command.description ?? "";
   const details = (command.description ?? "").slice(summary.length).replace(/^\n+/, "");
-  const noted = (param: FlagSpec | ArgumentSpec) => [param.description, choices(param) && listed(choices(param)!)].filter(Boolean).join(" ");
+  const noted = (param: FlagSpec | ArgumentSpec) => [param.description, choices(param) && allowed(choices(param)!)].filter(Boolean).join(" ");
   const operands = command.arguments.some((argument) => argument.description)
     ? command.arguments.map((argument) => [argument.metavar ?? argument.name, noted(argument)] as const) : [];
   const options = flagsOf(command).map((flag) => [flagTerm(flag), flag.scope._tag === "Global" && flag.scope.declaredBy === undefined ? "display help for command" : noted(flag)] as const);
-  const subcommands = command.subcommands.filter((sub) => !sub.unlisted).map((sub) => {
+  const subcommands = command.subcommands.filter(listed).map((sub) => {
     const child = spec(root, [...command.path, sub.name])!;
     // Its own options, hidden ones too, beside --help.
     const takesOptions = flagsOf(child, true).length > 1 ? " [options]" : "";
@@ -330,6 +347,72 @@ const unused = Layer.mergeAll(
   CliConfig.layer({ builtIns }),
 );
 
+/**
+ * `argv` with each option's value that starts with a dash joined to its option, `--until=-x` for
+ * `--until -x`. An option that takes a value takes the next word as it, whatever the word is,
+ * while Effect reads a word that starts with a dash as an option. Only `--` is never a value:
+ * what follows it is not read as options at all.
+ */
+function attachValues(root: AnyCommand, argv: readonly string[]): string[] {
+  const out: string[] = [];
+  let command = spec(root, [root.name])!;
+  let operands = 0;
+  for (let at = 0; at < argv.length; at++) {
+    const word = argv[at]!;
+    if (word === "--") { out.push(...argv.slice(at)); break; }
+    const next = argv[at + 1];
+    if (/^-./.test(word)) {
+      // Every option the command reads: its own, and those the root declares for all commands.
+      const option = command.flags.find((flag) => long(flag) === word || short(flag) === word);
+      if (option && takesValue(option) && next !== undefined && next !== "--") {
+        out.push(...next.startsWith("-") ? [`${word}=${next}`] : [word, next]);
+        at++;
+      } else out.push(word);
+      continue;
+    }
+    // Only a command's first operand may name a subcommand.
+    const sub = operands ? undefined : spec(root, [...command.path, word]);
+    if (sub) command = sub;
+    else operands++;
+    out.push(word);
+  }
+  return out;
+}
+
+/** A KDL string, quoted as usage-spec-effect quotes one. */
+const kdl = (text: string) => `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
+
+/**
+ * `root` as a usage spec in KDL (https://usage.jdx.dev/spec), from which usage's tools make
+ * documentation, completions and SDKs. usage-spec-effect writes it from the commands; added here
+ * is what it does not say and a generated client needs:
+ * - the options the root declares for every command, as `global` flags;
+ * - `double_dash="required"` on the operands that follow `--` (commandLine).
+ */
+export async function usageSpec(root: AnyCommand, version?: string): Promise<string> {
+  const { generate } = await import("usage-spec-effect");
+  const lines = generate(root as Parameters<typeof generate>[0], version === undefined ? {} : { version }).split("\n");
+  const settings = spec(root, [root.name])!.flags.filter((flag) => flag.scope._tag === "Global" && flag.scope.kind === "Setting" && flag.scope.declaredBy !== undefined);
+  const globals = settings.flatMap((flag) => {
+    const head = `flag ${kdl([short(flag), long(flag)].filter(Boolean).join(" "))}${flag.description ? ` help=${kdl(flag.description)}` : ""} global=#true`;
+    return takesValue(flag) ? [`${head} {`, `    arg ${kdl(`<${flag.metavar ?? flag.typeName}>`)}`, "}"] : [head];
+  });
+  // The root's flags come before its commands.
+  const first = lines.findIndex((line) => line.startsWith("cmd "));
+  lines.splice(first < 0 ? lines.length : first, 0, ...globals);
+  // The exporter indents by four spaces for each command a line is inside, and writes a command's
+  // operands before its subcommands: an operand's line belongs to the command last opened at its depth.
+  const path = [root.name];
+  return lines.map((line) => {
+    const opened = /^( *)cmd "([^"]+)"/.exec(line);
+    if (opened) { path.length = 1 + opened[1]!.length / 4; path.push(opened[2]!); return line; }
+    const operand = /^( *)arg "[<[]([^>\]]+)[>\]]…?"/.exec(line);
+    if (!operand || 1 + operand[1]!.length / 4 !== path.length) return line;
+    const declared = spec(root, path)?.arguments.find((argument) => argument.name === operand[2]);
+    return declared && Context.get(declared.annotations, AfterDelimiter) ? `${line} double_dash="required"` : line;
+  }).join("\n");
+}
+
 function program(root: AnyCommand, argv: readonly string[], options: RunOptions): { effect: Effect.Effect<void, unknown>; problems: string[] } {
   const output = options.output ?? terminal;
   const width = (stream: "stdout" | "stderr") => output.columns ?? (output === terminal ? process[stream].columns : undefined) ?? 80;
@@ -353,7 +436,7 @@ function program(root: AnyCommand, argv: readonly string[], options: RunOptions)
       }
     }),
   });
-  const effect = Command.runWith(root as Command.Command<string, unknown, unknown, unknown, never>, { version: options.version })(argv).pipe(
+  const effect = Command.runWith(root as Command.Command<string, unknown, unknown, unknown, never>, { version: options.version })(attachValues(root, argv)).pipe(
     Effect.provideService(Running, { invocation, root, output, version: options.version }),
     Effect.provide(Layer.merge(unused, presenter)),
   );

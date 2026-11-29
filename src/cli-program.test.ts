@@ -92,8 +92,15 @@ test("cns --usage-spec prints every command and option as a usage spec", async (
       assert.ok(kdl.includes(`flag "${short(option)} ${long(option)}" help=`), `${command.path.join(" ")} ${long(option)}`);
     }
   }
-  // The options cns keeps for itself are marked, so that docs, completions and SDKs made from the spec leave them out.
+  // The options cns keeps for itself are marked, so that docs, completions and SDKs made from the spec leave them out,
+  // and so is each command's help subcommand.
   assert.match(kdl, /flag "--bind" help="Numeric interface address" hide=#true/);
+  assert.equal(kdl.match(/^ *cmd "help" help="display help for command" hide=#true \{$/gm)?.length, specs(root).filter((command) => command.name === "help").length);
+  // What the exporter does not say: the option every command reads, and the operands that follow --.
+  assert.match(kdl, /\nflag "-f --token-file" help="[^"]+" global=#true \{\n    arg "<path>"\n\}\ncmd "run" /);
+  const afterDelimiter = [...kdl.matchAll(/^( *)arg "\[command\]…" required=#false var=#true double_dash="required"$/gm)].map((match) => match[1]!.length);
+  assert.deepEqual(afterDelimiter, [4, 4, 8], "cns run, cns shell and cns secret run");
+  assert.equal(kdl.match(/double_dash/g)?.length, 3);
   assert.match(kdl, /flag "-A --auto" help="[^"]+" \{\n\s+arg "<mode>" \{\n\s+choices "on" "off" "status"/);
   let printed = "";
   await runCli(["--usage-spec"], { out: (text) => { printed += text; }, err: () => {} });

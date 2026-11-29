@@ -1,4 +1,4 @@
-import { actionFlag, choice, choiceOperand, Command, describe, handler, helpCommand, hidden, list, operand, operands, optionalOperand, run, setting, text, toggle, versionFlag, type AnyCommand, type Invocation, type Output } from "./cli-kit.js";
+import { actionFlag, choice, choiceOperand, Command, commandLine, describe, handler, helpCommand, hidden, list, operand, operands, optionalOperand, run, setting, text, toggle, usageSpec as specOf, versionFlag, type AnyCommand, type Invocation, type Output } from "./cli-kit.js";
 import { deviceAndRest, oneDevice } from "./options.js";
 import { daemonCommand, deviceFlag, mcpCommand, missingValue, noWakeFlag, peerCommands, stateFlag, type Act } from "./peer-commands.js";
 import { CNS_VERSION } from "./version.js";
@@ -357,7 +357,7 @@ export function createCli(): AnyCommand {
       act(async ({ secret: first, name: second, options }) => { await (await secretCommands()).getSecret(first, second, options); })).pipe(
       describe("Print a secret's value: the one set for this device alone, else the mesh's", undefined, "[options] [MESH:]NAME")),
     Command.make("run", {
-      command: operands("command"),
+      command: commandLine("command"),
       options: {
         only: list("only", "o", "names", "Set only these: NAME or MESH:NAME, separated by commas or given again"),
         exclude: list("exclude", "x", "names", "Set every secret but these"),
@@ -823,10 +823,7 @@ export function createCli(): AnyCommand {
 }
 
 /** The cns command line as a usage spec, in KDL: what `usage generate` makes docs, completions and SDKs from. */
-export async function usageSpec(root: AnyCommand = createCli(), version: string = CNS_VERSION): Promise<string> {
-  const { generate } = await import("usage-spec-effect");
-  return generate(root as Parameters<typeof generate>[0], { version });
-}
+export const usageSpec = (root: AnyCommand = createCli(), version: string = CNS_VERSION): Promise<string> => specOf(root, version);
 
 /**
  * Run cns with `argv`, the words after cns. Rejects with a UsageError (cli-kit.ts) once a wrong

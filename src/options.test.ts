@@ -144,6 +144,14 @@ test("an option that is given or not never takes the next word, and an option's 
   assert.equal(parseOptions(["keys", "studio", "build", "-l", "1"]).literal, true);
   assert.equal(parseOptions(["run", "-n", "studio", "--", "on"]).stdin, false);
   assert.equal(parseOptions(["run", "studio", "--timeout=5", "--", "pwd"]).timeoutMs, 5);
+  // The word after an option that takes a value is its value, also when it starts with a dash.
+  assert.equal(parseOptions(["screen", "studio", "build", "--until", "-x"]).until, "-x");
+  assert.equal(parseOptions(["screen", "studio", "build", "-u", "--help"]).until, "--help");
+  assert.equal(parseOptions(["shell", "studio", "-c", "-v; ls"]).command, "-v; ls");
+  assert.equal(parseOptions(["shell", "--name", "run", "studio"]).name, "run");
+  // Not the delimiter, and not after it: there, nothing is an option or its value.
+  assert.throws(() => parseOptions(["screen", "studio", "build", "--until", "--"]), /option '-u, --until <text>' argument missing/);
+  assert.equal(parseOptions(["run", "studio", "--", "grep", "--cwd", "-r"]).command, "grep --cwd -r");
   // Each option once: a second --timeout is not taken over the first.
   assert.throws(() => parseOptions(["run", "studio", "-t", "1", "--timeout", "2", "--", "pwd"]), /option '--timeout' is given more than once/);
   assert.throws(() => parseOptions(["run", "studio", "--no-secret", "--", "pwd"]), /unknown option '--no-secret'/);

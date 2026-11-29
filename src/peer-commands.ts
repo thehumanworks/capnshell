@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 import { z } from "zod";
-import { Command, describe, handler, hidden, HelpWanted, list, operand, operands, optionalOperand, runSync, silent, text, toggle, type AnyCommand, type Invocation, type MissingValue } from "./cli-kit.js";
+import { Command, commandLine, describe, handler, hidden, HelpWanted, list, operand, operands, optionalOperand, runSync, silent, text, toggle, type AnyCommand, type Invocation, type MissingValue } from "./cli-kit.js";
 import type { CopyRequest } from "./commands/copy.js";
 import { MAX_KEYS } from "./keys.js";
 import {
@@ -220,7 +220,7 @@ export function peerCommands(
   const optionsOfSession = { device: deviceFlag(), session: session("The session, in place of the NAME argument") };
   return [
     Command.make("run", {
-      device: optionalOperand("device", `${device}, or --device`), command: operands("command"),
+      device: optionalOperand("device", `${device}, or --device`), command: commandLine("command"),
       options: {
         ...starting,
         noStdin: toggle("no-stdin", "n", "Do not forward this process's stdin to the command"),
@@ -231,7 +231,7 @@ export function peerCommands(
     }, act(({ device: first, command, options }, invocation) => program("run", first, command, options, invocation))).pipe(
       describe("Execute one shell command on a paired device, or on several at once, and exit with its status", RUN_HELP, "<device>[,<device>...] [options] -- <command...>")),
     Command.make("shell", {
-      device: optionalOperand("device", `${device}, or --device`), command: operands("command"),
+      device: optionalOperand("device", `${device}, or --device`), command: commandLine("command"),
       options: {
         ...starting,
         cols: text("cols", "x", "n", "Terminal width (default: this terminal's, else 80)"),

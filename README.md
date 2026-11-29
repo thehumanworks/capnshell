@@ -65,7 +65,7 @@ laptop $ cns shell studio
 | `stop` | Stop the local daemon and its sessions. |
 | `completion SHELL` | Print the tab completion script for `bash`, `zsh`, `fish` or `pwsh` (see [Tab completion](#tab-completion)). |
 
-Use `cns <command> --help` for options, and `cns --version` for the version of this cns. `cns --usage-spec` prints every command and option as a [usage](https://usage.jdx.dev) spec, generated from the commands themselves, for the tools that read one: `cns --usage-spec | usage generate md --file -` writes reference documentation, and `usage generate sdk` a typed client. Every option has a one-letter form as well, such as `-s` for `--session` and `-D` for `--device`. A command that takes a device or a session name as an argument also takes it as an option, so `cns screen -D studio -s work` is `cns screen studio work`, and `cns ui -D studio -s work` is `cns ui studio/work`.
+Use `cns <command> --help` for options, and `cns --version` for the version of this cns. `cns --usage-spec` prints every command and option as a [usage](https://usage.jdx.dev) spec, generated from the commands themselves, for the tools that read one: `cns --usage-spec | usage generate markdown --file -` writes reference documentation, and `usage generate sdk` a typed client, such as the [TypeScript client](#typescript-client) kept in `sdk/`. Every option has a one-letter form as well, such as `-s` for `--session` and `-D` for `--device`. A command that takes a device or a session name as an argument also takes it as an option, so `cns screen -D studio -s work` is `cns screen studio work`, and `cns ui -D studio -s work` is `cns ui studio/work`.
 
 ### Tab completion
 
@@ -823,6 +823,29 @@ cd dist/pi-package && npm publish
 pi -e ./pi/index.ts               # or run the extension from this checkout, with cns or bun on PATH
 ```
 
+## TypeScript client
+
+`sdk/typescript` is a typed client for cns, generated from cns's own commands. Each command is an object named by its path, with an `exec` method that takes the command's operands and then its options, runs the `cns` executable and resolves to its output and exit status:
+
+```ts
+import { Cns } from "./sdk/typescript";
+
+const cns = new Cns(); // or new Cns("/path/to/cns")
+const status = await cns.run.exec({ device: "studio", command: ["git", "status", "--short"] }, { cwd: "/srv/app" });
+if (!status.ok) throw new Error(status.stderr);
+console.log(status.stdout);
+
+const peers = JSON.parse((await cns.peer.list.exec({ json: true })).stdout);
+await cns.shell.exec({ device: "studio", command: ["make", "watch"] }, { name: "build" });
+```
+
+- **What it needs.** The four files in `sdk/typescript`, Node or Bun, and `cns` installed where the client runs. It runs `cns` on `PATH` unless given a path.
+- **Results.** A command that ran resolves to `{ stdout, stderr, exitCode, ok }`, also when it failed; only a `cns` that cannot be started throws.
+- **Operands and options.** The words of `command` go after `--` as they are, so the remote shell reads them, and the client writes the `--`. Options are passed before the operands. `tokenFile` is an option of every command.
+- **No input.** The command's stdin is closed. A command that would ask takes its answer as an option, such as `yes: true` for `cns pair`.
+- **Generated, not written.** `cns --usage-spec` prints the commands as a usage spec, kept in `sdk/cns.usage.kdl`, and `usage generate sdk` writes the client from it. After changing a command, an option or an operand, run `nix develop -c bun run build:sdk`; a test fails while `sdk/` is out of date. The flake's `usage` is nixpkgs' with the fixes in `nix/usage-sdk.patch`, without which the client does not compile.
+- **Other languages.** In `nix develop`, `usage generate sdk --language python --file sdk/cns.usage.kdl --output DIR` writes a Python client from the same spec. It is not kept or tested here.
+
 ## Build and distribute
 
 The compiled executable contains its JavaScript runtime and dependencies. Copy the executable built for the destination OS and architecture to that machine; **Bun, Node.js, source files and `node_modules` are not needed at runtime**. Linux/macOS need Bash and the platform's normal system libraries; Windows uses its built-in Windows PowerShell.
@@ -859,7 +882,7 @@ nix develop
 nix flake check
 ```
 
-`nix develop` opens a shell with the pinned Bun and the [usage](https://usage.jdx.dev) CLI, which reads what `cns --usage-spec` prints.
+`nix develop` opens a shell with the pinned Bun and the [usage](https://usage.jdx.dev) CLI, which reads what `cns --usage-spec` prints and writes the [TypeScript client](#typescript-client). `nix build .#usage` builds that `usage` alone.
 
 To install it from GitHub without a checkout:
 
