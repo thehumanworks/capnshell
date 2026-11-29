@@ -6,7 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { connectControl } from "./commands/daemon.js";
-import { cnsAs, launchCli, settledLink, testDevices, unusedPort } from "./test-support.js";
+import { cnsAt, holdsCommit, launchCli, settledLink, testDevices, unusedPort } from "./test-support.js";
+
+/** v2.20.0: the last release, whose files calls neither hash nor rename files. */
+const OLDER = "92b575e67bda44a849f2e1ccd86f91a3f9550723";
 
 const posix = process.platform !== "win32";
 
@@ -281,29 +284,28 @@ test("cns cp continues after its link drops, both ways and between two devices, 
   assert.deepEqual(await parts(alpha.dir), []);
 });
 
-test("cns cp to a device on a cns that cannot continue copies writes in place there, says so, and starts over when run again", { skip: !posix, timeout: 120000 }, async (t) => {
+test("cns cp to a device on a cns that cannot continue copies writes in place there, says so, and starts over when run again", {
+  skip: !posix ? true : !holdsCommit(OLDER) ? `this clone's history does not hold v2.20.0 (${OLDER})` : false, timeout: 120000,
+}, async (t) => {
   const devices = await testDevices(t, "cns-copy-older-");
   const studio = await devices.device("studio");
   const laptop = await devices.device("laptop");
-  // This cns, less the line of its handshake that says it hashes and renames files: as 2.17.0 is.
-  const older = await cnsAs(devices.root, "2.17.0");
-  const shell = path.join(path.dirname(older[1]!), "shell.ts");
-  const source = await readFile(shell, "utf8");
-  assert.ok(source.includes("    features: [...FEATURES],\n"));
-  await writeFile(shell, source.replace("    features: [...FEATURES],\n", ""));
+  // Studio runs v2.20.0 itself, which has neither call.
+  const older = await cnsAt(devices.root, OLDER);
+  assert.equal((await readFile(path.join(path.dirname(older[1]!), "shell.ts"), "utf8")).includes("hashFile"), false);
   const studioPort = await devices.up(studio, undefined, older);
   await devices.pair(studio, laptop, { hostGrants: "files" });
   const proxy = await cuttingProxy(t, studioPort);
   await through(laptop.dir, "studio", proxy.address);
   const big = randomBytes(16 * 1024 * 1024 + 3);
   await writeFile(path.join(laptop.dir, "big.bin"), big);
-  const older217 = "cns: studio runs cns 2.17.0, which cannot continue a partial copy, so if this copy stops, running it again starts over; update cns there to continue copies";
+  const olderLine = "cns: studio runs cns 2.20.0, which cannot continue a partial copy, so if this copy stops, running it again starts over; update cns there to continue copies";
 
   // Within one run, a drop is still continued from the last write studio confirmed, in place.
   proxy.arm(6 * 1024 * 1024);
   const copied = await devices.cli(laptop, ["cp", path.join(laptop.dir, "big.bin"), "studio:"]);
   assert.equal(copied.code, 0, copied.output);
-  assert.ok(copied.stderr.startsWith(`${older217}\n`), copied.stderr);
+  assert.ok(copied.stderr.startsWith(`${olderLine}\n`), copied.stderr);
   assert.match(copied.stderr, /^cns: reconnected to studio; continuing$/m);
   assert.ok(big.equals(await readFile(path.join(studio.dir, "big.bin"))));
   // One that gives up says to copy it again, and leaves no partial copy there.

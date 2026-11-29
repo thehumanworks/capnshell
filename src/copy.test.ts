@@ -8,7 +8,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { AuthError } from "./auth.js";
 import { clock, kept, lasting, Meter, meterFor, REDRAW_MS, size } from "./commands/copy-cli.js";
-import { copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions, type Side } from "./commands/copy.js";
+import { continuesCopies, copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions, type Side } from "./commands/copy.js";
 import type { RemoteFiles } from "./console.js";
 import {
   hashFile, makeDirectory, openRegular, readDirectory, readFileChunk, renameFile, replaceFile, retriesRenames, statPath, writeFileAt, type RenameOptions, type WriteAtOptions,
@@ -761,6 +761,14 @@ test("without O_NOFOLLOW, a link is seen before and after it is opened; on Windo
   const denied = async () => { tries++; throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" }); };
   await assert.rejects(replaceFile("from", "to", { windows: true, move: denied }), /EPERM/);
   assert.equal(tries, 6, "and on Windows given up after about a second and a half");
+});
+
+test("only a device that lists both hashFile and renameFile has a copy continued there", () => {
+  assert.equal(continuesCopies({ features: [...FEATURES] }), true);
+  assert.equal(continuesCopies({ features: ["hashFile"] }), false);
+  assert.equal(continuesCopies({ features: ["renameFile"] }), false);
+  assert.equal(continuesCopies({ features: [] }), false);
+  assert.equal(continuesCopies({}), false);
 });
 
 test("a directory listing's name that is not one entry's is skipped, so nothing is written outside the copy", async () => {
