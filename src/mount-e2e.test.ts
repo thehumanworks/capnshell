@@ -1,0 +1,309 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+import { promisify } from "node:util";
+import { cnsAt, holdsCommit, launchCli, testDevices, unusedPort, type TestDevice } from "./test-support.js";
+
+/*
+ * cns mount with real daemons, driven by a small WebDAV client over fetch that answers Digest as
+ * Finder and WebClient do, and by curl --digest where there is one.
+ */
+
+const posix = process.platform !== "win32";
+const curl = Bun.which("curl");
+/** A release whose files calls neither rename nor move files. CI fetches its tag (test.yml). */
+const OLDER = "v2.20.0";
+const olderHeld = holdsCommit(OLDER);
+const md5 = (text: string) => createHash("md5").update(text).digest("hex");
+
+/** A WebDAV client of the drive at `port` with `password`: Digest, as file managers answer it. */
+function davClient(port: string, password: string) {
+  let challenge: { nonce: string; realm: string } | undefined;
+  let count = 0;
+  const authorization = (method: string, uri: string) => {
+    const nc = (++count).toString(16).padStart(8, "0");
+    const cnonce = randomBytes(8).toString("hex");
+    const ha1 = md5(`cns:${challenge!.realm}:${password}`);
+    const response = md5(`${ha1}:${challenge!.nonce}:${nc}:${cnonce}:auth:${md5(`${method}:${uri}`)}`);
+    return `Digest username="cns", realm="${challenge!.realm}", nonce="${challenge!.nonce}", uri="${uri}", algorithm=MD5, qop=auth, nc=${nc}, cnonce="${cnonce}", response="${response}"`;
+  };
+  return async (method: string, uri: string, init: { headers?: Record<string, string>; body?: string | Uint8Array | ReadableStream<Uint8Array> } = {}) => {
+    for (let attempt = 0; ; attempt++) {
+      const headers = { ...challenge ? { Authorization: authorization(method, uri) } : {}, ...init.headers };
+      const response = await fetch(`http://127.0.0.1:${port}${uri}`, { method, headers, body: init.body });
+      if (response.status !== 401 || attempt || init.headers?.Authorization) return response;
+      const header = response.headers.get("WWW-Authenticate") ?? "";
+      challenge = { nonce: /nonce="([^"]+)"/.exec(header)![1]!, realm: /realm="([^"]+)"/.exec(header)![1]! };
+      await response.arrayBuffer();
+    }
+  };
+}
+type Dav = ReturnType<typeof davClient>;
+
+/** The hrefs a PROPFIND lists, decoded. */
+async function listing(dav: Dav, uri: string, depth = "1"): Promise<string[]> {
+  const response = await dav("PROPFIND", uri, { headers: { Depth: depth } });
+  assert.equal(response.status, 207, `${uri}: ${response.status}`);
+  return [...(await response.text()).matchAll(/<D:href>([^<]*)<\/D:href>/g)].map((match) => decodeURIComponent(match[1]!)).sort();
+}
+
+/** `cns mount` on `device`, once it serves: the child, its port and its password. */
+async function mounting(t: TestContext, device: TestDevice, folder: string, cns?: string[]) {
+  const port = await unusedPort("127.0.0.1");
+  const child = launchCli(t, ["mount", folder, "--local", port], { env: device.env }, cns);
+  child.child.stdin.end();
+  await child.waitFor("cns: serving ");
+  const password = /password: ([A-Za-z0-9_-]{22})\)/.exec(child.stdout)?.[1];
+  assert.ok(password, child.output);
+  return { child, port, password, dav: davClient(port, password) };
+}
+
+/** `promise`, or a failure that says what was awaited and shows `output`. */
+async function within<T>(promise: Promise<T>, what: string, output: () => string, ms = 20000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Waiting for ${what}:\n${output()}`)), ms); })]); }
+  finally { clearTimeout(timer); }
+}
+
+test("a folder as a drive: list, read, save, rename and move, new folders; links, non-empty folders and deletes refused; a revoke ends it with 4",
+  { skip: !posix, timeout: 180000 }, async (t) => {
+  const devices = await testDevices(t, "cns-mount-");
+  const studio = await devices.device("studio");
+  const laptop = await devices.device("laptop");
+  await devices.up(studio);
+  await devices.pair(studio, laptop, { hostGrants: "files" });
+  const proj = path.join(studio.dir, "proj");
+  const outside = path.join(studio.dir, "outside");
+  await mkdir(path.join(proj, "sub"), { recursive: true });
+  await mkdir(outside);
+  await writeFile(path.join(proj, "a.txt"), "0123456789");
+  await writeFile(path.join(proj, "sub", "b.txt"), "b");
+  await writeFile(path.join(outside, "secret"), "secret");
+  await symlink(outside, path.join(proj, "out"));
+  await symlink(path.join(outside, "secret"), path.join(proj, "link.txt"));
+  await writeFile(path.join(proj, ".a.txt.cns-part"), "partial");
+  await writeFile(path.join(proj, "._a.txt"), "studio's own");
+
+  // A folder that is not there ends the first attempt with 1.
+  const none = await devices.cli(laptop, ["mount", "studio:nowhere", "--local", await unusedPort("127.0.0.1")]);
+  assert.equal(none.code, 1, none.output);
+  assert.match(none.stderr, /There is no folder studio:.*\/nowhere to mount/);
+
+  const { child, port, password, dav } = await mounting(t, laptop, "studio:proj");
+  assert.equal(child.stdout, [
+    `Drive:    http://127.0.0.1:${port}/  (user: cns, password: ${password})`,
+    "macOS:    Finder > Go > Connect to Server, then the drive's URL",
+    `Windows:  net use * http://127.0.0.1:${port}/ /user:cns *`,
+    `Linux:    dav://127.0.0.1:${port}/ in GNOME Files, webdav://127.0.0.1:${port}/ in Dolphin`,
+    "",
+  ].join("\n"));
+  assert.match(child.stderr, new RegExp(`^cns: serving studio:${proj.replaceAll("/", "\\/")} via a direct link \\(Ctrl-C stops; eject the drive first\\)\\n`));
+  // A second mount on the same port fails at once.
+  const taken = await devices.cli(laptop, ["mount", "studio:proj", "--local", port]);
+  assert.equal(taken.code, 1, taken.output);
+  assert.match(taken.stderr, new RegExp(`Port ${port} is in use on this device\\. Pick another: cns mount studio:proj --local ${Number(port) + 10000}`));
+
+  // Every request needs the password, OPTIONS too; only this device's names for it; no web page.
+  const base = `http://127.0.0.1:${port}/`;
+  const bare = await fetch(base, { method: "OPTIONS" });
+  assert.equal(bare.status, 401);
+  assert.match(bare.headers.get("WWW-Authenticate") ?? "", /^Digest realm="cns", qop="auth", algorithm=MD5, nonce="[^"]+"$/);
+  const basic = (secret: string) => ({ Authorization: `Basic ${Buffer.from(`anyone:${secret}`).toString("base64")}` });
+  assert.equal((await fetch(base, { method: "OPTIONS", headers: basic("wrong") })).status, 401);
+  assert.equal((await fetch(base, { method: "OPTIONS", headers: basic(password) })).status, 200);
+  assert.equal((await fetch(base, { method: "OPTIONS", headers: { ...basic(password), Host: "evil.example:80" } })).status, 403);
+  assert.equal((await fetch(base, { method: "OPTIONS", headers: { ...basic(password), Origin: "https://evil.example" } })).status, 403);
+  const options = await dav("OPTIONS", "/");
+  assert.equal(options.status, 200);
+  assert.equal(options.headers.get("DAV"), "1, 2");
+
+  // Listings leave out links, partial copies and studio's own ._ files; infinity is refused.
+  assert.deepEqual(await listing(dav, "/"), ["/", "/a.txt", "/sub/"]);
+  assert.deepEqual(await listing(dav, "/sub/"), ["/sub/", "/sub/b.txt"]);
+  assert.equal((await dav("PROPFIND", "/", { headers: { Depth: "infinity" } })).status, 403);
+  assert.match(await (await dav("PROPFIND", "/a.txt", { headers: { Depth: "0" } })).text(), /<D:getcontentlength>10<\/D:getcontentlength>/);
+
+  // Reads, whole and ranged; links and partial copies are not reached.
+  assert.equal(await (await dav("GET", "/a.txt")).text(), "0123456789");
+  const ranged = await dav("GET", "/a.txt", { headers: { Range: "bytes=2-4" } });
+  assert.equal(ranged.status, 206);
+  assert.equal(ranged.headers.get("Content-Range"), "bytes 2-4/10");
+  assert.equal(await ranged.text(), "234");
+  assert.equal((await dav("GET", "/a.txt", { headers: { Range: "bytes=20-" } })).status, 416);
+  assert.equal((await dav("HEAD", "/a.txt")).headers.get("Content-Length"), "10");
+  for (const uri of ["/out/secret", "/link.txt"]) assert.equal((await dav("GET", uri)).status, 403, uri);
+  assert.equal((await dav("GET", "/.a.txt.cns-part")).status, 404);
+  assert.equal((await dav("GET", "/sub/..%2f..%2foutside%2fsecret")).status, 400);
+
+  // A save, streamed, goes through a partial copy and is put in place whole.
+  const big = randomBytes(9 * 1024 * 1024 + 5);
+  const stream = () => new ReadableStream<Uint8Array>({
+    start(controller) { for (let at = 0; at < big.length; at += 65536) controller.enqueue(big.subarray(at, at + 65536)); controller.close(); },
+  });
+  assert.equal((await dav("PUT", "/new.bin", { body: stream() })).status, 201);
+  assert.ok(big.equals(await readFile(path.join(proj, "new.bin"))));
+  assert.equal((await dav("PUT", "/new.bin", { body: "smaller" })).status, 204);
+  assert.equal(await readFile(path.join(proj, "new.bin"), "utf8"), "smaller");
+  assert.equal(await (await dav("GET", "/new.bin")).text(), "smaller");
+  assert.deepEqual((await readdir(proj)).filter((name) => name.endsWith(".cns-part")), [".a.txt.cns-part"]);
+  // Not through a link, and not over a file changed since the client read it.
+  assert.equal((await dav("PUT", "/out/evil", { body: "evil" })).status, 403);
+  assert.equal((await dav("PUT", "/link.txt", { body: "evil" })).status, 403);
+  assert.deepEqual(await readdir(outside), ["secret"]);
+  assert.equal(await readFile(path.join(outside, "secret"), "utf8"), "secret");
+  assert.equal((await dav("PUT", "/a.txt", { body: "stale", headers: { "If-Match": "\"1-1\"" } })).status, 412);
+  assert.equal(await readFile(path.join(proj, "a.txt"), "utf8"), "0123456789");
+  assert.equal((await dav("PUT", "/missing/x.txt", { body: "x" })).status, 409);
+
+  // New folders, once.
+  assert.equal((await dav("MKCOL", "/made")).status, 201);
+  assert.ok((await stat(path.join(proj, "made"))).isDirectory());
+  assert.equal((await dav("MKCOL", "/made")).status, 405);
+  assert.equal((await dav("MKCOL", "/missing/made")).status, 409);
+
+  // Renames and moves: a file, an empty folder, over a file with Overwrite; never a folder that holds anything, nor a link.
+  const move = (from: string, to: string, overwrite?: "T" | "F") => dav("MOVE", from, { headers: { Destination: `${base.slice(0, -1)}${to}`, ...overwrite ? { Overwrite: overwrite } : {} } });
+  assert.equal((await move("/a.txt", "/sub/a%20moved.txt")).status, 201);
+  assert.equal(await readFile(path.join(proj, "sub", "a moved.txt"), "utf8"), "0123456789");
+  assert.equal((await move("/made", "/Made%20Renamed")).status, 201);
+  assert.ok((await stat(path.join(proj, "Made Renamed"))).isDirectory());
+  assert.equal((await move("/new.bin", "/sub/b.txt", "F")).status, 412);
+  assert.equal((await move("/new.bin", "/sub/b.txt")).status, 204);
+  assert.equal(await readFile(path.join(proj, "sub", "b.txt"), "utf8"), "smaller");
+  const before = child.stderr.length;
+  assert.equal((await move("/sub", "/sub2")).status, 403);
+  await child.waitFor(`cns run studio -- mv -- '${path.join(proj, "sub")}' '${path.join(proj, "sub2")}'`, before);
+  assert.equal((await move("/link.txt", "/plain.txt")).status, 403);
+  assert.equal((await move("/sub/b.txt", "/out/b.txt")).status, 403);
+  assert.deepEqual((await readdir(proj)).sort(), ["._a.txt", ".a.txt.cns-part", "Made Renamed", "link.txt", "out", "sub"]);
+
+  // Deletes wait on ADR 0017's removeFile: refused, with the command that deletes.
+  const deleted = await dav("DELETE", "/sub/a%20moved.txt");
+  assert.equal(deleted.status, 403);
+  assert.match(await deleted.text(), /cns mount does not delete files yet/);
+  await child.waitFor(`To delete it, run: cns run studio -- rm -- '${path.join(proj, "sub", "a moved.txt")}'`, before);
+  assert.equal(await readFile(path.join(proj, "sub", "a moved.txt"), "utf8"), "0123456789");
+
+  // Finder's own files stay in the mount's memory and never reach studio.
+  assert.equal((await dav("PUT", "/sub/._b.txt", { body: "attributes" })).status, 201);
+  assert.equal((await dav("PUT", "/.DS_Store", { body: "view" })).status, 201);
+  assert.deepEqual(await listing(dav, "/sub/"), ["/sub/", "/sub/._b.txt", "/sub/a moved.txt", "/sub/b.txt"]);
+  assert.equal(await (await dav("GET", "/sub/._b.txt")).text(), "attributes");
+  assert.equal(await (await dav("GET", "/._a.txt")).status, 404);
+  assert.deepEqual((await readdir(path.join(proj, "sub"))).sort(), ["a moved.txt", "b.txt"]);
+  assert.equal((await dav("DELETE", "/sub/._b.txt")).status, 204);
+  assert.equal((await dav("PUT", "/.DS_Store", { body: randomBytes(1024 * 1024 + 1) })).status, 507);
+
+  // A lock is granted and enforces nothing; a lock on a missing name makes an empty file.
+  const locked = await dav("LOCK", "/locked.txt", { headers: { Timeout: "Second-7200" }, body: `<?xml version="1.0"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner>me</D:owner></D:lockinfo>` });
+  assert.equal(locked.status, 201);
+  assert.match(locked.headers.get("Lock-Token") ?? "", /^<opaquelocktoken:[0-9a-f-]{36}>$/);
+  assert.match(await locked.text(), /<D:timeout>Second-3600<\/D:timeout>/);
+  assert.equal(await readFile(path.join(proj, "locked.txt"), "utf8"), "");
+  assert.equal((await dav("UNLOCK", "/locked.txt", { headers: { "Lock-Token": locked.headers.get("Lock-Token")! } })).status, 204);
+  // Explorer's modification time is set there; every other property is answered and dropped.
+  const patched = await dav("PROPPATCH", "/locked.txt", { body: `<?xml version="1.0"?><D:propertyupdate xmlns:D="DAV:" xmlns:Z="urn:schemas-microsoft-com:"><D:set><D:prop><Z:Win32LastModifiedTime>Wed, 01 Jan 2025 00:00:00 GMT</Z:Win32LastModifiedTime><Z:Win32FileAttributes>00000020</Z:Win32FileAttributes></D:prop></D:set></D:propertyupdate>` });
+  assert.equal(patched.status, 207);
+  assert.match(await patched.text(), /<x:Win32LastModifiedTime xmlns:x="urn:schemas-microsoft-com:"\/><x:Win32FileAttributes xmlns:x="urn:schemas-microsoft-com:"\/>/);
+  assert.equal((await stat(path.join(proj, "locked.txt"))).mtimeMs, Date.parse("2025-01-01T00:00:00Z"));
+  // A copy of a file reads and writes it through the link.
+  assert.equal((await dav("COPY", "/sub/b.txt", { headers: { Destination: `${base}copied.txt` } })).status, 201);
+  assert.equal(await readFile(path.join(proj, "copied.txt"), "utf8"), "smaller");
+
+  if (curl) {
+    // A real client's Digest.
+    const run = (args: string[]) => promisify(execFile)(curl, ["-sS", "--digest", "-u", `cns:${password}`, ...args], { env: { PATH: process.env.PATH ?? "" } });
+    await writeFile(path.join(laptop.dir, "upload.txt"), "by curl");
+    await run(["-T", path.join(laptop.dir, "upload.txt"), `${base}curl.txt`]);
+    assert.equal(await readFile(path.join(proj, "curl.txt"), "utf8"), "by curl");
+    assert.match((await run(["-X", "PROPFIND", "-H", "Depth: 1", base])).stdout, /<D:href>\/curl\.txt<\/D:href>/);
+  } else t.diagnostic("no curl here: only the fetch client was tested");
+
+  // What studio recorded: the saves' partial copies put in place, the folder made, each move by both names.
+  const entries = JSON.parse((await devices.cli(studio, ["audit", "--json", "--limit", "200"])).stdout) as Array<Record<string, string>>;
+  const moves = entries.filter((entry) => entry.action === "file.move" && entry.error === undefined).map((entry) => [entry.target, entry.to]).reverse();
+  assert.deepEqual(moves, [
+    [path.join(proj, "a.txt"), path.join(proj, "sub", "a moved.txt")], [path.join(proj, "made"), path.join(proj, "Made Renamed")], [path.join(proj, "new.bin"), path.join(proj, "sub", "b.txt")],
+  ]);
+  assert.ok(entries.some((entry) => entry.action === "file.move" && entry.target === path.join(proj, "sub") && /^ENOTEMPTY/.test(entry.error ?? "")));
+  assert.ok(entries.some((entry) => entry.action === "file.rename" && entry.target === path.join(proj, "new.bin")));
+  assert.ok(entries.some((entry) => entry.action === "file.mkdir" && entry.target === path.join(proj, "made")));
+
+  // Revoked: the mount ends with 4 and says what to run.
+  const revoked = await devices.cli(studio, ["peer", "revoke", "laptop", "files", "--state", studio.state]);
+  assert.equal(revoked.code, 0, revoked.output);
+  void dav("PROPFIND", "/", { headers: { Depth: "1" } }).catch(() => {});
+  assert.equal(await within(child.exited, "the mount ending on revoke", () => child.output), 4, child.output);
+  assert.match(child.stderr, /cns: studio no longer lets this device use its files\. To allow it, run on studio: cns peer grant laptop files\n$/);
+});
+
+test("a dropped link: a request waits for it and the mount goes on; a device that no longer accepts this one ends it with 3; Ctrl-C with 130",
+  { skip: !posix, timeout: 180000 }, async (t) => {
+  const devices = await testDevices(t, "cns-mount-drop-");
+  const studio = await devices.device("studio");
+  const laptop = await devices.device("laptop");
+  await devices.up(studio);
+  await devices.pair(studio, laptop, { hostGrants: "files" });
+  await writeFile(path.join(studio.dir, "notes.txt"), "notes");
+  const { child, dav } = await mounting(t, laptop, "studio:");
+  assert.equal(await (await dav("GET", "/notes.txt")).text(), "notes");
+
+  // The daemon restarts: the mount says so, and a request made meanwhile is answered once it is back.
+  const before = child.output.length;
+  const stopped = await devices.cli(studio, ["stop", "--state", studio.state]);
+  assert.equal(stopped.code, 0, stopped.output);
+  await child.waitFor("cns: the link to studio was lost; reconnecting (Ctrl-C stops)", before);
+  const waiting = dav("GET", "/notes.txt");
+  await devices.up(studio, studio.port);
+  const answered = await within(waiting, "the read made while the link was down", () => child.output);
+  assert.equal(answered.status, 200, child.output);
+  assert.equal(await answered.text(), "notes");
+  await child.waitFor("cns: reconnected to studio via a direct link", before);
+
+  // Ctrl-C ends a mount with 130.
+  const second = await mounting(t, laptop, "studio:");
+  second.child.child.kill("SIGINT");
+  assert.equal(await second.child.exited, 130, second.child.output);
+
+  // Studio removes this device: its link ends, and the mount with 3.
+  const removed = await devices.cli(studio, ["peer", "remove", "laptop", "--state", studio.state]);
+  assert.equal(removed.code, 0, removed.output);
+  assert.equal(await within(child.exited, "the mount ending once studio removed this device", () => child.output), 3, child.output);
+  assert.match(child.stderr, /cns: studio no longer accepts this device \(.+\)\.\n$/);
+});
+
+test("a device on a cns without moveFile or renameFile: saves are written in place, said once, and moves are refused with cns upgrade", {
+  skip: !posix ? true : !olderHeld && !process.env.CI ? `this clone's history does not hold ${OLDER}: git fetch --depth=1 origin tag ${OLDER}` : false,
+  timeout: 120000,
+}, async (t) => {
+  assert.ok(olderHeld, `${OLDER} is not in this clone's history: fetch it with git fetch --depth=1 origin tag ${OLDER}, as test.yml does`);
+  const devices = await testDevices(t, "cns-mount-older-");
+  const studio = await devices.device("studio");
+  const laptop = await devices.device("laptop");
+  await devices.up(studio, undefined, await cnsAt(devices.root, OLDER));
+  await devices.pair(studio, laptop, { hostGrants: "files" });
+  await writeFile(path.join(studio.dir, "notes.txt"), "notes");
+  const { child, port, dav } = await mounting(t, laptop, "studio:~");
+  assert.equal((await dav("PUT", "/notes.txt", { body: "edited" })).status, 204);
+  assert.equal((await dav("PUT", "/other.txt", { body: "new" })).status, 201);
+  assert.equal(await readFile(path.join(studio.dir, "notes.txt"), "utf8"), "edited");
+  assert.equal(await readFile(path.join(studio.dir, "other.txt"), "utf8"), "new");
+  const inPlace = "cns: studio runs cns 2.20.0, which cannot put a save in place whole, so saves are written in place there, and one cut off leaves the file half written; update it: cns upgrade studio\n";
+  assert.equal(child.stderr.split(inPlace).length, 2, child.stderr);
+  const moved = await dav("MOVE", "/notes.txt", { headers: { Destination: `http://127.0.0.1:${port}/renamed.txt` } });
+  assert.equal(moved.status, 403);
+  assert.equal(await moved.text(), "studio runs cns 2.20.0, which cannot rename or move files; update it: cns upgrade studio\n");
+  assert.equal(await readFile(path.join(studio.dir, "notes.txt"), "utf8"), "edited");
+  assert.deepEqual((await readdir(studio.dir)).filter((name) => name.endsWith(".cns-part")), []);
+
+  // Studio removed here: the next request is refused, and the mount ends with 3.
+  const removed = await devices.cli(laptop, ["peer", "remove", "studio"]);
+  assert.equal(removed.code, 0, removed.output);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  assert.equal((await dav("PROPFIND", "/", { headers: { Depth: "0" } })).status, 403);
+  assert.equal(await within(child.exited, "the mount ending once studio was removed here", () => child.output), 3, child.output);
+  assert.match(child.stderr, /cns: No paired device is saved as studio\. Pair with it first: cns pair\. cns peers lists the paired devices\.\n$/);
+});

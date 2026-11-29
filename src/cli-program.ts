@@ -684,6 +684,30 @@ export function createCli(): Command {
       const { proxy } = await import("./commands/proxy.js");
       process.exitCode = await proxy(device, options);
     });
+  program.command("mount")
+    .description("Use a folder on a paired device as a drive here: a WebDAV server on 127.0.0.1, behind a password, for Finder, Explorer and Linux file managers")
+    .usage("[options] <device:path>")
+    .argument("<folder>", "The folder, written DEVICE:PATH")
+    .option("-l, --local <port>", "The port to listen on here, on 127.0.0.1 only (default: 4918)")
+    .addHelpText("after", [
+      "",
+      "Serves the folder until Ctrl-C, on 127.0.0.1 only. stdout gets the drive's URL, a password made for",
+      "this mount (any user name goes with it) and how to mount it: Finder > Go > Connect to Server, net use",
+      "on Windows (net start webclient first, as administrator, if it says the folder is not valid), dav://",
+      "in GNOME Files and webdav:// in Dolphin. A relative or ~/ PATH starts at the remote user's home.",
+      "Each read, save, new folder and rename is a files call checked on DEVICE, over the link cns holds to",
+      "it: DEVICE must grant this one files. A save goes to a hidden .NAME.cns-part, then replaces NAME whole;",
+      "of two saves to one file the last wins. A rename or move takes a file or an empty folder; a folder that",
+      "holds anything, and every delete, are refused with the cns run that does it. Links on DEVICE are",
+      "neither shown nor followed. Finder's ._ and .DS_Store files stay in this command's memory. A lost link",
+      "is reached again. Exit 1 when the first attempt fails, 3 when DEVICE no longer accepts this device, 4",
+      "when it no longer lets it use its files, 130 after Ctrl-C: eject the drive first.",
+      "Examples: cns mount studio:~/projects    cns mount studio:/srv/www --local 14918",
+    ].join("\n"))
+    .action(async (folder: string, options: { local?: string }) => {
+      const { mount } = await import("./commands/mount.js");
+      process.exitCode = await mount(folder, options);
+    });
   program.command("identity")
     .description("Show this device's identity for pairing, creating it on first use")
     .option("-j, --json", "Print { publicKey, fingerprint, createdAt, path } as JSON")
