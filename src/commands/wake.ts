@@ -219,8 +219,9 @@ const unanswered = (error: unknown, signal: AbortSignal) => !signal.aborted && (
  * device or through a paired device that lets this one run commands, once, and open a connection
  * of the command's own, with cns shell's backoff, until one opens or WAKE_WAIT_MS ends, saying so
  * on stderr. Its own, as the daemons' link to a device just woken may still be replaced, which
- * would end it under the command. Without anyone to send, or for any other failure, as for a
- * device removed here, it fails as `open` did.
+ * would end it under the command. Then it borrows the daemon's link once, for a device only its
+ * own daemon's link reaches. Without anyone to send, or for any other failure, as for a device
+ * removed here, it fails as `open` did.
  */
 export async function openOrWake<T>(name: string, open: (signal: AbortSignal, lend: boolean) => Promise<T>, signal: AbortSignal, wake: boolean, options: WakeOnUse = {}): Promise<T> {
   try { return await open(signal, true); }
@@ -244,6 +245,7 @@ export async function openOrWake<T>(name: string, open: (signal: AbortSignal, le
     }
     const started = Date.now();
     const deadline = started + waitMs;
+    const awake = () => say(`${name} is awake: it answered ${seconds(Date.now() - started)} after the wake packet`);
     let last = error;
     for (let wait = RETRY_MIN_MS; Date.now() < deadline; wait = Math.min(RETRY_MAX_MS, wait * 2)) {
       await delay(Math.max(0, Math.min(wait, deadline - Date.now())), undefined, { signal }).catch(() => {});
@@ -251,7 +253,7 @@ export async function openOrWake<T>(name: string, open: (signal: AbortSignal, le
       const attempt = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]);
       try {
         const opened = await open(attempt, false);
-        say(`${name} is awake: it answered ${seconds(Date.now() - started)} after the wake packet`);
+        awake();
         return opened;
       } catch (failed) {
         signal.throwIfAborted();
@@ -260,6 +262,18 @@ export async function openOrWake<T>(name: string, open: (signal: AbortSignal, le
         if (!unanswered(failed, signal)) throw failed;
         last = failed;
       }
+    }
+    // A device that only its daemon's own link reaches, as one in WSL's mirrored networking with the relay
+    // off, has linked to this one's by now. Borrowed only now: this daemon has dialed the same addresses
+    // and relay all along without an answer, so nothing here replaces that link under the command.
+    try {
+      const opened = await open(signal, true);
+      awake();
+      return opened;
+    } catch (failed) {
+      signal.throwIfAborted();
+      if (!unanswered(failed, signal)) throw failed;
+      last = failed;
     }
     throw hintedError(last, `${name} did not answer within ${seconds(waitMs)} of the wake packet. It may need longer, have Wake-on-LAN off, or not run cns (cns up there): cns peers shows it online once its daemon has linked again, then run this again; cns doctor ${name} shows how it is reached.`);
   }
