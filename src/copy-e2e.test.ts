@@ -8,8 +8,9 @@ import test, { type TestContext } from "node:test";
 import { connectControl } from "./commands/daemon.js";
 import { cnsAt, holdsCommit, launchCli, settledLink, testDevices, unusedPort } from "./test-support.js";
 
-/** v2.20.0: the last release, whose files calls neither hash nor rename files. */
-const OLDER = "92b575e67bda44a849f2e1ccd86f91a3f9550723";
+/** A release whose files calls neither hash nor rename files. CI fetches its tag (test.yml). */
+const OLDER = "v2.20.0";
+const olderHeld = holdsCommit(OLDER);
 
 const posix = process.platform !== "win32";
 
@@ -285,8 +286,10 @@ test("cns cp continues after its link drops, both ways and between two devices, 
 });
 
 test("cns cp to a device on a cns that cannot continue copies writes in place there, says so, and starts over when run again", {
-  skip: !posix ? true : !holdsCommit(OLDER) ? `this clone's history does not hold v2.20.0 (${OLDER})` : false, timeout: 120000,
+  skip: !posix ? true : !olderHeld && !process.env.CI ? `this clone's history does not hold ${OLDER}: git fetch --depth=1 origin tag ${OLDER}` : false,
+  timeout: 120000,
 }, async (t) => {
+  assert.ok(olderHeld, `${OLDER} is not in this clone's history: fetch it with git fetch --depth=1 origin tag ${OLDER}, as test.yml does`);
   const devices = await testDevices(t, "cns-copy-older-");
   const studio = await devices.device("studio");
   const laptop = await devices.device("laptop");
