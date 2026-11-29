@@ -71,7 +71,10 @@ Deploy again after upgrading cns. A connector can only be approved for tools the
 has, so a gateway left on an older cns cannot grant the tools a release adds. `cns gateway
 status` and `cns gateway approve` say when the gateway runs another cns than the one you run,
 and which tools it lacks; `approve` then grants the tools the gateway has. Before 2.3.1, an
-approval at a gateway older than cns failed with `Unknown tool list_skills`.
+approval at a gateway older than cns failed with `Unknown tool list_skills`. On a device that
+uses the gateway (`CNS_GATEWAY` set, or paired with it), `cns doctor` warns when the gateway is
+older than the `MIN_GATEWAY` in `src/worker-versions.ts`, the oldest this cns works with, which
+a release raises when it changes gateway code that cns relies on.
 
 ## Use
 
