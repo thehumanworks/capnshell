@@ -129,8 +129,11 @@ export class Tunnel {
     if (this.#sending < CONNECTION_WINDOW) this.#flow.wait(this.#pump);
   };
 
-  /** Write what the other end sent: answered once the socket has taken it. */
-  receive(data: unknown): Promise<void> {
+  /**
+   * Write what the other end sent: answered once the socket has taken it. With `after`, as before
+   * cns proxy's reply, written once that settles, and counted toward the windows meanwhile.
+   */
+  receive(data: unknown, after?: Promise<void>): Promise<void> {
     if (!(data instanceof Uint8Array) || data.byteLength > FORWARD_CHUNK_BYTES) return this.#refuse(`A forwarded chunk is a Uint8Array of at most ${FORWARD_CHUNK_BYTES} bytes.`);
     if (this.socket.destroyed) return Promise.resolve();
     if (!this.socket.writable) return this.#refuse("The other end sent bytes after its end.");
@@ -139,8 +142,12 @@ export class Tunnel {
     }
     this.#receiving++;
     this.#flow.receiving++;
-    this.written += data.byteLength;
-    return new Promise<void>((resolve) => { this.socket.write(data, () => resolve()); }).finally(() => { this.#receiving--; this.#flow.receiving--; });
+    const write = () => new Promise<void>((resolve) => {
+      if (this.socket.destroyed) return resolve();
+      this.written += data.byteLength;
+      this.socket.write(data, () => resolve());
+    });
+    return (after ? after.then(write) : write()).finally(() => { this.#receiving--; this.#flow.receiving--; });
   }
 
   #refuse(reason: string): Promise<never> {
@@ -440,7 +447,7 @@ class ForwardEnd extends RpcTarget implements ForwardSink {
     this.#closed = closed;
     this.#open = open;
   }
-  data(data: Uint8Array) { return this.#open.then(() => this.#tunnel.receive(data)); }
+  data(data: Uint8Array) { return this.#tunnel.receive(data, this.#open); }
   end() { return this.#open.then(() => this.#tunnel.ended()); }
   closed(reason?: string) { this.#closed(typeof reason === "string" ? reason : undefined); }
 }
@@ -460,6 +467,8 @@ export async function carry(forward: { connect(sink: ForwardSink): PromiseLike<u
   reply?: (error?: unknown) => Uint8Array): Promise<void> {
   const tunnel = new Tunnel(socket, flow);
   const replied = Promise.withResolvers<void>();
+  // What the device sent before it opened is let go, unwritten, when it does not open.
+  replied.promise.catch(() => {});
   if (!reply) replied.resolve();
   let held: HeldConnection | undefined;
   let done = false;
@@ -472,9 +481,10 @@ export async function carry(forward: { connect(sink: ForwardSink): PromiseLike<u
   catch (error) {
     if (reply) tunnel.closeWith(reply(error ?? new Error("The device did not open the connection.")), "The device did not open the connection.");
     else tunnel.close("The device did not open the connection.");
+    replied.reject(new Error("The device did not open the connection."));
     throw error;
   }
-  if (done) { opened[Symbol.dispose](); return; }
+  if (done) { opened[Symbol.dispose](); replied.reject(new Error("The connection closed before it opened.")); return; }
   held = opened;
   if (reply) socket.write(reply());
   replied.resolve();
