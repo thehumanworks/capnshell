@@ -45,7 +45,7 @@ From this directory, in your Cloudflare account (the zone for the hostname must 
    (the one there is for gateway.cns.nothuman.work; replace it for your own deployment):
 
    ```sh
-   npx wrangler kv namespace create OAUTH_KV
+   npx wrangler@4.151.3 kv namespace create OAUTH_KV
    ```
 
 2. Change `routes` and `GATEWAY_ORIGIN` in `wrangler.toml` if you use another hostname.
@@ -54,24 +54,28 @@ From this directory, in your Cloudflare account (the zone for the hostname must 
    (`cns identity` on each prints it; separate several with commas):
 
    ```sh
-   npx wrangler secret put OWNER_KEYS
+   npx wrangler@4.151.3 secret put OWNER_KEYS
    ```
 
 4. Deploy:
 
    ```sh
-   npx wrangler deploy
+   npx wrangler@4.151.3 deploy
    ```
 
 5. On an owner device, check it: `cns gateway status` prints the gateway's fingerprint and
-   the cns version it was deployed from (`curl https://gateway.cns.nothuman.work/` prints
+   the cns version it was deployed from (`curl https://gateway.cns.nothuman.work/`, or
+   `Invoke-RestMethod https://gateway.cns.nothuman.work/` in Windows PowerShell 5.1, prints
    the version too). Set `CNS_GATEWAY=https://your-host` first if you changed the hostname.
 
 Deploy again after upgrading cns. A connector can only be approved for tools the gateway
 has, so a gateway left on an older cns cannot grant the tools a release adds. `cns gateway
 status` and `cns gateway approve` say when the gateway runs another cns than the one you run,
 and which tools it lacks; `approve` then grants the tools the gateway has. Before 2.3.1, an
-approval at a gateway older than cns failed with `Unknown tool list_skills`.
+approval at a gateway older than cns failed with `Unknown tool list_skills`. On a device that
+uses the gateway (`CNS_GATEWAY` set, or paired with it under the name `gateway`), `cns doctor` warns when the gateway is
+older than the `MIN_GATEWAY` in `src/worker-versions.ts`, the oldest this cns works with, which
+a release raises when it changes gateway code that cns relies on.
 
 ## Use
 
@@ -150,7 +154,7 @@ set to the gateway's address, forgets it here as `cns gateway remove` does, alon
 pairings and meshes elsewhere; without `CNS_GATEWAY` it asks no gateway, and says to run
 `cns gateway status`, then `cns gateway remove NAME`. If the device was an
 owner, it can still approve connectors until its key is out of `OWNER_KEYS`: put the list
-without it with `npx wrangler secret put OWNER_KEYS`, then list connectors with
+without it with `npx wrangler@4.151.3 secret put OWNER_KEYS`, then list connectors with
 `cns gateway grants` and stop any it approved with `cns gateway revoke ID`.
 
 ## Notes
@@ -163,5 +167,5 @@ without it with `npx wrangler secret put OWNER_KEYS`, then list connectors with
   since it has no address; it does no harm but costs relay requests. Newer releases don't
   dial a paired device that has no address and nothing granted to it.
 - To develop locally: put `GATEWAY_ORIGIN=http://localhost:8787`, a local `RELAY` and
-  `OWNER_KEYS` in `.dev.vars`, run `npx wrangler dev --local-upstream localhost:8787`, and
+  `OWNER_KEYS` in `.dev.vars`, run `npx wrangler@4.151.3 dev --local-upstream localhost:8787`, and
   point cns at it with `CNS_GATEWAY=http://localhost:8787` and `CNS_RELAY`.

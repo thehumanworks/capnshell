@@ -6,6 +6,7 @@ import { fingerprint, loadIdentity, type Identity, type PublicKey } from "../ide
 import { listMeshes, nextList, signList, writeMesh, type MeshState } from "../mesh.js";
 import { peerFileExists, peerNames, removePeerFile } from "../peer-files.js";
 import { describeGrants, grantWords, listPeers, revokedDevices, revokeDevice, savedKey, type PeerEntry } from "../peers.js";
+import { WRANGLER } from "../worker-versions.js";
 import { heldSecrets } from "../secrets.js";
 import { secureReady } from "../secure.js";
 import type { RunResult } from "../shell.js";
@@ -301,7 +302,7 @@ function holdsSecrets(self: PublicKey, mesh: MeshState): boolean {
 export async function forgetAtGateway(fp: string, dryRun: boolean): Promise<Pick<Place, "outcome" | "detail" | "next"> & { fingerprint?: string }> {
   // OWNER_KEYS is a Cloudflare secret, so no device changes it. An owner the gateway never paired
   // with can still approve connectors, so this is said whatever the gateway answered.
-  const owners = "; if it was one of the gateway's owners too, it can still approve connectors until its key is out of OWNER_KEYS (cd gateway && npx wrangler secret put OWNER_KEYS); cns gateway grants lists the connectors, and cns gateway revoke ID stops one";
+  const owners = `; if it was one of the gateway's owners too, it can still approve connectors until its key is out of OWNER_KEYS (cd gateway && npx ${WRANGLER} secret put OWNER_KEYS); cns gateway grants lists the connectors, and cns gateway revoke ID stops one`;
   // Text the gateway sent, such as a device's name or an error, is made strictlyPrintable here.
   const place = (outcome: Outcome, detail: string, more: { next?: string; fingerprint?: string } = {}) => ({ outcome, detail: `${clause(strictlyPrintable(detail))}${owners}`, ...more });
   if (!process.env.CNS_GATEWAY) return place("not used", `CNS_GATEWAY is not set here, so no gateway was asked. If this device owns a gateway, run: cns gateway status, then cns gateway remove NAME (fingerprint ${fp})`);
