@@ -1,6 +1,6 @@
 ---
 name: cns-remote
-description: Run commands, find and copy files, reach ports and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns forward, cns shell -d, cns screen, cns keys), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
+description: Run commands, find and copy files, reach ports and home networks and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns forward, cns proxy, cns shell -d, cns screen, cns keys), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
 ---
 
 # Working on another device with cns
@@ -16,7 +16,7 @@ cns doctor studio       # each address: ok (hostname, linux/Bash, cns 2.2.0, enc
 ```
 
 `ACCESS` is what this device may use there: `shell` (commands), `files` (cp, file tools),
-`sessions` (named terminals), `skills`, `ports 5432, 8080` (cns forward to those ports only). `cns doctor DEVICE` shows the device's OS and shell.
+`sessions` (named terminals), `skills`, `proxy` (cns proxy to its local networks), `ports 5432, 8080` (cns forward to those ports only). `cns doctor DEVICE` shows the device's OS and shell.
 Commands use that shell's syntax: Bash on Linux and macOS, Windows PowerShell on Windows.
 
 ## One command: cns run
@@ -157,6 +157,26 @@ cns forward studio 3000 --local 13000    # another port here when 3000 is taken
   that runs a cns from before cns forward is named with `cns upgrade DEVICE`.
 - A dropped link closes the open connections; cns forward reconnects on its own and says so.
   Connect again rather than restarting it.
+
+## Hosts on the device's network: cns proxy
+
+To reach a NAS page, a router or another machine on the device's home network:
+
+```sh
+cns proxy studio                         # SOCKS5 on 127.0.0.1:1080, leaving from studio
+cns proxy studio --local 1081            # another port here when 1080 is taken
+curl -x socks5h://127.0.0.1:1080 http://nas.local:5000/
+```
+
+- Run it as a background process, wait for its stderr line `cns: SOCKS5 proxy on
+  127.0.0.1:1080 to studio's local networks (...)`, and stop it when done. Use `socks5h`, so
+  that studio resolves the names: home names such as `nas.local` resolve only there.
+- It reaches only hosts on studio's private networks, never a public address, and studio
+  itself only on ports cns forward could reach. A refused host gets SOCKS reply 2 and a
+  `cns: studio refused HOST:PORT: ...` line saying why.
+- It needs `proxy` or `shell` on the device; it exits 4 without, with the command to run there,
+  and 3 when the device no longer accepts this one. A device that runs a cns from before cns
+  proxy is named with `cns upgrade DEVICE`.
 
 ## State that persists: a shell that stays
 

@@ -28,8 +28,15 @@ export type Permission = typeof PERMISSIONS[number];
  * holds one, which then needs `ports`.
  */
 export type PortGrant = `port:${number}`;
-/** What a device may hold here: permissions and port words. */
-export type Grant = Permission | PortGrant;
+/**
+ * `proxy`: cns proxy may reach hosts on this device's private local networks, and the device
+ * itself only as cns forward could (docs/adr/0015-socks-proxy.md); `shell` allows it too. Like a
+ * port word, it is never part of `all` and lives only in a direct pairing's record, which then
+ * needs `proxy`.
+ */
+export const PROXY = "proxy" as const;
+/** What a device may hold here: permissions, the proxy word and port words. */
+export type Grant = Permission | typeof PROXY | PortGrant;
 export const PRESETS: Record<"shell" | "files" | "sessions" | "all", readonly Permission[]> = {
   shell: ["shell"],
   files: ["files"],
@@ -46,34 +53,40 @@ export function grantedPort(word: string): number | undefined {
 }
 /** The ports among `grants`, in order. */
 export const grantedPorts = (grants: readonly string[]): number[] => grants.flatMap((word) => grantedPort(word) ?? []);
-/** `grants` without its port words. */
-export const permissionsOf = (grants: readonly Grant[]): Permission[] => grants.filter((grant): grant is Permission => grantedPort(grant) === undefined);
+/** `grants` without the words only a direct pairing holds: the proxy word and port words. */
+export const permissionsOf = (grants: readonly Grant[]): Permission[] => grants.filter((grant): grant is Permission => (PERMISSIONS as readonly string[]).includes(grant));
 const portGrantSchema = z.custom<PortGrant>((word) => typeof word === "string" && grantedPort(word) !== undefined, "A port word is port:N, with N from 1 to 65535.");
 /** Permissions as every cns reads them, as pairings, member lists and bot tokens carry them: never a port word. */
 export const grantsSchema = z.array(permissionSchema).max(PERMISSIONS.length);
-/** What a record holds, and what a device says it grants: permissions and port words. */
-export const heldGrantsSchema = z.array(z.union([permissionSchema, portGrantSchema])).max(PERMISSIONS.length + MAX_PORT_GRANTS);
+/** What a record holds, and what a device says it grants: permissions, the proxy word and port words. */
+export const heldGrantsSchema = z.array(z.union([permissionSchema, z.literal(PROXY), portGrantSchema])).max(PERMISSIONS.length + 1 + MAX_PORT_GRANTS);
 
 /**
- * Expand presets, permissions and, with `ports`, port words, such as ["shell", "sessions"], into a
- * canonical list: permissions in PERMISSIONS order, then ports in order; "none" adds nothing.
+ * Expand presets, permissions and, with `direct`, the proxy word and port words, such as
+ * ["shell", "sessions"], into a canonical list: permissions in PERMISSIONS order, then proxy, then
+ * ports in order; "none" adds nothing. Without `direct` those two are refused, so that no place
+ * that sends grants to another cns (a pairing, a mesh, a bot token) takes one by mistake.
  */
-export function expandGrants(words: readonly string[], options?: { ports?: false }): Permission[];
-export function expandGrants(words: readonly string[], options: { ports: true }): Grant[];
-export function expandGrants(words: readonly string[], { ports = false }: { ports?: boolean } = {}): Grant[] {
+export function expandGrants(words: readonly string[], options?: { direct?: false }): Permission[];
+export function expandGrants(words: readonly string[], options: { direct: true }): Grant[];
+export function expandGrants(words: readonly string[], { direct = false }: { direct?: boolean } = {}): Grant[] {
   const set = new Set<Permission>();
   const numbers = new Set<number>();
+  let proxy = false;
   for (const word of words) {
     const port = grantedPort(word);
     if (word === "none") continue;
     if (port !== undefined) {
-      if (!ports) throw new Error(`${word} is given only on the device that has the port, to a device paired with it directly: cns peer grant NAME ${word}. A pairing, a mesh or a bot token cannot hold it, as a cns from before cns forward would refuse it whole; a mesh's members reach every port with shell.`);
+      if (!direct) throw new Error(`${word} is given only on the device that has the port, to a device paired with it directly: cns peer grant NAME ${word}. A pairing, a mesh or a bot token cannot hold it, as a cns from before cns forward would refuse it whole; a mesh's members reach every port with shell.`);
       numbers.add(port);
+    } else if (word === PROXY) {
+      if (!direct) throw new Error(`${PROXY} is given only on the device that has the network, to a device paired with it directly: cns peer grant NAME ${PROXY}. A pairing, a mesh or a bot token cannot hold it, as a cns from before cns proxy would refuse it whole; a mesh's members use cns proxy with shell.`);
+      proxy = true;
     } else if (word in PRESETS) for (const permission of PRESETS[word as keyof typeof PRESETS]) set.add(permission);
     else set.add(permissionSchema.parse(word));
   }
   if (numbers.size > MAX_PORT_GRANTS) throw new Error(`A device holds at most ${MAX_PORT_GRANTS} port words.`);
-  return [...PERMISSIONS.filter((permission) => set.has(permission)), ...[...numbers].sort((a, b) => a - b).map((port): PortGrant => `port:${port}`)];
+  return [...PERMISSIONS.filter((permission) => set.has(permission)), ...proxy ? [PROXY] : [], ...[...numbers].sort((a, b) => a - b).map((port): PortGrant => `port:${port}`)];
 }
 
 /** Presets where a whole group is present, then the other permissions. */
@@ -89,16 +102,16 @@ function presetWords(grants: readonly Grant[]): string[] {
   return [...words, ...PERMISSIONS.filter((permission) => rest.has(permission))];
 }
 
-/** Grants as people read them: presets where a whole group is present, and port words as "ports 5432, 8080". */
+/** Grants as people read them: presets where a whole group is present, proxy, and port words as "ports 5432, 8080". */
 export function describeGrants(grants: readonly Grant[]): string {
   const ports = grantedPorts(grants);
-  const words = [...presetWords(grants), ...ports.length ? [`${ports.length === 1 ? "port" : "ports"} ${ports.join(", ")}`] : []];
+  const words = [...presetWords(grants), ...grants.includes(PROXY) ? [PROXY] : [], ...ports.length ? [`${ports.length === 1 ? "port" : "ports"} ${ports.join(", ")}`] : []];
   return words.length ? words.join(", ") : "none";
 }
 
 /** The words `cns peer grant` takes for these grants, comma-separated: presets where a whole group is present. */
 export function grantWords(grants: readonly Grant[]): string {
-  return [...presetWords(grants), ...grantedPorts(grants).map((port) => `port:${port}`)].join(",") || "none";
+  return [...presetWords(grants), ...grants.includes(PROXY) ? [PROXY] : [], ...grantedPorts(grants).map((port) => `port:${port}`)].join(",") || "none";
 }
 
 const DENIAL = /^Permission denied: ((?:[a-z0-9:]+)(?:, [a-z0-9:]+)*) not granted to ([A-Za-z0-9][A-Za-z0-9_-]{0,63})\.$/;
@@ -118,17 +131,18 @@ export function allowHint(message: string, device?: string): string | undefined 
   const match = DENIAL.exec(message);
   if (!match) return undefined;
   let missing: Grant[];
-  try { missing = expandGrants(match[1]!.split(", "), { ports: true }); } catch { return undefined; }
+  try { missing = expandGrants(match[1]!.split(", "), { direct: true }); } catch { return undefined; }
   if (!missing.length) return undefined;
   const where = device ? `on ${device}` : "on the other device";
   // A mesh member gets what the device lets every member of the mesh use, so that is what to widen there.
   let entry: PeerEntry | undefined;
   try { entry = device ? getPeer(device) : undefined; } catch { entry = undefined; }
   if (entry?.mesh) {
-    const ports = missing.some((grant) => grantedPort(grant) !== undefined);
+    const proxy = missing.includes(PROXY);
+    const ports = proxy || missing.some((grant) => grantedPort(grant) !== undefined);
     const widened = grantWords(expandGrants([...permissionsOf(entry.grants.outgoing), ...permissionsOf(missing), ...ports ? ["shell"] : []]));
-    // A mesh gives no single port. The narrower way first: a direct pairing gets the port's word; else shell reaches every port.
-    if (ports) return `${device} gives members of the mesh ${entry.mesh} no single port. To allow it, pair the two devices directly and run ${where}: cns peer grant ${match[2]} ${grantWords(missing)}; or run ${where}: cns mesh allow ${entry.mesh} ${widened}, which reaches every port`;
+    // A mesh gives no single port, nor proxy. The narrower way first: a direct pairing gets the word; else shell reaches every port and network.
+    if (ports) return `${device} gives members of the mesh ${entry.mesh} ${proxy ? "no proxy" : "no single port"}. To allow it, pair the two devices directly and run ${where}: cns peer grant ${match[2]} ${grantWords(missing)}; or run ${where}: cns mesh allow ${entry.mesh} ${widened}, which ${proxy ? "allows cns proxy too" : "reaches every port"}`;
     return `${device} gives members of the mesh ${entry.mesh} what cns mesh allow set there. To allow it, run ${where}: cns mesh allow ${entry.mesh} ${widened}`;
   }
   return `To allow it, run ${where}: cns peer grant ${match[2]} ${grantWords(missing)}`;
@@ -145,8 +159,9 @@ export function allowHint(message: string, device?: string): string | undefined 
  * - `ports`: a port word (PortGrant) in either list of `grants`. These are base fields, so
  *   neededFeatures looks at their values; a cns from before ports could not read them anyway,
  *   and with `needs` it says why it leaves the device out.
+ * - `proxy`: the proxy word in either list of `grants`, as for `ports`.
  */
-const FEATURES = ["ports"] as const;
+const FEATURES = ["ports", "proxy"] as const;
 type Feature = typeof FEATURES[number];
 const knownFeatures: ReadonlySet<string> = new Set<string>(FEATURES);
 
@@ -248,8 +263,9 @@ function entryFor(name: string, content: string): PeerEntry {
 function neededFeatures(record: PairedPeer): Feature[] {
   const used = (fields: Record<string, FieldKind>, value: object) => Object.entries(fields)
     .flatMap(([key, kind]) => kind === "base" || kind === "informational" || (value as Record<string, unknown>)[key] === undefined ? [] : [kind]);
-  const ports: Feature[] = grantedPorts([...record.grants.incoming, ...record.grants.outgoing]).length ? ["ports"] : [];
-  return [...new Set([...used(PEER_FIELDS.record, record), ...used(PEER_FIELDS.grants, record.grants), ...ports])].sort();
+  const held = [...record.grants.incoming, ...record.grants.outgoing];
+  const words: Feature[] = [...grantedPorts(held).length ? ["ports" as const] : [], ...held.includes(PROXY) ? ["proxy" as const] : []];
+  return [...new Set([...used(PEER_FIELDS.record, record), ...used(PEER_FIELDS.grants, record.grants), ...words])].sort();
 }
 
 /**
