@@ -109,10 +109,11 @@ export { partName };
 const PART = /^\..+\.cns-part$/;
 
 /**
- * Open a partial copy, creating it if needed: never through a link, and only a file this user owns
- * and that has no other name, so a file someone else put there in a shared folder is not written to.
+ * Open a partial copy: never through a link, and only a file this user owns and that has no other name,
+ * so a file someone else put there in a shared folder is not written to. It is created only from its
+ * start, so one that went missing after it was checked is not made again with a hole.
  */
-const openPart = (file: string, mode: number) => openRegular(file, constants.O_RDWR | constants.O_CREAT, { mode: (mode | 0o200) & 0o777, own: true, refused: () => inTheWay(file) });
+const openPart = (file: string, mode: number, at: number) => openRegular(file, constants.O_RDWR | (at ? 0 : constants.O_CREAT), { mode: (mode | 0o200) & 0o777, own: true, refused: () => inTheWay(file) });
 
 /** This device's files, as this process sees them. */
 export function localSide(): Side {
@@ -152,7 +153,7 @@ export function localSide(): Side {
     },
     async openWrite(file, mode, { at = 0, partOf } = {}) {
       // An existing file written in place keeps its own permission bits, as with scp.
-      const handle = partOf ? await openPart(file, mode) : await open(file, at ? "r+" : "w", mode);
+      const handle = partOf ? await openPart(file, mode, at) : await open(file, at ? "r+" : "w", mode);
       if (partOf && !at) await handle.truncate(0).catch(async (error: unknown) => { await handle.close(); throw error; });
       // A pipe, such as /dev/stdout into another program, takes its bytes in order, without seeking.
       const seeks = partOf || (await handle.stat()).isFile();

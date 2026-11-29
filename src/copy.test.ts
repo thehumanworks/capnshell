@@ -516,6 +516,14 @@ test("a partial copy is put in place only when it is the file this copy wrote, a
   await assert.rejects(copy(reading(async () => { await writeFile(`${part}.new`, Buffer.alloc(bytes.length)); await rename(`${part}.new`, part); }), other, localSide(), here),
     /is in the way of the partial copy/);
   assert.equal((await readdir(here)).includes("other.bin"), false);
+  // An earlier partial copy that goes missing after it was checked is not made again from partway, with a hole.
+  const gone = path.join(there, "gone.bin");
+  await writeFile(gone, bytes);
+  await writeFile(path.join(here, partName("gone.bin")), bytes.subarray(0, MiB));
+  const local = localSide();
+  const losing: Side = { ...local, hash: async (file, length) => { const found = await local.hash!(file, length); await rm(file); return found; } };
+  await assert.rejects(copy(localSide(), gone, losing, here), { code: "ENOENT" });
+  assert.equal((await readdir(here)).some((name) => name.includes("gone.bin")), false);
 });
 
 test("a file in a folder where no partial copy can be made is written in place", async () => {
