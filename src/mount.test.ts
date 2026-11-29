@@ -161,8 +161,9 @@ test("a read is of the file as it is now, and is cut off when the file changes u
   assert.equal(await drain((await ask("GET", "/same.bin")).body!.getReader()), size);
 });
 
-test("on a Mac's or Windows' device, two saves to names that differ in case take turns, and partial copies stay hidden in any case", async (t) => {
-  for (const platform of ["linux", "darwin"]) {
+test("two saves to names that differ in case take turns, as a folder on any device may take them for one, and partial copies stay hidden in any case", async (t) => {
+  // A Windows device's paths are written as Windows writes them, which only Windows here reads.
+  for (const platform of ["linux", "darwin", ...process.platform === "win32" ? ["win32"] : []]) {
     const { ask, calls, at, dir } = await drive(t, platform);
     // Whether the folder the test runs in tells cases apart, as Linux's do, and a Mac's and Windows' usually do not.
     await writeFile(at("probe"), "");
@@ -175,16 +176,34 @@ test("on a Mac's or Windows' device, two saves to names that differ in case take
     const second = ask("PUT", "/a.txt", {}, "second");
     await new Promise((resolve) => setTimeout(resolve, 50));
     send.close();
-    // As linux, each save found its name free as it began. As darwin, the second waited for the first,
-    // and replaced it where the folder here takes the two names for one.
-    assert.deepEqual([(await first).status, (await second).status], [201, platform === "darwin" && !cased ? 204 : 201], `${platform}, cases told apart: ${cased}`);
+    // The second waited for the first to be put in place, and replaced it where the folder here takes the two names for one.
+    assert.deepEqual([(await first).status, (await second).status], [201, cased ? 201 : 204], `${platform}, cases told apart: ${cased}`);
     const order = calls.map((call) => call.replace(/^(\w+) .*?([Aa])\.txt.*$/, "$1 $2"));
-    assert.deepEqual(order, platform === "darwin" ? ["writeFileAt A", "renameFile A", "writeFileAt a", "renameFile a"] : ["writeFileAt a", "renameFile a", "writeFileAt A", "renameFile A"], platform);
+    assert.deepEqual(order, ["writeFileAt A", "renameFile A", "writeFileAt a", "renameFile a"], platform);
     if (cased) assert.deepEqual((await readdir(dir)).sort(), ["A.txt", "a.txt"]);
     await writeFile(at(".B.txt.CNS-PART"), "partial");
     const listed = await (await ask("PROPFIND", "/", { Depth: "1" })).text();
-    assert.equal(listed.includes(".B.txt.CNS-PART"), platform === "linux", platform);
+    assert.equal(listed.includes(".B.txt.CNS-PART"), false, platform);
   }
+});
+
+test("a save whose partial copy another program takes is 409, to save again, never a 404 for the name saved", async (t) => {
+  const { ask, at } = await drive(t, "linux");
+  let send!: ReadableStreamDefaultController<Uint8Array>;
+  const saving = ask("PUT", "/c.txt", {}, new ReadableStream<Uint8Array>({ start(controller) { send = controller; } }));
+  // More than one call's worth, so the partial copy is made before the save ends.
+  send.enqueue(new Uint8Array(4 * 1024 * 1024 + 1));
+  for (let tries = 0; !(await readdir(at())).includes(".c.txt.cns-part"); tries++) {
+    assert.ok(tries < 200, "the partial copy was never made");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  await rm(at(".c.txt.cns-part"));
+  send.enqueue(new Uint8Array(10));
+  send.close();
+  const answered = await saving;
+  assert.equal(answered.status, 409);
+  assert.match(await answered.text(), /changed .* while c\.txt was saved there, so it was not saved: save it again/);
+  assert.deepEqual(await readdir(at()), []);
 });
 
 test("Finder's ._ and .DS_Store files stay in memory; other clients' files of those names are files on the device", async (t) => {

@@ -171,10 +171,14 @@ and Dolphin by hand. Also CLI, completion, README, `skills/cns-remote`. B is ~60
   a first part already changed is 503 with `Retry-After: 1`.
 - **Finder's files** stay in memory only for Finder's own requests (a `User-Agent` of `WebDAVFS` or
   `WebDAVLib`); any other client reads and writes the device's `._` and `.DS_Store` files as files.
-- **Case.** On a Mac's or Windows' device, partial copies are hidden and Finder's names found in any
-  case, and saves to names that differ only in case take turns, as they share one partial copy.
-  Stats and listings are kept by the exact name, as such a volume may tell cases apart and hold a
-  folder `docs` beside a link `Docs`; a change drops what was kept for its name in any case.
+- **Case.** A folder on any device may take two cases of a name for one: a Mac's and Windows' as a
+  rule, and on Linux WSL's `/mnt/c`, ext4 casefold folders and FAT, exFAT or NTFS drives. So on
+  every device partial copies are hidden in any case, saves to names that differ only in case take
+  turns, as they share one partial copy, and a change drops what was kept for its name in any case.
+  Stats and listings are kept by the exact name, as a volume may also tell cases apart and hold a
+  folder `docs` beside a link `Docs`. Finder's names are found in any case on a Mac's or Windows'
+  device. A save whose partial copy or folder another program takes meanwhile is 409, to save
+  again, never 404.
 - **moveFile** takes `/`-separated names relative to root, each checked on the device as the
   mount checks names (`partOfPath`), so a peer's call cannot climb out with `..` or a drive letter.
   Its refusals start with their code (`ENOTEMPTY:`, `EXDEV:`), which the mount maps to 403 and 412.

@@ -51,9 +51,8 @@ const OVERLAY_BYTES = 16 * 1024 * 1024;
 export const finderName = (name: string, folds = false) => (folds ? name.toLowerCase() === ".ds_store" : name === ".DS_Store") || name.startsWith("._");
 /** Finder, by its User-Agent: WebDAVFS, or WebDAVLib on recent macOS. */
 export const finderAgent = (userAgent: string | null) => /\bWebDAV(FS|Lib)\//.test(userAgent ?? "");
-/** A partial copy's name (partName), which the drive never shows. */
-const PART = /^\..+\.cns-part$/;
-const FOLDED_PART = /^\..+\.cns-part$/i;
+/** A partial copy's name (partName), which the drive never shows, in any case: a folder on any device may take two cases for one. */
+const PART = /^\..+\.cns-part$/i;
 
 /** The quoting a line is written in: a POSIX shell's (bash, zsh) or PowerShell's. */
 export type Shell = "Bash" | "PowerShell";
@@ -115,10 +114,12 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
   const paths = platform === "win32" ? path.win32 : path.posix;
   const at = (names: string[]) => names.length ? paths.join(root, ...names) : root;
   const key = (names: string[]) => names.join("/");
-  // A Mac's and Windows' file systems take A.txt and a.txt for one file, as they usually are; a Mac's also é in either Unicode form.
+  // A Mac's and Windows' file systems take A.txt and a.txt for one file, as they usually are, and so
+  // may a folder on any device (WSL's /mnt/c, ext4 casefold, FAT or NTFS drives on Linux). Names in
+  // any case and form only serialize saves and drop what was kept, which never vouches for a path.
   const folds = platform === "darwin" || platform === "win32";
-  const fold = (text: string) => platform === "darwin" ? text.normalize("NFC").toLowerCase() : folds ? text.toLowerCase() : text;
-  const isPart = (name: string) => (folds ? FOLDED_PART : PART).test(name);
+  const fold = (text: string) => text.normalize("NFC").toLowerCase();
+  const isPart = (name: string) => PART.test(name);
   const said = new Set<string>();
   const once = (what: string, message: string) => { if (!said.has(what)) { said.add(what); say(message); } };
   /** What to run instead, as `To delete it, run: LINE`, or where no line is safe to paste, to do it on the device. */
@@ -244,6 +245,15 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
 
   /** A save: into the partial copy beside the file, 4 MiB per call, then put in place whole (ADR 0013). */
   async function save(names: string[], body: ReadableStream<Uint8Array> | null, check?: (found: Resource | undefined) => void): Promise<boolean> {
+    try { return await saved(names, body, check); }
+    catch (error) {
+      // What went missing once the save began, its partial copy or its folder, was taken by another writer: never a 404 for the name saved.
+      if (!(error instanceof DavError && error.status === 404)) throw error;
+      forget(names);
+      throw new DavError(409, `Another program changed ${at(names.slice(0, -1))} on ${device} while ${names.at(-1)} was saved there, so it was not saved: save it again.`);
+    }
+  }
+  async function saved(names: string[], body: ReadableStream<Uint8Array> | null, check?: (found: Resource | undefined) => void): Promise<boolean> {
     const parent = names.slice(0, -1);
     await folder(parent);
     const current = await find(names);
@@ -296,7 +306,7 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
     forget(names);
     return !current;
   }
-  // One save per name at a time, as the device's file system tells names apart: the next waits for it, so the last to end wins, whole.
+  // One save per name, in any case, at a time: the next waits for it, so the last to end wins, whole.
   const saving = new Map<string, Promise<unknown>>();
 
   const view = (finder: boolean): Store => {
