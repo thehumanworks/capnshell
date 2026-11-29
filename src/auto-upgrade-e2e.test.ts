@@ -52,7 +52,7 @@ test("the daily check upgrades this device's daemon through mise and the restart
   const before = await daemonAt(studio.state);
   assert.equal(before.version, "2.7.0");
 
-  // This process acts as the daemon's check would, on the studio device's files, with mise first on PATH, as a login shell has it.
+  // This process acts as the daemon's check would, on the studio device's files, with mise first on the PATH its steps get.
   const saved = { CNS_CONFIG_DIR: process.env.CNS_CONFIG_DIR, HOME: process.env.HOME, PATH: process.env.PATH };
   t.after(() => { for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
   Object.assign(process.env, { CNS_CONFIG_DIR: studio.dir, HOME: studio.dir, PATH: `${path.dirname(mise)}:${process.env.PATH}` });
@@ -60,7 +60,7 @@ test("the daily check upgrades this device's daemon through mise and the restart
   setAuto(true, noon - 2 * 24 * 60 * 60_000);
   const said: string[] = [];
   const checker = new AutoUpgrader({ state: studio.state, say: (line) => said.push(line), audit: () => {} }, {
-    now: () => noon, version: "2.7.0", executable: old[1]!, latest: async () => CNS_VERSION, findMise: async () => ({ path: mise, via: "PATH" }),
+    now: () => noon, version: "2.7.0", executable: old[1]!, latest: async () => CNS_VERSION, findMise: () => mise,
   });
   await checker.check();
   checker.stop();

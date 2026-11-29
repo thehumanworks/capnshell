@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import type { AuditEntry } from "./audit.js";
 import {
-  autoFile, autoJson, AutoUpgrader, describeAuto, findMise, HERE, isDue, localDevice, readAuto, RESTART_MS, setAuto, THIS_DEVICE, updateAuto, usualMisePlaces,
-  type AutoParts, type AutoSettings, type FoundMise, type MiseSearch,
+  autoFile, autoJson, AutoUpgrader, describeAuto, findMise, HERE, isDue, localDevice, readAuto, RESTART_MS, setAuto, THIS_DEVICE, updateAuto,
+  type AutoParts, type AutoSettings,
 } from "./auto-upgrade.js";
 import { autoSummary, commandLine, MISE_TOOL, type Device } from "./commands/upgrade.js";
 import { formatAudit } from "./commands/audit-cli.js";
@@ -18,7 +19,7 @@ const installs = "/home/a/.local/share/mise/installs/github-thehumanworks-capnsh
 const old = `${installs}/2.19.0/cns`;
 const fresh = `${installs}/2.20.0/cns`;
 const state = "/home/a/cns-state/daemon.json";
-const mise: FoundMise = { path: "/home/a/.local/bin/mise", via: "usual place" };
+const mise = "/home/a/.local/bin/mise";
 /** Local times, as the window is local. */
 const local = (year: number, month: number, day: number, hour = 0, minute = 0) => new Date(year, month - 1, day, hour, minute).getTime();
 
@@ -57,9 +58,9 @@ function fakeDevice({ sessions = [] as string[], keepsSessions = false, answers 
     if (command.startsWith(`'${fresh}' daemon restart`) || command.startsWith(`'${fresh}' up --install`)) return { code: 0, stdout: "Restarting the daemon in a moment." };
     return { code: 127, stderr: "bash: command not found" };
   };
-  const opened: Array<{ mise: FoundMise; state: string }> = [];
-  const device = (found: FoundMise, at: string): Device => {
-    opened.push({ mise: found, state: at });
+  const opened: string[] = [];
+  const device = (at: string): Device => {
+    opened.push(at);
     return {
       platform: "linux", shell: "Bash", version: "2.19.0", cns: [old], daemonArgs: ["--state", at],
       run: async (command) => { commands.push(command); return { stdout: "", stderr: "", ...answer(command) }; },
@@ -79,7 +80,7 @@ function upgrader({ at, feed, release = "2.20.0", ...parts }: Partial<AutoParts>
   const checker = new AutoUpgrader({ state, say: (line) => said.push(line), audit: (entry) => audited.push(entry) }, {
     now: () => now, random: () => 0.5, version: "2.19.0", executable: old, pid: 4242, platform: "linux",
     ...feed ? {} : { latest: async () => { asked++; return release; } },
-    findMise: async () => mise,
+    findMise: () => mise,
     setTimer: (run, ms) => { timers.push({ run, ms }); return ms; }, clearTimer: () => {},
     ...parts,
   });
@@ -232,7 +233,7 @@ test("a newer release is installed with mise as cns upgrade does it, and the dae
     `'${fresh}' status --json ${quoted}`,
     `'${fresh}' daemon restart ${quoted}`,
   ]);
-  assert.deepEqual(here.opened, [{ mise, state }]);
+  assert.deepEqual(here.opened, [state]);
   const pending = readAuto()?.pending;
   assert.deepEqual({ ...pending, id: undefined }, { id: undefined, at: night, pid: 4242, from: "2.19.0", to: "2.20.0", path: fresh });
   assert.equal(readAuto()?.last, undefined, "the new daemon says how it went");
@@ -369,7 +370,7 @@ test("a cns that Nix manages is left alone, without asking for mise, and status 
   const night = local(2026, 11, 30, 3, 30);
   let looked = false;
   const nix = "/nix/store/abc-capnweb-shell-2.19.0/bin/cns";
-  const { checker, audited } = upgrader({ at: night, executable: nix, findMise: async () => { looked = true; return mise; } });
+  const { checker, audited } = upgrader({ at: night, executable: nix, findMise: () => { looked = true; return mise; } });
   await checker.check();
   assert.equal(looked, false);
   const last = readAuto()!.last!;
@@ -382,59 +383,65 @@ test("a cns that Nix manages is left alone, without asking for mise, and status 
   assert.match(autoSummary(autoJson())!, /^Auto-upgrade: on, has not upgraded itself yet; its last check, on \d{4}-\d\d-\d\d, was left alone\.$/);
 });
 
-test("mise found nowhere is recorded with what to run, never thrown", async (t) => {
+test("mise not on the daemon's PATH is recorded with what to run, never thrown", async (t) => {
   await configured(t);
   const on = local(2026, 11, 29, 14);
   updateAuto(() => enabled(on));
   const night = local(2026, 11, 30, 3, 30);
-  const { checker, audited } = upgrader({ at: night, findMise: async () => undefined });
+  const { checker, audited } = upgrader({ at: night, findMise: () => undefined });
   await checker.check();
   const last = readAuto()!.last!;
   assert.equal(last.outcome, "failed");
-  assert.match(last.reason!, /^mise not found: none is on the daemon's PATH or a login shell's/);
-  assert.match(last.next!, /run cns up --install in a shell where mise runs, .*mise use -g github:thehumanworks\/capnshell@2\.20\.0, then cns daemon restart\. .*cns upgrade --auto off\.$/);
+  assert.equal(last.reason, "mise not found on the daemon's PATH");
+  assert.match(last.next!, /^If mise installed cns here, run cns up --install from a shell where mise works, so that the daemon's service gets that shell's PATH; or upgrade by hand: mise use -g github:thehumanworks\/capnshell@2\.20\.0, then cns daemon restart\. .*cns upgrade --auto off\.$/);
   assert.equal(audited[0]?.outcome, "failed");
-  // A search that throws counts as none found.
-  await rm(autoFile());
-  updateAuto(() => enabled(on));
-  await upgrader({ at: night, findMise: async () => { throw new Error("EACCES"); } }).checker.check();
-  assert.match(readAuto()!.last!.reason!, /^mise not found/);
 });
 
-test("mise is found on the daemon's PATH, else as a login shell finds it, else where its installers put it", async () => {
-  const search = (over: Partial<MiseSearch>): MiseSearch => ({
-    env: { PATH: "/usr/bin:/bin" }, platform: "linux", home: "/home/a", user: "a", shell: "/bin/zsh",
-    which: () => undefined, runs: () => false, login: async () => "", ...over,
+/** PATH, SHELL and HOME as the test sets them, put back after it. */
+function environment(t: TestContext, values: Record<string, string>): void {
+  const saved = Object.fromEntries(Object.keys(values).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, values);
+  t.after(() => { for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+}
+
+test("mise is looked for on the daemon's PATH alone: no login shell is asked, so a profile that never lets go holds nothing up", { skip: process.platform === "win32", timeout: 10_000 }, async (t) => {
+  await configured(t);
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "cns-auto-mise-")));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(path.join(dir, "bin"));
+  await mkdir(path.join(dir, "empty"));
+  await mkdir(path.join(dir, "home", ".local", "bin"), { recursive: true });
+  // A login shell whose profile starts a helper in a session of its own that keeps its output open, and a mise where mise's installer puts one.
+  const shell = path.join(dir, "bin", "bash");
+  await writeFile(shell, `#!/bin/sh\necho asked > '${dir}/asked'\nsetsid sleep 60 &\necho /usr/bin/true\n`, { mode: 0o755 });
+  await writeFile(path.join(dir, "home", ".local", "bin", "mise"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  environment(t, { PATH: path.join(dir, "empty"), SHELL: shell, HOME: path.join(dir, "home") });
+  assert.equal(findMise(), undefined);
+  updateAuto(() => enabled(local(2026, 11, 29, 14)));
+  const said: string[] = [];
+  const checker = new AutoUpgrader({ state, say: (line) => said.push(line), audit: () => {} }, {
+    now: () => local(2026, 11, 30, 3, 30), version: "2.19.0", executable: old, platform: "linux", latest: async () => "2.20.0",
+    setTimer: () => 0, clearTimer: () => {},
   });
-  assert.deepEqual(await findMise(search({ which: (name, PATH) => name === "mise" && PATH === "/usr/bin:/bin" ? "/usr/bin/mise" : undefined })), { path: "/usr/bin/mise", via: "PATH" });
-  const shells: string[] = [];
-  const login = async (shell: string) => { shells.push(shell); return "Welcome!\n/home/a/.local/share/mise/bin/mise\n"; };
-  assert.deepEqual(await findMise(search({ login, runs: (file) => file === "/home/a/.local/share/mise/bin/mise" })), { path: "/home/a/.local/share/mise/bin/mise", via: "login shell" });
-  assert.deepEqual(shells, ["/bin/zsh"]);
-  // A shell cns does not know how to ask, a relative answer, or one that is not there: the usual places.
-  for (const over of [{ shell: "/bin/tcsh", login }, { login: async () => "mise\n" }, { login: async () => "/nowhere/mise\n" }, { login: async () => { throw new Error("spawn failed"); } }]) {
-    assert.deepEqual(await findMise(search({ ...over, runs: (file) => file === "/home/a/.local/bin/mise" })), { path: "/home/a/.local/bin/mise", via: "usual place" });
-  }
-  assert.equal(await findMise(search({})), undefined);
-  assert.ok(usualMisePlaces({ env: {}, platform: "darwin", home: "/Users/a", user: "a" }).includes("/opt/homebrew/bin/mise"));
-  assert.ok(usualMisePlaces({ env: {}, platform: "linux", home: "/home/a", user: "a" }).includes("/etc/profiles/per-user/a/bin/mise"));
-  assert.equal(usualMisePlaces({ env: { MISE_INSTALL_PATH: "/opt/mise/bin/mise" }, platform: "linux", home: "/home/a", user: "a" })[0], "/opt/mise/bin/mise");
-  // Windows: no login shell, and its package managers' places.
-  const windows = usualMisePlaces({ env: { LOCALAPPDATA: "C:\\Users\\a\\AppData\\Local" }, platform: "win32", home: "C:\\Users\\a", user: "a" });
-  assert.ok(windows.includes("C:\\Users\\a\\AppData\\Local\\Microsoft\\WinGet\\Links\\mise.exe"));
-  assert.ok(windows.includes("C:\\Users\\a\\scoop\\shims\\mise.exe"));
-  let asked = false;
-  assert.deepEqual(await findMise(search({ platform: "win32", env: { Path: "C:\\Windows" }, home: "C:\\Users\\a", shell: undefined, login: async () => { asked = true; return ""; }, runs: (file) => file === "C:\\Users\\a\\scoop\\shims\\mise.exe" })), { path: "C:\\Users\\a\\scoop\\shims\\mise.exe", via: "usual place" });
-  assert.equal(asked, false);
+  const started = Date.now();
+  await checker.check();
+  assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+  assert.equal(readAuto()?.last?.reason, "mise not found on the daemon's PATH");
+  assert.equal(existsSync(path.join(dir, "asked")), false, "no login shell was asked");
+  // On PATH, it is found there.
+  await writeFile(path.join(dir, "bin", "mise"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  process.env.PATH = `${path.join(dir, "bin")}${path.delimiter}${path.join(dir, "empty")}`;
+  assert.equal(findMise(), path.join(dir, "bin", "mise"));
 });
 
-test("the daemon's own steps run in the shell its paired devices' commands get, with mise's directory on PATH", { skip: process.platform === "win32" }, async (t) => {
+test("the daemon's own steps run in the shell its paired devices' commands get, with the daemon's PATH", { skip: process.platform === "win32" }, async (t) => {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "cns-auto-mise-")));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(path.join(dir, "bin"));
   const stand = path.join(dir, "bin", "mise");
   await writeFile(stand, "#!/bin/sh\necho \"2026.11.14 stand-in $*\"\n", { mode: 0o755 });
-  const device = localDevice({ path: stand, via: "usual place" }, path.join(dir, "daemon.json"), { PATH: "/usr/bin:/bin" });
+  environment(t, { PATH: `${path.join(dir, "bin")}${path.delimiter}/usr/bin${path.delimiter}/bin` });
+  const device = localDevice(path.join(dir, "daemon.json"));
   try {
     assert.deepEqual(device.daemonArgs, ["--state", path.join(dir, "daemon.json")]);
     assert.equal(device.version, (await import("./version.js")).CNS_VERSION);
@@ -446,7 +453,7 @@ test("the daemon's own steps run in the shell its paired devices' commands get, 
     assert.equal(slow.code, null);
   } finally { device.close(); }
   // At the default state file, no --state.
-  assert.deepEqual(localDevice({ path: "/usr/bin/mise", via: "PATH" }, path.join(os.homedir(), ".cns", "daemon.json")).daemonArgs, []);
+  assert.deepEqual(localDevice(path.join(os.homedir(), ".cns", "daemon.json")).daemonArgs, []);
 });
 
 test("the release feed is asked as cns upgrade asks it", async (t) => {

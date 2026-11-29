@@ -1,6 +1,4 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { accessSync, constants, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -124,100 +122,19 @@ export function isDue(settings: AutoSettings | undefined, now: number): boolean 
   return (inWindow && last < tonight) || now - last >= DAY;
 }
 
-// Finding mise. A service's daemon has the service's PATH, which may not hold it.
-/** Where mise is, and how cns found it there. */
-export interface FoundMise { path: string; via: "PATH" | "login shell" | "usual place" }
-
-/** What findMise looks at, which tests replace. */
-export interface MiseSearch {
-  env: NodeJS.ProcessEnv;
-  platform: NodeJS.Platform;
-  home: string;
-  user: string;
-  /** The user's login shell, such as /bin/zsh. */
-  shell: string | undefined;
-  /** The file `name` is on `PATH`, as a shell finds it, with Windows's extensions. */
-  which(name: string, PATH: string): string | undefined;
-  /** It is a file this user can run. */
-  runs(file: string): boolean;
-  /** What `shell -l -c 'command -v mise'` prints, within ten seconds. */
-  login(shell: string): Promise<string>;
-}
-
-/** The PATH variable's name in `env`: Path on Windows, as Windows keeps it. */
-const pathKey = (env: NodeJS.ProcessEnv) => Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
-
-async function loginShellSays(shell: string): Promise<string> {
-  return await new Promise((resolve) => {
-    let output = "";
-    // stdin closed: a profile that asks for something gets nothing, and ten seconds at most.
-    const child = spawn(shell, ["-l", "-c", "command -v mise"], { stdio: ["ignore", "pipe", "ignore"], detached: true });
-    const timer = setTimeout(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); } }, 10_000);
-    child.stdout!.on("data", (data: Buffer) => { if (output.length < 65536) output += data.toString("utf8"); });
-    child.once("error", () => { clearTimeout(timer); resolve(""); });
-    child.once("close", () => { clearTimeout(timer); resolve(output); });
-  });
-}
-
-export const miseSearch = (): MiseSearch => ({
-  env: process.env, platform: process.platform, home: os.homedir(),
-  user: (() => { try { return os.userInfo().username; } catch { return process.env.USER ?? ""; } })(),
-  shell: (() => { try { return process.env.SHELL || os.userInfo().shell || undefined; } catch { return process.env.SHELL || undefined; } })(),
-  which: (name, PATH) => Bun.which(name, { PATH }) ?? undefined,
-  runs(file) {
-    try {
-      if (!statSync(file).isFile()) return false;
-      if (process.platform !== "win32") accessSync(file, constants.X_OK);
-      return true;
-    } catch { return false; }
-  },
-  login: loginShellSays,
-});
-
-/** Where mise's installers and package managers put it, for a daemon whose PATH and login shell have none. */
-export function usualMisePlaces({ env, platform, home, user }: Pick<MiseSearch, "env" | "platform" | "home" | "user">): string[] {
-  const own = env.MISE_INSTALL_PATH && (platform === "win32" ? path.win32 : path.posix).isAbsolute(env.MISE_INSTALL_PATH) ? [env.MISE_INSTALL_PATH] : [];
-  if (platform === "win32") {
-    const join = path.win32.join;
-    const local = env.LOCALAPPDATA ?? join(home, "AppData", "Local");
-    return [...own, join(local, "Microsoft", "WinGet", "Links", "mise.exe"), join(home, "scoop", "shims", "mise.exe"),
-      join(env.ProgramData ?? "C:\\ProgramData", "chocolatey", "bin", "mise.exe"), join(home, ".cargo", "bin", "mise.exe"), join(local, "mise", "bin", "mise.exe")];
-  }
-  const join = path.posix.join;
-  return [
-    // mise's installer (curl https://mise.run | sh), Homebrew on Apple silicon and Intel, Linuxbrew, cargo, Nix profiles, distribution packages.
-    ...own, join(home, ".local", "bin", "mise"), "/opt/homebrew/bin/mise", "/usr/local/bin/mise", "/home/linuxbrew/.linuxbrew/bin/mise", join(home, ".cargo", "bin", "mise"),
-    join(home, ".nix-profile", "bin", "mise"), ...user ? [`/etc/profiles/per-user/${user}/bin/mise`] : [], "/run/current-system/sw/bin/mise", "/usr/bin/mise", "/snap/bin/mise",
-  ];
-}
-
 /**
- * Find mise as cns upgrade does on a paired device, on the daemon's PATH; else as a login shell
- * would (bash, zsh, ksh, dash, sh or fish, as the user's shell), else where mise's installers and
- * package managers put it. Undefined when none is there, which the check records with what to run.
+ * mise, as cns upgrade finds it on a paired device: on the daemon's PATH, which cns up --install
+ * gives its service from the shell it ran in. Undefined when it is not there, which the check
+ * records with what to run.
  */
-export async function findMise(search: MiseSearch = miseSearch()): Promise<FoundMise | undefined> {
-  const onPath = search.which("mise", search.env[pathKey(search.env)] ?? "");
-  if (onPath) return { path: onPath, via: "PATH" };
-  const absolute = (file: string) => (search.platform === "win32" ? path.win32 : path.posix).isAbsolute(file);
-  const shell = search.shell;
-  if (search.platform !== "win32" && shell && absolute(shell) && /^(ba|z|k|da|fi)?sh$|^fish$/.test(path.posix.basename(shell))) {
-    const said = (await search.login(shell).catch(() => "")).trim().split(/\r?\n/).pop()?.trim();
-    if (said && absolute(said) && !/[\u0000-\u001f\u007f-\u009f]/.test(said) && search.runs(said)) return { path: said, via: "login shell" };
-  }
-  const usual = usualMisePlaces(search).find((file) => search.runs(file));
-  return usual ? { path: usual, via: "usual place" } : undefined;
-}
+export const findMise = (): string | undefined => Bun.which("mise", { PATH: process.env.PATH ?? process.env.Path ?? "" }) ?? undefined;
 
 /**
  * This device, for the steps cns upgrade takes: its commands run in the shell its paired devices'
- * commands get (ShellApi), with mise's directory first on PATH when the daemon's PATH lacks it, as
- * a login shell would have it, so that `mise` is the one found; its daemon's own cns runs them, with
- * the daemon's state file when that is not the default one.
+ * commands get (ShellApi), with the daemon's environment; its daemon's own cns runs them, with the
+ * daemon's state file when that is not the default one.
  */
-export function localDevice(mise: FoundMise, state: string, env: NodeJS.ProcessEnv = process.env): Device {
-  const key = pathKey(env);
-  const extra = mise.via === "PATH" ? undefined : { [key]: [path.dirname(mise.path), env[key]].filter(Boolean).join(path.delimiter) };
+export function localDevice(state: string): Device {
   const shell = new ShellApi();
   const { file, args } = selfInvocation([]);
   return {
@@ -225,7 +142,7 @@ export function localDevice(mise: FoundMise, state: string, env: NodeJS.ProcessE
     cns: [file, ...args],
     daemonArgs: path.resolve(state) === daemonStatePath() ? [] : ["--state", path.resolve(state)],
     async run(command, timeoutMs) {
-      const result = await shell.run(command, { timeoutMs, ...extra ? { env: extra } : {} });
+      const result = await shell.run(command, { timeoutMs });
       return { code: result.timedOut ? null : result.exitCode, stdout: result.stdout, stderr: result.stderr };
     },
     close: () => shell[Symbol.dispose](),
@@ -264,8 +181,8 @@ export interface AutoParts {
   now(): number;
   random(): number;
   latest(): Promise<string>;
-  findMise(): Promise<FoundMise | undefined>;
-  device(mise: FoundMise, state: string): Device;
+  findMise(): string | undefined;
+  device(state: string): Device;
   /** The cns this daemon runs, and its executable. */
   version: string;
   executable: string;
@@ -293,7 +210,7 @@ export class AutoUpgrader {
   constructor(host: AutoHost, parts: Partial<AutoParts> = {}) {
     this.#host = host;
     this.#parts = {
-      now: Date.now, random: Math.random, latest: () => latestRelease(), findMise: () => findMise(), device: localDevice,
+      now: Date.now, random: Math.random, latest: () => latestRelease(), findMise, device: localDevice,
       version: CNS_VERSION, executable: selfPath(), pid: process.pid, platform: process.platform,
       setTimer: (run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return timer; },
       clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
@@ -382,22 +299,22 @@ export class AutoUpgrader {
       return;
     }
     if (compareVersions(from, target) >= 0) { this.#finish(started, { outcome: "current", from, to: target }); return; }
-    // The daemon knows what it runs: Nix's is never handed to mise, and no shell is asked for mise.
+    // The daemon knows what it runs: Nix's is never handed to mise.
     if (installPath(executable) === "nix") {
       this.#finish(started, { outcome: "left alone", from, to: target, reason: "Nix manages cns here", next: nixSteps(this.#parts.platform) });
       return;
     }
-    const mise = await this.#parts.findMise().catch(() => undefined);
+    const mise = this.#parts.findMise();
     if (!mise) {
       this.#finish(started, {
-        outcome: "failed", from, to: target, reason: "mise not found: none is on the daemon's PATH or a login shell's, nor where mise's installers put it",
-        next: `If mise installed cns here, run cns up --install in a shell where mise runs, which gives the daemon's service that shell's PATH, or upgrade by hand: mise use -g ${MISE_TOOL}@${target}, then cns daemon restart. If cns came another way, upgrade it that way, or run cns upgrade --auto off.`,
+        outcome: "failed", from, to: target, reason: "mise not found on the daemon's PATH",
+        next: `If mise installed cns here, run cns up --install from a shell where mise works, so that the daemon's service gets that shell's PATH; or upgrade by hand: mise use -g ${MISE_TOOL}@${target}, then cns daemon restart. If cns came another way, upgrade it that way, or run cns upgrade --auto off.`,
       });
       return;
     }
-    this.#host.say(`Auto-upgrade: cns ${target} is out; upgrading cns ${from} to it with mise (${mise.path}, from the ${mise.via === "usual place" ? "place its installer uses" : mise.via}).`);
+    this.#host.say(`Auto-upgrade: cns ${target} is out; upgrading cns ${from} to it with mise (${mise}).`);
     // Its daemon's version is this one's: the daemon runs this check.
-    const device: Device = { ...this.#parts.device(mise, this.#host.state), version: from };
+    const device: Device = { ...this.#parts.device(this.#host.state), version: from };
     try {
       const ready = await prepareUpgrade(THIS_DEVICE, device, target, {}, HERE);
       if (ready.result !== "ready") { this.#finish(started, recordOf(ready, from, target)); return; }
