@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, lstat, mkdir, open, readdir, rename, stat, utimes, writeFile, type FileHandle } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 
@@ -120,17 +121,20 @@ export interface OpenRegularOptions {
   refused: () => Error;
   /** O_NOFOLLOW, or 0 where there is none (Windows), for tests. */
   noFollow?: number;
+  /** How what is at the path is looked at without O_NOFOLLOW, for tests. */
+  look?: typeof lstat;
   /** This process's effective user, who creates files, for tests. */
   uid?: number;
 }
 
 /**
  * Open `file` itself, never through a link, and only when it is a regular file. Where there is no
- * O_NOFOLLOW (Windows), what is at the path is looked at first, and the file opened must be that one.
+ * O_NOFOLLOW (Windows), what is at the path is looked at before and after it is opened, and the file
+ * opened must be that both times, so a link put there meanwhile is not written through.
  * `flags` should not hold O_TRUNC, which would empty a file before it is checked.
  */
-export async function openRegular(file: string, flags: number, { mode = 0o666, own = false, refused, noFollow = NO_FOLLOW, uid = process.geteuid?.() }: OpenRegularOptions): Promise<FileHandle> {
-  const before = noFollow ? undefined : await lstat(file).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
+export async function openRegular(file: string, flags: number, { mode = 0o666, own = false, refused, noFollow = NO_FOLLOW, uid = process.geteuid?.(), look = lstat }: OpenRegularOptions): Promise<FileHandle> {
+  const before = noFollow ? undefined : await look(file).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
   const code = (error: unknown) => error instanceof Error && "code" in error ? error.code : undefined;
   // Without blocking, so that a pipe with no writer is refused rather than waited on.
   const opening = (how: number) => open(file, how | noFollow | (constants.O_NONBLOCK ?? 0), mode)
@@ -149,7 +153,8 @@ export async function openRegular(file: string, flags: number, { mode = 0o666, o
   }
   try {
     const found = await handle.stat();
-    const another = before !== undefined && (before.dev !== found.dev || before.ino !== found.ino);
+    const after = noFollow ? undefined : await look(file);
+    const another = [before, after].some((seen) => seen !== undefined && (seen.dev !== found.dev || seen.ino !== found.ino));
     const theirs = async () => !created && uid !== undefined && found.uid !== uid && found.uid !== (await stat(path.dirname(file))).uid;
     if (!found.isFile() || another || (own && (found.nlink > 1 || await theirs()))) throw refused();
     return handle;
@@ -168,11 +173,16 @@ export async function writable(file: string): Promise<void> {
   await (await openRegular(file, constants.O_WRONLY, { refused: () => new Error(`Cannot replace ${file}: it is not a regular file.`) })).close();
 }
 
+/** Whether renames are tried again when refused as busy: on Windows, and under WSL, whose Windows drives refuse them as Windows does. */
+export const retriesRenames = (platform: string = process.platform, release: string = os.release()) =>
+  platform === "win32" || (platform === "linux" && /microsoft/i.test(release));
+
 /**
  * Rename `from` over `to`. On Windows, where a virus scanner or indexer briefly holds a file just
- * written, a rename refused as busy or denied is tried a few more times over about a second and a half.
+ * written, a rename refused as busy or denied is tried a few more times over about a second and a
+ * half, and under WSL too (retriesRenames).
  */
-export async function replaceFile(from: string, to: string, { windows = process.platform === "win32", move = rename } = {}): Promise<void> {
+export async function replaceFile(from: string, to: string, { windows = retriesRenames(), move = rename } = {}): Promise<void> {
   for (let wait = 50; ; wait *= 2) {
     try { return await move(from, to); }
     catch (error) {

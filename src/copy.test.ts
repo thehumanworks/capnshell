@@ -11,7 +11,7 @@ import { clock, kept, lasting, Meter, meterFor, REDRAW_MS, size } from "./comman
 import { copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions, type Side } from "./commands/copy.js";
 import type { RemoteFiles } from "./console.js";
 import {
-  hashFile, makeDirectory, openRegular, readDirectory, readFileChunk, renameFile, replaceFile, statPath, writeFileAt, type RenameOptions, type WriteAtOptions,
+  hashFile, makeDirectory, openRegular, readDirectory, readFileChunk, renameFile, replaceFile, retriesRenames, statPath, writeFileAt, type RenameOptions, type WriteAtOptions,
 } from "./files.js";
 import { FEATURES } from "./shell.js";
 
@@ -701,7 +701,7 @@ test("a partial file that is a link, or not this user's, is never written throug
   assert.deepEqual(writes, [{ file: partName("shared.bin"), offset: 1000, partial: true }, { file: "shared.bin", offset: 0, partial: undefined }]);
 });
 
-test("without O_NOFOLLOW, a link is seen before it is opened; on Windows, a rename refused as busy is tried again", { skip: !posix }, async () => {
+test("without O_NOFOLLOW, a link is seen before and after it is opened; on Windows and WSL, a rename refused as busy is tried again", { skip: !posix }, async () => {
   const here = await folder();
   await writeFile(path.join(here, "victim"), "precious");
   await symlink("victim", path.join(here, "link"));
@@ -712,6 +712,18 @@ test("without O_NOFOLLOW, a link is seen before it is opened; on Windows, a rena
   assert.equal(spawnSync("mkfifo", [path.join(here, "pipe")]).status, 0);
   await assert.rejects(openRegular(path.join(here, "pipe"), constants.O_RDONLY, { refused }), /not opened/);
   await (await openRegular(path.join(here, "victim"), constants.O_RDWR, { refused, noFollow: 0, own: true })).close();
+  // A link put there after it was looked at, when nothing was there yet, is seen once it is open.
+  let looks = 0;
+  const late = ((file: string) => ++looks === 1
+    ? Promise.reject(Object.assign(new Error(`ENOENT: no such file or directory, lstat '${file}'`), { code: "ENOENT" }))
+    : lstat(file)) as typeof lstat;
+  await assert.rejects(openRegular(path.join(here, "link"), constants.O_RDWR, { refused, noFollow: 0, look: late }), /not opened/);
+  assert.equal(looks, 2);
+  assert.equal(await readFile(path.join(here, "victim"), "utf8"), "precious");
+  assert.equal(retriesRenames("win32", "10.0.22631"), true);
+  assert.equal(retriesRenames("linux", "5.15.167.4-microsoft-standard-WSL2"), true);
+  assert.equal(retriesRenames("linux", "6.8.0-49-generic"), false);
+  assert.equal(retriesRenames("darwin", "24.1.0"), false);
   let tries = 0;
   const busy = async () => { if (++tries < 3) throw Object.assign(new Error("EBUSY: resource busy or locked, rename"), { code: "EBUSY" }); };
   await replaceFile("from", "to", { windows: true, move: busy });
