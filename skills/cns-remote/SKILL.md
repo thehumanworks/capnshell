@@ -1,6 +1,6 @@
 ---
 name: cns-remote
-description: Run commands, find and copy files, reach ports and home networks and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns forward, cns proxy, cns shell -d, cns screen, cns keys), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
+description: Run commands, find and copy files, reach ports and home networks and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns forward, cns proxy, cns shell -d, cns screen, cns keys), keep a forwarded port up without a terminal (cns forward --keep), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
 ---
 
 # Working on another device with cns
@@ -164,6 +164,25 @@ cns forward studio 3000 --local 13000    # another port here when 3000 is taken
   that runs a cns from before cns forward is named with `cns upgrade DEVICE`.
 - A dropped link closes the open connections; cns forward reconnects on its own and says so.
   Connect again rather than restarting it.
+
+When the user wants the port to stay forwarded, without a terminal and across restarts and
+reboots, hand it to this device's daemon instead of keeping a process running:
+
+```sh
+cns forward studio 5432 --keep       # returns at once: cns: kept: 127.0.0.1:5432 to localhost:5432 on studio, ...
+cns forward --list                   # each kept forward: listening, waiting for the link, or error: why
+cns forward --list --json            # the same, as JSON
+cns forward --stop studio 5432       # end it when the user no longer needs it
+```
+
+- It needs this device's daemon (`cns up`); without one it exits 1 and says so. It listens on
+  127.0.0.1 only, with the same grant, checked for each connection, and the same limits.
+- It exits 4, keeping nothing, when the device refuses the port, with the `cns peer grant` to
+  run there; 1 when the port here is in use or kept already, with a `--local` to use instead.
+- A kept forward never wakes a sleeping device: it waits for the link. Check `--list` before
+  connecting; an `error:` line says why and what to run. A device removed here (`cns peer
+  remove`) stops its kept forwards. Do not keep a forward the user did not ask to keep: it
+  stays until `--stop`, and every program on this device can use the port meanwhile.
 
 ## Hosts on the device's network: cns proxy
 
