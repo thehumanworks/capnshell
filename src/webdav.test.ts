@@ -46,7 +46,7 @@ test("every request needs the password, by Digest for the request it covers or b
   assert.equal((await ask({ Authorization: `Basic ${btoa("anyone:secret")}` })).status, 200);
   assert.equal((await ask({ Authorization: `Basic ${btoa("anyone:secret2")}` })).status, 401);
   assert.equal((await ask({ Authorization: `Basic ${btoa("anyone:secret")}`, Host: "localhost:4918" })).status, 200);
-  for (const headers of [{ Host: "127.0.0.1:80" }, { Host: "attacker.example:4918" }, { Origin: "http://127.0.0.1:4918" }]) {
+  for (const headers of [{ Host: "127.0.0.1:80" }, { Host: "attacker.example:4918" }, { Origin: "http://127.0.0.1:4918" }] as Array<Record<string, string>>) {
     assert.equal((await ask({ Authorization: `Basic ${btoa("anyone:secret")}`, ...headers })).status, 403, JSON.stringify(headers));
   }
 });
