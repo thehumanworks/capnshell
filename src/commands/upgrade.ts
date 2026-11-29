@@ -109,10 +109,66 @@ const statusSchema = z.object({
   }).nullish(),
   // Absent from a cns too old to report it, which cannot say whether its service runs another one.
   service: z.object({ managedByNix: z.boolean(), runsThis: z.boolean() }).nullish(),
+  // Whether its daemon upgrades itself, and when it last did (auto-upgrade.ts); absent from a cns from before it could.
+  autoUpgrade: z.unknown().optional().transform((value) => autoSummary(value)),
 });
 
 export function statusFacts(text: string): z.infer<typeof statusSchema> | undefined {
   try { return statusSchema.parse(JSON.parse(text)); } catch { return undefined; }
+}
+
+/** How a daily check ended, as `cns status --json` names it under autoUpgrade (auto-upgrade.ts). */
+export const AUTO_OUTCOMES = ["upgraded", "current", "skipped", "left alone", "failed"] as const;
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}T/).transform((value) => value.slice(0, 10));
+/** What the dry run reads of autoUpgrade in another device's `cns status --json`: the rest is for people there. */
+const autoSchema = z.object({
+  enabled: z.boolean(),
+  last: z.object({ at: day, outcome: z.enum(AUTO_OUTCOMES), to: z.unknown().optional().transform((value) => reportedVersion(value)) }).nullish().catch(undefined),
+});
+
+/**
+ * One sentence on whether a device's daemon upgrades itself and how its last check went, from
+ * autoUpgrade in its `cns status --json`; undefined from a cns too old to say. Only a date, a
+ * version and words from a fixed list are taken from the device.
+ */
+export function autoSummary(value: unknown): string | undefined {
+  const parsed = autoSchema.safeParse(value);
+  if (!parsed.success) return undefined;
+  const { enabled, last } = parsed.data;
+  if (!enabled) return "Auto-upgrade: off.";
+  if (!last) return "Auto-upgrade: on, no check yet.";
+  return `Auto-upgrade: on, last check on ${last.at}: ${last.outcome}${last.outcome === "upgraded" && last.to ? ` to ${last.to}` : ""}.`;
+}
+
+/**
+ * Where the steps run, for what a report says and what it says to run next: a paired device,
+ * through the shell grant it gives this one, or this device, whose daemon upgrades itself
+ * (auto-upgrade.ts) with the same steps.
+ */
+export interface Place {
+  /** "there", or "here". */
+  there: string;
+  There: string;
+  /** Whose daemon: "its daemon", or "the daemon". */
+  daemon: string;
+  /** Whose cns the daemon runs: "its cns", or "the daemon's cns". */
+  cns: string;
+  /** How to restart the daemon there by hand, as the end of a sentence. */
+  restart: string;
+  /** What to do so that the upgrade runs again, once its config is fixed. */
+  again: string;
+  /** What a daemon whose restart would end named sessions needs: `named`, the sessions are known, else it is too old to say. */
+  sessions(named: boolean): string;
+}
+
+const RESTART_THERE = "then restart its daemon on it (cns status there says how)";
+
+/** A paired device, as cns upgrade NAME reaches it. */
+export function pairedDevice(name: string): Place {
+  return {
+    there: "there", There: "There", daemon: "its daemon", cns: "its cns", restart: RESTART_THERE, again: `run cns upgrade ${name} again`,
+    sessions: (named) => named ? `To end them and upgrade, run cns upgrade ${name} --end-sessions.` : `To end any and upgrade, run cns upgrade ${name} --end-sessions. Once is enough: the new cns names its sessions.`,
+  };
 }
 
 /** The path `mise which` prints: absolute, on one line. */
@@ -121,30 +177,38 @@ function executablePath(text: string): string | undefined {
   return line && /^(\/|[A-Za-z]:[\\/])/.test(line) && !/[\u0000-\u001f\u007f-\u009f]/.test(line) ? line : undefined;
 }
 
-/** A paired device as each step reaches it: over its shell grant, as cns run does. */
+/**
+ * A paired device as each step reaches it: over its shell grant, as cns run does; or this device,
+ * for its daemon's daily check, in the shell its paired devices' commands get (auto-upgrade.ts).
+ */
 export interface Device {
   platform: NodeJS.Platform;
   shell: Shell;
   /** Its daemon's version, as the link's handshake reports it. */
   version?: string;
+  /** The words that run the daemon's own cns, for this device; else the cns its daemon's PATH finds there. */
+  cns?: string[];
+  /** What tells cns status, cns daemon restart and cns up --install there which daemon: --state and its file, for one not at the default. */
+  daemonArgs?: string[];
   run(command: string, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string }>;
   close(): void;
 }
 
 export type Reach = (name: string) => Promise<Device>;
 
-/** What became of one device, or for --dry-run, what would. */
-export type Outcome =
+/** What became of one device, or for --dry-run, what would; with --dry-run, also whether one behind upgrades itself (autoSummary). */
+export type Outcome = (
   | { device: string; result: "upgraded"; from?: string; to: string }
   | { device: string; result: "current"; version: string }
-  /** Left for a person to act on: Nix, an install cns cannot tell, a refused grant, or named sessions. */
-  | { device: string; result: "manual"; reason: string; next: string }
+  /** Left for a person to act on: Nix, an install cns cannot tell, a refused grant, or named sessions (`sessions`). */
+  | { device: string; result: "manual"; reason: string; next: string; sessions?: true }
   /** A step failed there. */
   | { device: string; result: "failed"; reason: string; next: string }
   | { device: string; result: "unreachable"; reason: string; later: string }
   | { device: string; result: "planned"; from?: string; to: string; steps: string[] }
   /** Not a device cns upgrades, such as the cns gateway. */
-  | { device: string; result: "skipped"; reason: string };
+  | { device: string; result: "skipped"; reason: string }
+) & { auto?: string };
 
 /** The report's line for one device. */
 export function reportLine(outcome: Outcome): string {
@@ -159,8 +223,9 @@ export function reportLine(outcome: Outcome): string {
       case "skipped": return `${device}: not upgraded here: ${outcome.reason}`;
     }
   })();
+  const auto = outcome.auto ? `${line.endsWith(".") ? "" : "."} ${outcome.auto}` : "";
   // Devices chose much of it: each character shows as itself.
-  return strictlyPrintable(line);
+  return strictlyPrintable(`${line}${auto}`);
 }
 
 /** As for cns peer remove --everywhere: 1 when a device did not answer or a step failed, else 4 when one is left for a person, else 0. */
@@ -174,7 +239,6 @@ const STEP_MS = 15_000;
 const MISE_MS = 3 * 60_000;
 /** How long a restarted daemon has to come back with the new cns. */
 const BACK_MS = 60_000;
-const RESTART_THERE = "then restart its daemon on it (cns status there says how)";
 
 export interface UpgradeOptions {
   dryRun?: boolean;
@@ -203,7 +267,7 @@ function fault(device: string, error: unknown): Outcome {
 }
 
 /** What to run on a device whose cns Nix manages. */
-function nixSteps(platform: NodeJS.Platform): string {
+export function nixSteps(platform: NodeJS.Platform): string {
   const rebuild = platform === "darwin" ? "sudo darwin-rebuild switch --flake ." : "sudo nixos-rebuild switch --flake .";
   return "In its flake directory, run nix flake update capnshell (use your flake's name for this input if it differs, for example cns), " +
     `then ${rebuild} (home-manager switch --flake . for Home Manager); or, for a nix profile install: nix profile upgrade capnshell, then cns daemon restart.`;
@@ -218,33 +282,34 @@ type Refusal = Omit<Extract<Outcome, { result: "manual" | "failed" }>, "device">
  * mise's config gives it there, which may be a tool alias: the tool whose installation holds it,
  * if mise installs that tool from MISE_TOOL. Only reads.
  */
-async function miseTool(name: string, target: string, platform: NodeJS.Platform, executable: string, run: Run, word: (value: string) => string): Promise<{ tool: string } | Refusal> {
-  const install = `There, install cns ${target}, ${RESTART_THERE}.`;
-  const byHand = `There, run mise use -g ${MISE_TOOL}@${target}, or with the name mise's config gives that tool there (its [tool_alias]), ${RESTART_THERE}.`;
+async function miseTool(target: string, platform: NodeJS.Platform, executable: string, run: Run, word: (value: string) => string, place: Place): Promise<{ tool: string } | Refusal> {
+  const { there, There, daemon, restart } = place;
+  const install = `${There}, install cns ${target}, ${restart}.`;
+  const byHand = `${There}, run mise use -g ${MISE_TOOL}@${target}, or with the name mise's config gives that tool ${there} (its [tool_alias]), ${restart}.`;
   const version = await run("mise", ["--version"]);
   if (version.code !== 0) {
     // A daemon on a cns under mise's own directory for MISE_TOOL, with no mise to ask.
     if (installPath(executable) === "mise") return { result: "failed", reason: `mise --version failed (${why(version, "mise")})`, next: byHand };
-    return { result: "manual", reason: `cns cannot tell how cns was installed there: its daemon runs ${printable(executable)}, and mise --version failed there (${why(version, "mise")})`, next: install };
+    return { result: "manual", reason: `cns cannot tell how cns was installed ${there}: ${daemon} runs ${printable(executable)}, and mise --version failed ${there} (${why(version, "mise")})`, next: install };
   }
   // A mise too old to install cns from its releases has none that its listing holds.
   const listed = await run("mise", ["ls", "--installed", "--json"]);
   if (listed.code !== 0) return { result: "failed", reason: `mise ls --installed --json failed (${why(listed, "mise")})`, next: byHand };
   const listing = parsed(listingSchema, listed.stdout);
-  if (!listing) return { result: "failed", reason: "cns cannot read what mise ls --installed --json printed there", next: byHand };
+  if (!listing) return { result: "failed", reason: `cns cannot read what mise ls --installed --json printed ${there}`, next: byHand };
   const tools = miseToolsHolding(listing, executable, platform);
-  if (!tools.length) return { result: "manual", reason: `cns cannot tell how cns was installed there: its daemon runs ${printable(executable)}, which no tool that mise lists there holds`, next: install };
+  if (!tools.length) return { result: "manual", reason: `cns cannot tell how cns was installed ${there}: ${daemon} runs ${printable(executable)}, which no tool that mise lists ${there} holds`, next: install };
   // Names the device chose, which no pattern has checked yet.
   const shown = (named: string) => printable(named).slice(0, 200);
-  if (tools.length > 1) return { result: "manual", reason: `its daemon runs ${printable(executable)}, which mise there lists under several tools: ${tools.map(shown).join(", ")}`, next: byHand };
+  if (tools.length > 1) return { result: "manual", reason: `${daemon} runs ${printable(executable)}, which mise ${there} lists under several tools: ${tools.map(shown).join(", ")}`, next: byHand };
   const tool = toolName(tools[0]!);
-  if (!tool) return { result: "failed", reason: `mise there names the tool that installed cns ${shown(tools[0]!)}, which cns does not put on a command line`, next: byHand };
+  if (!tool) return { result: "failed", reason: `mise ${there} names the tool that installed cns ${shown(tools[0]!)}, which cns does not put on a command line`, next: byHand };
   // Through a tool alias, as mise reads its config there: [tool_alias], or [alias] before it.
   const backendOf = async (named: string): Promise<{ backend: string } | Refusal> => {
     const described = await run("mise", ["tool", word(named), "--json"], MISE_MS);
     if (described.code !== 0) return { result: "failed", reason: `mise tool ${named} --json failed (${why(described, "mise")})`, next: byHand };
     const backend = parsed(toolSchema, described.stdout)?.backend;
-    return backend ? { backend } : { result: "failed", reason: `cns cannot read what mise tool ${named} --json printed there`, next: byHand };
+    return backend ? { backend } : { result: "failed", reason: `cns cannot read what mise tool ${named} --json printed ${there}`, next: byHand };
   };
   // Options that an alias gives, such as [bin=cns], do not change where cns comes from; api_url does: another server.
   const repository = (backend: string) => backend.replace(/\[[^\]]*\]$/, "");
@@ -268,86 +333,124 @@ async function miseTool(name: string, target: string, platform: NodeJS.Platform,
   }
   if (ours(holder.backend)) return { tool };
   // Another tool, such as the node that runs the Pi package's cns.js: nothing to point anywhere.
-  if (!/\/capnshell$/i.test(repository(holder.backend))) return { result: "manual", reason: `cns cannot tell how cns was installed there: its daemon runs ${printable(executable)}, inside mise's tool ${tool}`, next: install };
-  const reason = `the mise tool ${tool} that installed its cns comes from ${printable(holder.backend)}, not from ${MISE_TOOL}`;
+  if (!/\/capnshell$/i.test(repository(holder.backend))) return { result: "manual", reason: `cns cannot tell how cns was installed ${there}: ${daemon} runs ${printable(executable)}, inside mise's tool ${tool}`, next: install };
+  const reason = `the mise tool ${tool} that installed ${place.cns} comes from ${printable(holder.backend)}, not from ${MISE_TOOL}`;
   // A tool alias names it without a backend; ubi:thehumanworks/capnshell and the like are tools of their own.
   return tool.includes(":")
-    ? { result: "manual", reason, next: `There, run mise use -g ${MISE_TOOL}@${target}, remove ${tool} from mise's config, ${RESTART_THERE}.` }
-    : { result: "manual", reason, next: `There, point ${tool} at ${MISE_TOOL} in mise's config ([tool_alias]) and run cns upgrade ${name} again, or install cns ${target} yourself, ${RESTART_THERE}.` };
+    ? { result: "manual", reason, next: `${There}, run mise use -g ${MISE_TOOL}@${target}, remove ${tool} from mise's config, ${restart}.` }
+    : { result: "manual", reason, next: `${There}, point ${tool} at ${MISE_TOOL} in mise's config ([tool_alias]) and ${place.again}, or install cns ${target} yourself, ${restart}.` };
+}
+
+/** A device whose new cns mise has installed and that says it is the release: what is left is the restart, `restart` run by the cns at `path`. */
+export interface Ready { device: string; result: "ready"; from?: string; to: string; path: string; tool: string; restart: string[] }
+
+/** The device's command line for each step, and the words that run its daemon's cns and name its daemon (Device.cns, daemonArgs), quoted for its shell. */
+function steps(device: Device): { run: Run; word: (value: string) => string; cns: string; daemonArgs: string[] } {
+  const word = (value: string) => shellWord(value, device.shell);
+  const run: Run = (program, args, timeoutMs = STEP_MS) => device.run(commandLine(device.shell, program, args), timeoutMs);
+  return { run, word, cns: device.cns?.map(word).join(" ") ?? "cns", daemonArgs: (device.daemonArgs ?? []).map(word) };
 }
 
 /**
- * Upgrade cns on one paired device to `target`, a releaseVersion. Reading what the device runs
- * changes nothing there, so --dry-run does that much. Only a cns that mise installed is upgraded,
- * with the exact version, which mise installs even while it holds back a new release as latest,
- * and by the name mise's config gives it, so that a tool alias moves to that version.
+ * Every step of an upgrade of the cns that `device` runs to `target`, a releaseVersion, up to the
+ * restart, which restartOn makes: cns upgrade DEVICE and the daemon's daily check (auto-upgrade.ts)
+ * both run these. Reading what the device runs changes nothing there, so --dry-run does that much,
+ * and ends with the plan. Only a cns that mise installed is upgraded, with the exact version, which
+ * mise installs even while it holds back a new release as latest, and by the name mise's config
+ * gives it, so that a tool alias moves to that version. `place` says where, for the report. Throws
+ * when the device does not answer a step, or refuses it.
+ */
+export async function prepareUpgrade(name: string, device: Device, target: string, options: Pick<UpgradeOptions, "dryRun" | "endSessions">, place: Place): Promise<Outcome | Ready> {
+  const from = device.version;
+  const { there, There, restart: restartThere } = place;
+  const { run, word, cns, daemonArgs } = steps(device);
+  const status = async (program: string) => {
+    const probed = await run(program, ["status", "--json", ...daemonArgs]);
+    return { probed, facts: probed.code === 0 ? statusFacts(probed.stdout) : undefined };
+  };
+  // The daemon is what other devices use, whatever cns comes first on PATH there.
+  if (from !== undefined && compareVersions(from, target) >= 0) return { device: name, result: "current", version: from };
+  const { probed, facts } = await status(cns);
+  // A plan also says whether the device upgrades itself, from the status it read; one too old to say does not.
+  const auto = options.dryRun && facts?.autoUpgrade ? { auto: facts.autoUpgrade } : {};
+  const executable = facts?.daemon?.executable ?? undefined;
+  if (installPath(executable) === "nix") return { device: name, result: "manual", reason: `Nix manages cns ${there}`, next: nixSteps(device.platform), ...auto };
+  if (!executable) {
+    const runs = probed.code === 0 ? `cns status --json ${there} does not say what ${place.daemon} runs` : why(probed, device.cns?.[0] ?? "cns");
+    return { device: name, result: "manual", reason: `cns cannot tell how cns was installed ${there}: ${runs}`, next: `${There}, install cns ${target}, ${restartThere}.` };
+  }
+  const found = await miseTool(target, device.platform, executable, run, word, place);
+  if (!("tool" in found)) return { device: name, ...found, ...auto };
+  // Restarting the daemon ends its named sessions, where an agent may be at work, unless they run in holders of their own.
+  const keeps = facts?.daemon?.keepsSessions === true;
+  const sessions = facts?.daemon?.sessions?.map(printable);
+  if (!options.endSessions && !keeps && sessions?.length !== 0) return { ...sessionsLeft(name, sessions, from, place), ...auto };
+  const ends = keeps ? ", which its named sessions outlive" : `, which ends ${!sessions ? "any named sessions it holds and " : sessions.length ? `its named sessions ${sessions.join(", ")} and ` : ""}any open shells`;
+  const tool = `${found.tool}@${target}`;
+  const fail = (reason: string): Outcome => ({ device: name, result: "failed", reason, next: `${There}, run mise use -g ${tool}, ${restartThere}.` });
+  if (options.dryRun) {
+    return {
+      device: name, result: "planned", from, to: target,
+      steps: [`mise use -g ${tool}, which pins that version in mise's global config ${there}`, `cns up --install from the new cns if a service runs the old one, else cns daemon restart${ends}`], ...auto,
+    };
+  }
+  const installed = await run("mise", ["use", "-g", word(tool)], MISE_MS);
+  if (installed.code !== 0) return fail(`mise use -g ${tool} failed (${why(installed, "mise")})`);
+  const which = await run("mise", ["which", "cns", "--tool", word(tool)]);
+  const path = which.code === 0 ? executablePath(which.stdout) : undefined;
+  if (!path) return fail(`mise did not say where it installed cns ${target} (${why(which, "mise")})`);
+  const { probed: ran, facts: fresh } = await status(word(path));
+  if (!fresh?.version) return fail(`the cns mise installed, ${printable(path)}, does not run (${why(ran, path)})`);
+  if (fresh.version !== target) {
+    return { device: name, result: "failed", reason: `the cns mise gave for ${target}, ${printable(path)}, is cns ${fresh.version}`, next: `${There}, mise ls ${found.tool} lists what mise has; run mise install --force ${tool}, ${restartThere}.` };
+  }
+  // Sessions started while mise worked: this daemon names its sessions, as the first look showed.
+  const current = fresh.daemon?.sessions?.map(printable);
+  if (!options.endSessions && fresh.daemon?.keepsSessions !== true && current?.length) return sessionsLeft(name, current, from, place);
+  // A service keeps the cns it names, so only cns up --install, from the new cns, moves it onto that one.
+  const restart = fresh.service && !fresh.service.managedByNix && !fresh.service.runsThis ? ["up", "--install"] : ["daemon", "restart"];
+  return { device: name, result: "ready", from, to: fresh.version, path, tool, restart };
+}
+
+/**
+ * Restart the device's daemon from the new cns that prepareUpgrade readied, through the restart
+ * worker, in a process of its own that outlives this command and the daemon: a failed Outcome when
+ * the command says it did not start that, else undefined, and what answers next tells.
+ */
+export async function restartOn(device: Device, ready: Ready, place: Place): Promise<Outcome | undefined> {
+  const { run, word, daemonArgs } = steps(device);
+  let ran: Awaited<ReturnType<Device["run"]>> | undefined;
+  try { ran = await run(word(ready.path), [...ready.restart, ...daemonArgs]); } catch { /* The link may drop as the daemon restarts; what answers next tells. */ }
+  if (!ran || ran.code === 0) return undefined;
+  return { device: ready.device, result: "failed", reason: `cns ${ready.restart.join(" ")} failed (${why(ran, ready.path)})`, next: `${place.There}, run mise use -g ${ready.tool}, ${place.restart}.` };
+}
+
+/**
+ * Upgrade cns on one paired device to `target`, a releaseVersion, through prepareUpgrade and
+ * restartOn, then wait for its daemon to answer with the new cns.
  */
 export async function upgradeDevice(name: string, target: string, reach: Reach, options: UpgradeOptions = {}): Promise<Outcome> {
   let device: Device;
   try { device = await reach(name); } catch (error) { return fault(name, error); }
-  const from = device.version;
   try {
-    // The daemon is what other devices use, whatever cns comes first on PATH there.
-    if (from !== undefined && compareVersions(from, target) >= 0) return { device: name, result: "current", version: from };
-    const word = (value: string) => shellWord(value, device.shell);
-    const run: Run = (program, args, timeoutMs = STEP_MS) => device.run(commandLine(device.shell, program, args), timeoutMs);
-    const probe = await run("cns", ["status", "--json"]);
-    const facts = probe.code === 0 ? statusFacts(probe.stdout) : undefined;
-    const executable = facts?.daemon?.executable ?? undefined;
-    if (installPath(executable) === "nix") return { device: name, result: "manual", reason: "Nix manages cns there", next: nixSteps(device.platform) };
-    if (!executable) {
-      const runs = probe.code === 0 ? "cns status --json there does not say what its daemon runs" : why(probe, "cns");
-      return { device: name, result: "manual", reason: `cns cannot tell how cns was installed there: ${runs}`, next: `There, install cns ${target}, ${RESTART_THERE}.` };
-    }
-    const found = await miseTool(name, target, device.platform, executable, run, word);
-    if (!("tool" in found)) return { device: name, ...found };
-    // Restarting the daemon ends its named sessions, where an agent may be at work, unless they run in holders of their own.
-    const keeps = facts?.daemon?.keepsSessions === true;
-    const sessions = facts?.daemon?.sessions?.map(printable);
-    if (!options.endSessions && !keeps && sessions?.length !== 0) return sessionsLeft(name, sessions, from);
-    const ends = keeps ? ", which its named sessions outlive" : `, which ends ${!sessions ? "any named sessions it holds and " : sessions.length ? `its named sessions ${sessions.join(", ")} and ` : ""}any open shells`;
-    const tool = `${found.tool}@${target}`;
-    const fail = (reason: string): Outcome => ({ device: name, result: "failed", reason, next: `There, run mise use -g ${tool}, ${RESTART_THERE}.` });
-    if (options.dryRun) {
-      return {
-        device: name, result: "planned", from, to: target,
-        steps: [`mise use -g ${tool}, which pins that version in mise's global config there`, `cns up --install from the new cns if a service runs the old one, else cns daemon restart${ends}`],
-      };
-    }
-    const installed = await run("mise", ["use", "-g", word(tool)], MISE_MS);
-    if (installed.code !== 0) return fail(`mise use -g ${tool} failed (${why(installed, "mise")})`);
-    const which = await run("mise", ["which", "cns", "--tool", word(tool)]);
-    const path = which.code === 0 ? executablePath(which.stdout) : undefined;
-    if (!path) return fail(`mise did not say where it installed cns ${target} (${why(which, "mise")})`);
-    const status = await run(word(path), ["status", "--json"]);
-    const fresh = status.code === 0 ? statusFacts(status.stdout) : undefined;
-    if (!fresh?.version) return fail(`the cns mise installed, ${printable(path)}, does not run (${why(status, path)})`);
-    if (fresh.version !== target) {
-      return { device: name, result: "failed", reason: `the cns mise gave for ${target}, ${printable(path)}, is cns ${fresh.version}`, next: `There, mise ls ${found.tool} lists what mise has; run mise install --force ${tool}, ${RESTART_THERE}.` };
-    }
-    // Sessions started while mise worked: this daemon names its sessions, as the first look showed.
-    const current = fresh.daemon?.sessions?.map(printable);
-    if (!options.endSessions && fresh.daemon?.keepsSessions !== true && current?.length) return sessionsLeft(name, current, from);
-    // A service keeps the cns it names, so only cns up --install, from the new cns, moves it onto that one.
-    const restart = fresh.service && !fresh.service.managedByNix && !fresh.service.runsThis ? ["up", "--install"] : ["daemon", "restart"];
-    let ran: Awaited<ReturnType<Device["run"]>> | undefined;
-    // Both hand the restart to a process of their own, which outlives this command and the daemon.
-    try { ran = await run(word(path), restart); } catch { /* The link may drop as the daemon restarts; what answers next tells. */ }
-    if (ran && ran.code !== 0) return fail(`cns ${restart.join(" ")} failed (${why(ran, path)})`);
-    return settled(name, from, { path, version: fresh.version }, reach, options);
+    const place = pairedDevice(name);
+    const ready = await prepareUpgrade(name, device, target, options, place);
+    if (ready.result !== "ready") return ready;
+    const failed = await restartOn(device, ready, place);
+    return failed ?? await settled(name, ready.from, { path: ready.path, version: ready.to }, reach, options);
   } catch (error) { return fault(name, error); }
   finally { device.close(); }
 }
 
 /** A device left alone because restarting its daemon would end named sessions, or might. */
-function sessionsLeft(name: string, sessions: string[] | null | undefined, from: string | undefined): Outcome {
+function sessionsLeft(name: string, sessions: string[] | null | undefined, from: string | undefined, place: Place): Outcome {
   if (sessions) {
-    return { device: name, result: "manual", reason: `restarting its daemon would end its named sessions ${sessions.join(", ")}`, next: `To end them and upgrade, run cns upgrade ${name} --end-sessions.` };
+    return { device: name, result: "manual", reason: `restarting ${place.daemon} would end its named sessions ${sessions.join(", ")}`, next: place.sessions(true), sessions: true };
   }
   return {
     device: name, result: "manual",
-    reason: `its daemon, ${describeVersion(from)}, cannot say whether it holds named sessions, which restarting it would end`,
-    next: `To end any and upgrade, run cns upgrade ${name} --end-sessions. Once is enough: the new cns names its sessions.`,
+    reason: `${place.daemon}, ${describeVersion(from)}, cannot say whether it holds named sessions, which restarting it would end`,
+    next: place.sessions(false), sessions: true,
   };
 }
 

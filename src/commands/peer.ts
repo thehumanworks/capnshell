@@ -28,6 +28,7 @@ import { runOneShot } from "./one-shot.js";
 import { openOrWake } from "./wake.js";
 import { infoSchema } from "./connect-device.js";
 import { describeVersion } from "../version.js";
+import { findMise } from "../runtime.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { afterDialFailure, dialTurn, keepsOutbound, onDialed, onInbound, redialDelay, settledAt, worthDialing } from "../link-rules.js";
 import { isRegistered, RELAY_PING_MS, startRegistration, stepRegistration, type Registration, type RegistrationEffect, type RegistrationEvent } from "../relay-registration.js";
@@ -102,6 +103,8 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
   let nextId = 1;
   let listener: Server<SocketData> | undefined;
   let controlCleanup: (() => Promise<void>) | undefined;
+  /** The daily check of cns upgrade --auto, once the daemon is up (auto-upgrade.ts). */
+  let upgrades: { stop(): void } | undefined;
   let stopping = false;
   let finished!: () => void;
   const done = new Promise<void>((resolve) => { finished = resolve; });
@@ -210,6 +213,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     process.exitCode = code;
     cancelled.abort();
     queue?.stop();
+    upgrades?.stop();
     for (const link of links.values()) link.stop();
     for (const channel of relayAnswers.values()) channel?.close("The daemon is stopping");
     relayAnswers.clear();
@@ -817,7 +821,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       // the endpoint decides. A state file whose daemon answers is kept, and this start then fails.
       if (daemon.service) await removeStaleState(daemon.state, { ignorePid: true });
       controlCleanup = await serveControl(controller, () => { void stop(); }, daemon.state,
-        { url: daemon.url, bind: daemon.bind, port: daemon.port, remote: daemon.remote, service: daemon.service, keepsSessions: keeps, ...relay ? { relay } : {} }, pairing);
+        { url: daemon.url, bind: daemon.bind, port: daemon.port, remote: daemon.remote, service: daemon.service, keepsSessions: keeps, upgradesItself: true, get findsMise() { return findMise() !== undefined; }, ...relay ? { relay } : {} }, pairing);
       if (stopping) { await Promise.all([controlCleanup(), listener.stop(true)]); return; }
       process.send?.({ ready: true });
       if (process.connected) process.disconnect?.();
@@ -825,6 +829,11 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       announce(`${label} listening at ${daemon.url}.`);
       if (relay) registerAtRelay(relay);
       for (const entry of listPeers()) dial(entry.name);
+      // cns upgrade --auto: it reads its setting at each look at the clock, and does nothing while it is off.
+      try {
+        const { AutoUpgrader } = await import("../auto-upgrade.js");
+        if (!stopping) (upgrades = new AutoUpgrader({ state: daemonStatePath(daemon.state), say: announce, audit })).start();
+      } catch (error) { announce(`Auto-upgrade: ${errorMessage(error)}`); }
     } else if (command) {
       const { expect } = command;
       // The local daemon's standing link to the device, lent for this command, or else one
