@@ -32,10 +32,13 @@ export class Gone extends Final {}
 /** Kept: the link went while the device was asked for the forward, which is no refusal. */
 class LinkLost extends Error {}
 
+/** The port to suggest in place of `local`: 10000 above it, or below it near the top. */
+export const otherPort = (local: number) => local + 10000 <= 65535 ? local + 10000 : local - 10000;
+
 /** Listen on 127.0.0.1 only, at `local`; `instead` is the command to suggest with another port. */
 export function listen(local: number, instead: (port: number) => string): Promise<net.Server> {
   const server = net.createServer({ allowHalfOpen: true, pauseOnConnect: true });
-  const other = local + 10000 <= 65535 ? local + 10000 : local - 10000;
+  const other = otherPort(local);
   return new Promise((resolve, reject) => {
     server.once("error", (error: NodeJS.ErrnoException) => {
       const hint = `Pick another: ${instead(other)}`;

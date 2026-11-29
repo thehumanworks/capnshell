@@ -2,7 +2,7 @@ import type net from "node:net";
 import path from "node:path";
 import { z } from "zod";
 import { keptCarrying } from "./commands/forward.js";
-import { Gone, listen, overLink, type LoopDevice, type LoopState } from "./commands/link-loop.js";
+import { Gone, listen, otherPort, overLink, type LoopDevice, type LoopState } from "./commands/link-loop.js";
 import type { DeviceLink } from "./device-link.js";
 import { errorMessage, printable, strictlyPrintable } from "./errors.js";
 import { portSchema } from "./forward.js";
@@ -219,12 +219,11 @@ export class KeptForwards {
     // A forward to a device removed meanwhile gives up its port first.
     this.changed();
     const { name } = device;
-    const other = local + 10000 <= 65535 ? local + 10000 : local - 10000;
     const kept = [...this.#running.values()].find((running) => running.kept.publicKey === publicKey && running.kept.port === port);
     if (kept?.saved && kept.kept.local === local) return { kept: this.#listing(kept), already: true };
     if (kept) throw new Error(`Port ${port} on ${name} is kept already, on 127.0.0.1:${kept.kept.local}. To move it: cns forward --stop ${kept.kept.device} ${port}, then cns forward ${name} ${port} --local ${local} --keep`);
     const taken = this.#running.get(local);
-    if (taken) throw new Error(`127.0.0.1:${local} is kept already, for port ${taken.kept.port} on ${taken.kept.device}. Pick another: cns forward ${name} ${port} --local ${other} --keep, or stop that one first: cns forward --stop ${taken.kept.device} ${taken.kept.port}`);
+    if (taken) throw new Error(`127.0.0.1:${local} is kept already, for port ${taken.kept.port} on ${taken.kept.device}. Pick another: cns forward ${name} ${port} --local ${otherPort(local)} --keep, or stop that one first: cns forward --stop ${taken.kept.device} ${taken.kept.port}`);
     if (this.#running.size >= MAX_KEPT) throw new Error(`This device's daemon keeps at most ${MAX_KEPT} forwards. Stop one first: cns forward --list shows them, and cns forward --stop DEVICE PORT ends one.`);
     // Here and now: a port in use is said to whoever asked, and nothing is kept.
     const server = await listen(local, (port2) => `cns forward ${name} ${port} --local ${port2} --keep`);

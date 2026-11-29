@@ -614,7 +614,7 @@ export function createCli(): Command {
     .option("-l, --local <port>", "The port to listen on here, on 127.0.0.1 only (default: PORT)")
     .option(...noWakeOption)
     .option("-B, --keep", "Hand the forward to this device's daemon, which keeps it, also across its restarts, until --stop; it never wakes DEVICE")
-    .option("-L, --list", "List the forwards this device's daemon keeps, and what each does now")
+    .option("-Q, --list", "List the forwards this device's daemon keeps, and what each does now")
     .option("-X, --stop", "End the forward to DEVICE PORT that this device's daemon keeps")
     .option("-j, --json", "With --list: print them as JSON, [{ device, port, local, state, via, why, since, ... }]")
     .option("-S, --state <path>", "With --keep, --list and --stop: the local daemon's state file")
