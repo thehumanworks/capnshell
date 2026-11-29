@@ -23,6 +23,8 @@ function span(ms: number): string {
 }
 
 function result(entry: AuditEntry, live: boolean): string {
+  // An upgrade's check, which says how it ended.
+  if (typeof entry.outcome === "string" && entry.phase !== "start") return entry.outcome;
   if (entry.error !== undefined) return "failed";
   // Still running, or its daemon stopped first; or, as --follow prints it, just started.
   if (entry.phase === "start") return live ? "started" : "no end recorded";
@@ -37,7 +39,8 @@ function target(entry: AuditEntry): string {
   const program = entry.action === "session.start" ? `${entry.target}: ${entry.command ?? "(login shell)"}` : entry.target;
   const given = ([["secrets", entry.secrets], ["variables", entry.variables]] as const)
     .flatMap(([label, names]) => Array.isArray(names) && names.length ? [`${label} ${names.join(", ")}`] : []);
-  return `${program}${entry.cwd ? ` (in ${entry.cwd})` : ""}${given.length ? ` with ${given.join(" and ")}` : ""}${entry.error === undefined ? "" : `: ${entry.error}`}`;
+  const why = entry.error ?? (typeof entry.reason === "string" ? entry.reason : undefined);
+  return `${program}${entry.cwd ? ` (in ${entry.cwd})` : ""}${given.length ? ` with ${given.join(" and ")}` : ""}${why === undefined ? "" : `: ${why}`}`;
 }
 
 /**

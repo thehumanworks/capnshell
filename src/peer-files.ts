@@ -157,6 +157,8 @@ export const secretFiles = privateFiles(() => path.join(configDirectory(), "secr
 export const revokedFiles = privateFiles(() => path.join(configDirectory(), "revoked"), "revoked device");
 /** The commands queued for paired devices, one file per command, named by its id (queue.ts). */
 export const queueFiles = privateFiles(() => path.join(configDirectory(), "queue"), "queued command");
+/** This device's own settings that its daemon reads, one file each in the configuration directory itself, such as auto-upgrade (auto-upgrade.ts). */
+export const settingFiles = privateFiles(configDirectory, "setting");
 
 export function validatePeerUrl(value: string): string {
   const parsed = new URL(value);

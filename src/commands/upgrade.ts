@@ -346,11 +346,11 @@ async function miseTool(target: string, platform: NodeJS.Platform, executable: s
 /** A device whose new cns mise has installed and that says it is the release: what is left is the restart, `restart` run by the cns at `path`. */
 export interface Ready { device: string; result: "ready"; from?: string; to: string; path: string; tool: string; restart: string[] }
 
-/** The device's command line for each step, and the words that run its daemon's cns (Device.cns), quoted for its shell. */
-function steps(device: Device): { run: Run; word: (value: string) => string; cns: string } {
+/** The device's command line for each step, and the words that run its daemon's cns and name its daemon (Device.cns, daemonArgs), quoted for its shell. */
+function steps(device: Device): { run: Run; word: (value: string) => string; cns: string; daemonArgs: string[] } {
   const word = (value: string) => shellWord(value, device.shell);
   const run: Run = (program, args, timeoutMs = STEP_MS) => device.run(commandLine(device.shell, program, args), timeoutMs);
-  return { run, word, cns: device.cns?.map(word).join(" ") ?? "cns" };
+  return { run, word, cns: device.cns?.map(word).join(" ") ?? "cns", daemonArgs: (device.daemonArgs ?? []).map(word) };
 }
 
 /**
@@ -365,8 +365,7 @@ function steps(device: Device): { run: Run; word: (value: string) => string; cns
 export async function prepareUpgrade(name: string, device: Device, target: string, options: Pick<UpgradeOptions, "dryRun" | "endSessions">, place: Place): Promise<Outcome | Ready> {
   const from = device.version;
   const { there, There, restart: restartThere } = place;
-  const { run, word, cns } = steps(device);
-  const daemonArgs = device.daemonArgs ?? [];
+  const { run, word, cns, daemonArgs } = steps(device);
   const status = async (program: string) => {
     const probed = await run(program, ["status", "--json", ...daemonArgs]);
     return { probed, facts: probed.code === 0 ? statusFacts(probed.stdout) : undefined };
@@ -424,9 +423,9 @@ export async function prepareUpgrade(name: string, device: Device, target: strin
  * the command says it did not start that, else undefined, and what answers next tells.
  */
 export async function restartOn(device: Device, ready: Ready, place: Place): Promise<Outcome | undefined> {
-  const { run, word } = steps(device);
+  const { run, word, daemonArgs } = steps(device);
   let ran: Awaited<ReturnType<Device["run"]>> | undefined;
-  try { ran = await run(word(ready.path), [...ready.restart, ...device.daemonArgs ?? []]); } catch { /* The link may drop as the daemon restarts; what answers next tells. */ }
+  try { ran = await run(word(ready.path), [...ready.restart, ...daemonArgs]); } catch { /* The link may drop as the daemon restarts; what answers next tells. */ }
   if (!ran || ran.code === 0) return undefined;
   return { device: ready.device, result: "failed", reason: `cns ${ready.restart.join(" ")} failed (${why(ran, ready.path)})`, next: `${place.There}, run mise use -g ${ready.tool}, ${place.restart}.` };
 }
