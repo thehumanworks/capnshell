@@ -538,7 +538,7 @@ export function createCli(): Command {
     .option("-a, --all", "Every paired device")
     .option("-n, --dry-run", "Show what each device runs and what would run there, and whether it upgrades itself, changing nothing")
     .option("-E, --end-sessions", "Upgrade a device even though restarting its daemon ends its named sessions")
-    .addOption(new Option("--auto <mode>", "This device only: on lets its daemon upgrade cns itself once a day, off stops it (the default), status shows the setting and the last check").choices(["on", "off", "status"]))
+    .addOption(new Option("-A, --auto <mode>", "This device only: on lets its daemon upgrade cns itself once a day, off stops it (the default), status shows the setting and the last check").choices(["on", "off", "status"]))
     .option("-S, --state <path>", "With --auto: the local daemon's state file")
     .addHelpText("after", [
       "",
