@@ -177,7 +177,7 @@ export async function forward(name: string, portText: string, options: { local?:
     const device = saved();
     let link: DeviceLink;
     // Only before anything was forwarded, unless --no-wake: a device that sleeps later is reconnected to, as one that moved.
-    try { link = await openOrWake(name, (signal) => openDeviceLink(device, identity, signal), stopping.signal, first && options.wake !== false ? {} : undefined); }
+    try { link = await openOrWake(name, (signal, lend) => openDeviceLink(device, identity, signal, undefined, { lend }), stopping.signal, first && options.wake !== false); }
     catch (error) { throw error instanceof AuthError ? error : new Error(`Cannot connect to ${name}: ${errorMessage(error)}`, { cause: error }); }
     try {
       const handle = await openForward(link.remote, name, port, first);

@@ -257,7 +257,7 @@ export async function attachPaired(config: PeerConfig): Promise<number | typeof 
   async function open() {
     // The local daemon's standing link when it has one, else a connection of its own; after
     // an outage too, so the daemon's link, once it is back, serves the reattach.
-    const link = await openOrWake(expect.name, (signal) => openDeviceLink(expect, identity, signal), interrupted.signal, first && config.wake ? { timeoutMs: config.timeoutMs, say } : undefined);
+    const link = await openOrWake(expect.name, (signal, lend) => openDeviceLink(expect, identity, signal, undefined, { lend }), interrupted.signal, first && config.wake === true, { say });
     const { remote } = link;
     const close = () => { remote[Symbol.dispose](); link.close("Attachment ended"); };
     let started = false;

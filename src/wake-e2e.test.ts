@@ -1,19 +1,38 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
 import test from "node:test";
+import { connectControl } from "./commands/daemon.js";
 import { savePairedPeer, type LanCard, type Permission } from "./peers.js";
-import { testDevices, unusedPort, type TestDevice } from "./test-support.js";
+import { launchCli, testDevices, unusedPort, type TestDevice } from "./test-support.js";
 
 const posix = process.platform !== "win32";
+
+/** The links a daemon holds to `name` that have answered: whether each is a daemon's standing link. */
+async function linksTo(device: TestDevice, name: string): Promise<boolean[]> {
+  const control = await connectControl(device.state);
+  try { return (await control.controller.peers()).filter((peer) => peer.peer?.name === name).map((peer) => peer.peer!.daemon); }
+  finally { control.close(); }
+}
+
+async function until(check: () => boolean | Promise<boolean>, label: string, ms = 40_000) {
+  const deadline = Date.now() + ms;
+  while (!await check()) {
+    if (Date.now() > deadline) assert.fail(`Timed out: ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
 
 /**
  * cns run to a device that sleeps: laptop knows, from its records, that studio's card and nas's are
  * on one network, and nas lets laptop run commands. nas's `cns` is a stand-in that notes the cns
- * wake --mac it was asked to run, and the test then starts studio's daemon, as the packet would.
+ * wake --mac it was asked to run; the test then starts studio's daemon, as the packet would, and
+ * laptop's, which studio's links to at once. The command's own dials reach studio only once that
+ * link is up, so a command that borrowed the daemon's link after the wake would be seen to.
  */
-test("cns run wakes a device that does not answer through a paired device on its network, then runs the command; --no-wake does not", { skip: !posix, timeout: 90_000 }, async (t) => {
+test("cns run wakes a device that does not answer through a paired device on its network, then runs the command over a link of its own; --no-wake does not", { skip: !posix, timeout: 120_000 }, async (t) => {
   const devices = await testDevices(t, "cns-wake-e2e-");
   const bin = path.join(devices.root, "nas-bin");
   await mkdir(bin);
@@ -21,11 +40,24 @@ test("cns run wakes a device that does not answer through a paired device on its
   await chmod(path.join(bin, "cns"), 0o755);
   const off = { CNS_RELAY: "off" };
   const laptop = await devices.device("laptop", off);
+  // Where cns run looks for a daemon to lend it a link.
+  laptop.state = path.join(laptop.dir, ".cns", "daemon.json");
   const nas = await devices.device("nas", { ...off, PATH: `${bin}:${process.env.PATH}` });
   const studio = await devices.device("studio", off);
   const keys = new Map<TestDevice, string>();
   for (const one of [laptop, nas, studio]) keys.set(one, JSON.parse((await devices.cli(one, ["identity", "--json"])).stdout).publicKey);
-  const ports = { nas: await devices.up(nas), studio: await unusedPort("127.0.0.1") };
+  const ports = { nas: await devices.up(nas), studio: await unusedPort("127.0.0.1"), laptop: await unusedPort("127.0.0.1") };
+  // laptop dials studio here: nothing answers until the test lets it through to studio.
+  let through = false;
+  const proxy = net.createServer((socket) => {
+    socket.on("error", () => {});
+    if (!through) { socket.destroy(); return; }
+    const upstream = net.connect(Number(ports.studio), "127.0.0.1");
+    upstream.on("error", () => socket.destroy());
+    socket.pipe(upstream).pipe(socket);
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  t.after(() => { proxy.close(); });
   const save = (on: TestDevice, other: TestDevice, record: { addresses?: string[]; incoming?: Permission[]; outgoing?: Permission[]; lan?: LanCard[] }) => {
     process.env.CNS_CONFIG_DIR = on.dir;
     try {
@@ -37,9 +69,9 @@ test("cns run wakes a device that does not answer through a paired device on its
   };
   // A network no test machine is on, so that laptop never sends a packet itself.
   save(laptop, nas, { addresses: [`ws://127.0.0.1:${ports.nas}`], outgoing: ["shell"], lan: [{ mac: "00:11:32:aa:bb:cc", cidr: "198.18.77.10/24" }] });
-  save(laptop, studio, { addresses: [`ws://127.0.0.1:${ports.studio}`], outgoing: ["shell"], lan: [{ mac: "3c:22:fb:12:34:56", cidr: "198.18.77.23/24" }] });
+  save(laptop, studio, { addresses: [`ws://127.0.0.1:${(proxy.address() as net.AddressInfo).port}`], outgoing: ["shell"], lan: [{ mac: "3c:22:fb:12:34:56", cidr: "198.18.77.23/24" }] });
   save(nas, laptop, { incoming: ["shell"] });
-  save(studio, laptop, { incoming: ["shell"] });
+  save(studio, laptop, { addresses: [`ws://127.0.0.1:${ports.laptop}`], incoming: ["shell"] });
   const woke = path.join(nas.dir, "woke");
 
   const skipped = await devices.cli(laptop, ["run", "studio", "--no-wake", "--", "echo hi"]);
@@ -49,21 +81,23 @@ test("cns run wakes a device that does not answer through a paired device on its
   assert.doesNotMatch(skipped.stderr, /waking/);
   assert.equal(existsSync(woke), false);
 
-  // studio wakes once nas has been asked to send the packet; a run that never asks stops the watch.
-  let running = true;
-  const woken = (async () => {
-    while (running && !existsSync(woke)) await new Promise((resolve) => setTimeout(resolve, 100));
-    if (existsSync(woke)) await devices.up(studio, ports.studio);
-  })();
-  const ran = await devices.cli(laptop, ["run", "studio", "--", "echo hi"]);
-  running = false;
-  await woken;
-  assert.equal(ran.code, 0, ran.output);
+  const ran = launchCli(t, ["run", "studio", "--", "echo started; sleep 2; echo hi"], { env: laptop.env });
+  ran.child.stdin.end();
+  await until(() => existsSync(woke) || ran.closed, "nas is asked to send the packet");
+  assert.equal(await readFile(woke, "utf8"), "wake --mac 3c:22:fb:12:34:56 --address 198.18.77.23\n");
+  // studio wakes; laptop's daemon starts and studio's links to it, which a command could borrow.
+  await devices.up(studio, ports.studio);
+  await devices.up(laptop, ports.laptop);
+  await until(async () => (await linksTo(laptop, "studio")).includes(true), "studio's daemon links to laptop's");
+  through = true;
+  await until(() => ran.stdout.includes("started") || ran.closed, "the command starts on studio");
+  // studio runs it over laptop's own connection, which the daemons' link rules never replace.
+  assert.ok((await linksTo(studio, "laptop")).includes(false), "the command used laptop's daemon's link");
+  assert.equal(await ran.exited, 0, ran.output);
   // The command's output alone on stdout, as a script reads it.
-  assert.equal(ran.stdout, "hi\n");
+  assert.equal(ran.stdout, "started\nhi\n");
   const lines = ran.stderr.trimEnd().split("\n");
   assert.equal(lines[0], "cns: studio is not answering; waking it through nas and waiting up to 30 s (--no-wake skips this)");
   assert.match(lines[1] ?? "", /^cns: studio is awake: it answered \d+ s after the wake packet$/);
   assert.equal(lines.length, 2, ran.stderr);
-  assert.equal(await readFile(woke, "utf8"), "wake --mac 3c:22:fb:12:34:56 --address 198.18.77.23\n");
 });

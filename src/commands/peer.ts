@@ -840,8 +840,10 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       // encrypted connection at the first of its addresses, or the relay, that answers as it.
       let link: DeviceLink;
       try {
-        link = await openOrWake(expect.name, (signal) => openDeviceLink(expect, identity, signal), cancelled.signal, command.wake ? { timeoutMs: command.timeoutMs } : undefined);
+        link = await openOrWake(expect.name, (signal, lend) => openDeviceLink(expect, identity, signal, undefined, { lend }), cancelled.signal, command.wake === true);
       } catch (error) {
+        // Ctrl-C or a signal stopped it, while it connected or waited for a device it woke: stop() set the exit status.
+        if (cancelled.signal.aborted) return await done;
         if (error instanceof AuthError) throw error;
         throw new Error(`Cannot connect to ${expect.name}: ${errorMessage(error)}`, { cause: error });
       }
