@@ -134,3 +134,29 @@ the file from the start over it.
   sources differ.
 - A read that hangs, as on a stalled network file system, blocks later `hashFile` calls in that
   session until it returns: the 10-minute limit and the session's end are checked between reads.
+
+## Copies for agents (copy_files)
+
+Added after this decision: the MCP tool `copy_files` (`src/mcp/server.ts`) makes the copy `cns cp
+STUDIO:PATH NAS:PATH` makes, so an agent moving a file no longer reads it into its conversation and
+writes it back.
+
+- **The same engine.** Both ends are `remoteSide`s over the call's own link: the daemon's
+  `files(id)` for `cns mcp`, the device's shell for `cns mcp DEVICE`, the gateway's link to each
+  device for a connector. Paths resolve as the other file tools resolve them. The bytes pass through
+  the process that serves MCP, never over the two devices' own pairing, and every call is checked
+  against the files grant on the device it reaches; nothing is granted. The daemon's `files(id)`
+  passes on `writeFileAt`, `hashFile` and `renameFile` for it; an older daemon is named with
+  `cns daemon restart`.
+- **What comes back.** The file count, the total size, and for up to 100 files, by path, the
+  SHA-256 each end works out with `hashFile` once the copy is done, so equal hashes show the bytes
+  match without them crossing again. A device without the feature gets `hash not available: NAME
+  runs an older cns` and is written in place, as above. Hashes that differ fail the call.
+- **No waiting for a dropped link.** A call has one link and a deadline, `timeoutMs` (5 minutes by
+  default, at most an hour). When either ends, the call fails, keeping the partial copies, which
+  calling again or `cns cp` continues; `cns cp` is what the error names for a long copy.
+- **The gateway's limit.** The gateway's Durable Object has Cloudflare's default limits, as its
+  `wrangler.toml` sets none: 30 s of CPU per request and 128 MB of memory shared by every connector.
+  It decrypts and encrypts again every byte it passes on, so `copy_files` there copies at most
+  128 MiB per call, two files at a time (`GATEWAY_COPY`): a file that would pass it is not started,
+  and the error names the `cns cp` to run instead.

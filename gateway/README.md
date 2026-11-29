@@ -157,6 +157,28 @@ owner, it can still approve connectors until its key is out of `OWNER_KEYS`: put
 without it with `npx wrangler@4.151.3 secret put OWNER_KEYS`, then list connectors with
 `cns gateway grants` and stop any it approved with `cns gateway revoke ID`.
 
+### Copying files between devices
+
+`copy_files` copies a file or folder from one device the connector reaches to another, as
+`cns cp` copies between two paired devices through the device it runs on: here each byte is
+decrypted from one device's link and encrypted again for the other's in the gateway, and
+never passes over a pairing of the two devices with each other. Both devices must grant the
+gateway `files`. The result is the file count, total size and each file's SHA-256, which
+each device works out itself.
+
+`wrangler.toml` sets no `[limits]`, so the Durable Object that runs every connector's tools
+has Cloudflare's defaults: 30 s of CPU per request (`limits.cpu_ms` can raise it to 5
+minutes), 128 MB of memory for the isolate, shared by all connectors, and no wall-clock
+limit while the client stays connected. Passing a byte on costs CPU (about 40 ms per MiB in
+Bun), so one call copies at most 128 MiB, two files at a time (`GATEWAY_COPY` in
+`object.ts`). A larger file is refused before any of it is copied, and a folder stops at the
+file that would pass the limit; both errors name the `cns cp` to run in a shell on a device
+paired with both devices instead. The tool's description states the limit too.
+
+A gateway deployed before `copy_files` lacks it, as `cns gateway status` says: redeploy it,
+then remove and add a connector again to approve it. It writes files, so `--tools read`
+leaves it out.
+
 ## Notes
 
 - cns's encryption uses libsodium.js, which compiles WebAssembly at run time, and Workers

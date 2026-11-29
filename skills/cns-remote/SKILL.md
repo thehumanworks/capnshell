@@ -205,6 +205,13 @@ If your tools include cns MCP tools (from `cns mcp` or the gateway connector), t
 same work: `list_peers`, `run_command` (120 s default deadline), `start_session`,
 `send_keys`, `read_screen`, `list_sessions`, `kill_session`, and `read_file`, `write_file`,
 `list_directory`, `glob`, which need the `files` grant. Pass `peer` when several are linked.
+To move a file or folder from one device to another, call `copy_files` (`sourcePeer`,
+`source`, `destinationPeer`, `destination`, `recursive` for a folder) rather than reading it
+with `read_file` and writing it back: it copies as `cns cp studio:PATH nas:PATH` does, the
+bytes never enter your context, and it returns the file count, total size and each file's
+SHA-256 on both devices, which match when the bytes do. It needs `files` on both. It stops
+after `timeoutMs` (5 minutes by default) and, through the gateway, at 128 MiB per call; its
+error then names the `cns cp` to run in a shell instead, which continues a file it cut short.
 `list_skills`, `read_skill` and `search_skills` work like `cns skills` (see the cns-skills
 skill). `list_secrets` and the `secrets` argument of `run_command` and `start_session` give
 a program mesh secrets by name (see the cns-secrets skill). An `env` argument appears only
