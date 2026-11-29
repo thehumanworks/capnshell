@@ -1,7 +1,7 @@
 # ADR 0018: A device's folder as a drive
 
-- Status: proposed. The owner picks how a rename reaches the device (A, B or C); a delete follows
-  the sync card's choice of `removeFile` (ADR 0017).
+- Status: accepted (option A for MOVE, chosen by the owner on 2026-11-29; DELETE refused until ADR
+  0017's removeFile is decided)
 - Date: 2026-11-29
 
 ## Problem
@@ -144,6 +144,30 @@ calls: names, link checks, cache, saves, the `._` overlay; ~250), `commands/moun
 drives real daemons with `fetch` and `curl --digest`: list, ranged read, write, safe save, rename,
 delete, mkdir, refusal after revoke, a dropped link, an older device; Finder, Explorer, GNOME Files
 and Dolphin by hand. Also CLI, completion, README, `skills/cns-remote`. B is ~60 lines less, C ~10.
+
+## As built
+
+- **Deletes wait on ADR 0017.** No `removeFile` was added: DELETE is sync's B, 403 with `cns run
+  studio -- rm -- 'PATH'` on stderr (`rm -r --` for a folder; on a Windows device `Remove-Item
+  -LiteralPath 'PATH'`, as the move's hint is `Move-Item -LiteralPath 'FROM' -Destination 'TO'`).
+  Finder's `._` and `.DS_Store` files, which live in memory, are deleted. Once ADR 0017 decides,
+  `remove()` in `src/mount.ts` calls `removeFile(root, relative)` on a device that lists it, as
+  `move()` calls `moveFile`.
+- **The challenge offers Digest alone.** Bun joins two `WWW-Authenticate` headers into one, which
+  RFC 7235 allows and some clients misread. Basic sent unasked (`curl -u`) is still taken.
+- **moveFile's names** are `/`-separated and relative to root, each checked on the device as the
+  mount checks names (`partOfPath`), so a peer's call cannot climb out with `..` or a drive letter.
+  Its refusals start with their code (`ENOTEMPTY:`, `EXDEV:`), which the mount maps to 403 and 412.
+  It also refuses a `to` that is another hard link of `from`; a rename to another case of its own
+  name, on a file system that takes the two for one, is let through.
+- **A device removed here** (`cns peer remove studio`), or another saved under its name, is looked
+  for at most once a second, at a request: the mount exits 3 even while its own link stays up.
+- **Small things.** The status line reads `(Ctrl-C stops; eject the drive first)`; a lost link says
+  `the link to studio was lost; reconnecting`, then `reconnected to studio via ...`. The mount never
+  wakes a sleeping device, as forward's first link may. GET of a folder is 200 with no body; MOVE or
+  COPY onto a folder is 403, with or without `Overwrite`.
+- **Not done here:** Finder, Explorer, GNOME Files and Dolphin by hand. Tests drive real daemons with
+  `fetch` and `curl --digest` (`src/mount-e2e.test.ts`).
 
 ## Known limits
 
