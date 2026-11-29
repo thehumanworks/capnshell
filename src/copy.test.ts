@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -206,6 +206,22 @@ test("a source that changed while the link was down is copied again from the sta
   try { await copy(localSide(), source, to, "big.bin", { progress }); } finally { to.close(); }
   assert.deepEqual(await readFile(path.join(home, "big.bin")), bytes);
   assert.deepEqual(device.calls.filter((call) => call.call === "writeFileAt" && call.link === 2)[0], { link: 2, call: "writeFileAt", file: path.join(home, "big.bin"), offset: 0, truncate: true });
+  assert.deepEqual(seen.kept, [-4 * MiB]);
+});
+
+test("a destination that lost what it held while the link was down is written again from the start", async () => {
+  const here = await folder();
+  const home = await folder();
+  const source = path.join(here, "big.bin");
+  const bytes = randomBytes(9 * MiB);
+  await writeFile(source, bytes);
+  const copied = path.join(home, "big.bin");
+  const device = studio(home, { dropAt: [1], onConnect: () => truncate(copied, MiB) });
+  const to = await relinkingSide("studio", device.connect, device.relink);
+  const { seen, progress } = recorder();
+  try { await copy(localSide(), source, to, "big.bin", { progress }); } finally { to.close(); }
+  assert.deepEqual(await readFile(copied), bytes);
+  assert.deepEqual(device.calls.filter((call) => call.call === "writeFileAt" && call.link === 2)[0]?.offset, 0);
   assert.deepEqual(seen.kept, [-4 * MiB]);
 });
 
