@@ -274,13 +274,16 @@ function link(fails: number, failure: (attempt: number) => unknown = () => new E
   return target;
 }
 
-/** openOrWake as cns run, cp, shell and forward call it, keeping what it says; null `wake` is --no-wake. */
+/** openOrWake as cns run, cp, shell and forward call it, keeping what it says, on stderr too; null `wake` is --no-wake. */
 async function opening(name: string, target: ReturnType<typeof link>, reach: Reach, wake: WakeOnUse | null = {}, signal = new AbortController().signal) {
   const lines: string[] = [];
   // The same object each time, as it holds whether the command woke a device already.
   const options = wake ? Object.assign(wake, { waitMs: 3000, here: () => [], reach, ...wake, say: (line: string) => lines.push(line) }) : undefined;
+  const write = process.stderr.write;
+  process.stderr.write = ((text: string) => lines.push(text) > 0) as typeof write;
   try { return { value: await openOrWake(name, () => target.open(), signal, options), lines }; }
   catch (error) { return { error, lines }; }
+  finally { process.stderr.write = write; }
 }
 
 test("a command that finds a device not answering wakes it through a device on its network, as cns wake does, and opens its link once it answers", async (t) => {
