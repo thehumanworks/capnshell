@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { generateIdentity } from "./identity.js";
-import { describeGrants, expandGrants, explainDenial, grantWords, findPairedPeer, getPeer, learnAddresses, listPeers, pairedPeerSchema, PEER_FIELDS, PRESETS, resolvePeer, savePairedPeer, UnreadablePeer, updatePairedPeer } from "./peers.js";
+import { describeGrants, expandGrants, explainDenial, grantsSchema, grantWords, findPairedPeer, getPeer, heldGrantsSchema, learnAddresses, listPeers, pairedPeerSchema, PEER_FIELDS, permissionsOf, PRESETS, resolvePeer, savePairedPeer, UnreadablePeer, updatePairedPeer } from "./peers.js";
 import { peerNames } from "./peer-files.js";
 import { CNS_VERSION } from "./version.js";
 
@@ -39,12 +39,12 @@ test("a refusal says which grant is missing and the command that adds it on the 
 });
 
 test("port words: one port each, never part of all, shown as ports, and refused where they would be sent", () => {
-  expect(expandGrants(["port:8080", "shell", "port:5432", "port:5432"], { ports: true })).toEqual(["shell", "port:5432", "port:8080"]);
-  expect(expandGrants(["all"], { ports: true }).some((grant) => grant.startsWith("port"))).toBe(false);
+  expect(expandGrants(["port:8080", "shell", "port:5432", "port:5432"], { direct: true })).toEqual(["shell", "port:5432", "port:8080"]);
+  expect(expandGrants(["all"], { direct: true }).some((grant) => grant.startsWith("port"))).toBe(false);
   // Without ports, as for a pairing, a mesh, a bot token or the gateway, a port word is refused with where to give it.
   expect(() => expandGrants(["shell", "port:5432"])).toThrow("port:5432 is given only on the device that has the port, to a device paired with it directly: cns peer grant NAME port:5432. A pairing, a mesh or a bot token cannot hold it, as a cns from before cns forward would refuse it whole; a mesh's members reach every port with shell.");
   // One port per word: no range, no list in one word, no bare ports.
-  for (const bad of ["port:0", "port:65536", "port:05432", "port:", "port:22-80", "port:5432,8080", "ports", "ports:5432"]) expect(() => expandGrants([bad], { ports: true })).toThrow();
+  for (const bad of ["port:0", "port:65536", "port:05432", "port:", "port:22-80", "port:5432,8080", "ports", "ports:5432"]) expect(() => expandGrants([bad], { direct: true })).toThrow();
   expect(describeGrants(["shell", "port:5432", "port:8080"])).toBe("shell, ports 5432, 8080");
   expect(describeGrants(["port:22"])).toBe("port 22");
   expect(grantWords(["files", "port:5432", "port:8080"])).toBe("files,port:5432,port:8080");
@@ -75,6 +75,34 @@ test.skipIf(process.platform === "win32")("a record that holds a port word needs
   // Without a port, a member is told to widen what the mesh allows, as before.
   expect(explainDenial("Permission denied: shell not granted to laptop.", "desk")).toBe("Permission denied: shell not granted to laptop. desk gives members of the mesh home what cns mesh allow set there. " +
     "To allow it, run on desk: cns mesh allow home shell,files");
+});
+
+test("the proxy word: never part of all, refused where it would be sent, and needed by the record that holds it", () => {
+  expect(expandGrants(["port:22", "proxy", "files", "proxy"], { direct: true })).toEqual(["files", "proxy", "port:22"]);
+  expect(expandGrants(["all"], { direct: true })).not.toContain("proxy");
+  expect(() => expandGrants(["files", "proxy"])).toThrow("proxy is given only on the device that has the network, to a device paired with it directly: cns peer grant NAME proxy. A pairing, a mesh or a bot token cannot hold it, as a cns from before cns proxy would refuse it whole; a mesh's members use cns proxy with shell.");
+  // The wire schema of pairings, member lists and bot tokens holds no proxy; a record does.
+  expect(grantsSchema.safeParse(["proxy"]).success).toBe(false);
+  expect(heldGrantsSchema.safeParse(["files", "proxy", "port:22"]).success).toBe(true);
+  expect(permissionsOf(["files", "proxy", "port:22"])).toEqual(["files"]);
+  expect(describeGrants(["files", "proxy"])).toBe("files, proxy");
+  expect(describeGrants(["proxy", "port:22"])).toBe("proxy, port 22");
+  expect(grantWords(["shell", "proxy", "port:22"])).toBe("shell,proxy,port:22");
+  expect(explainDenial("Permission denied: proxy not granted to laptop.", "studio"))
+    .toBe("Permission denied: proxy not granted to laptop. To allow it, run on studio: cns peer grant laptop proxy");
+});
+
+test.skipIf(process.platform === "win32")("a record that holds proxy needs it, in either direction, and a mesh member denied it is told the ways", () => {
+  savePairedPeer("studio", { publicKey: generateIdentity().publicKey, addresses: [], pairedAt: PAIRED_AT, grants: { incoming: ["files", "proxy", "port:22"], outgoing: [] } });
+  expect(JSON.parse(readRecord("studio")).needs).toEqual(["ports", "proxy"]);
+  updatePairedPeer("studio", (peer) => ({ ...peer, grants: { incoming: [], outgoing: ["proxy"] } }));
+  expect(JSON.parse(readRecord("studio")).needs).toEqual(["proxy"]);
+  expect(getPeer("studio")?.grants.outgoing).toEqual(["proxy"]);
+  updatePairedPeer("studio", (peer) => ({ ...peer, grants: { incoming: ["files"], outgoing: [] } }));
+  expect(JSON.parse(readRecord("studio")).needs).toBeUndefined();
+  savePairedPeer("desk", { publicKey: generateIdentity().publicKey, addresses: [], pairedAt: PAIRED_AT, grants: { incoming: [], outgoing: ["files"] }, mesh: "home" });
+  expect(explainDenial("Permission denied: proxy not granted to laptop.", "desk")).toBe("Permission denied: proxy not granted to laptop. desk gives members of the mesh home no proxy. " +
+    "To allow it, pair the two devices directly and run on desk: cns peer grant laptop proxy; or run on desk: cns mesh allow home shell,files, which allows cns proxy too");
 });
 
 test.skipIf(process.platform === "win32")("paired devices are saved under a name and keyed by identity", () => {
