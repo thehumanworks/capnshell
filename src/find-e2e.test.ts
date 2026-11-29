@@ -40,7 +40,6 @@ test("cns find lists the files named like PATTERN on each device that grants fil
   await file(studio!.dir, "report\u001b[2J.txt", "2026-09-01T10:00:00Z");
   await file(studio!.dir, ".private/report-hidden.txt", "2026-11-20T10:00:00Z");
   await file(studio!.dir, "app/node_modules/pkg/report.js", "2026-11-20T10:00:00Z");
-  await file(studio!.dir, "AppData/Local/report-cache.txt", "2026-11-20T10:00:00Z");
   await file(nas!.dir, "share/REPORT-nas.txt", "2026-11-15T10:00:00Z", "0123456789");
   // Links are neither entered nor listed: nothing outside the folder searched is reached through one.
   await file(devices.root, "outside/report-outside.txt", "2026-11-25T10:00:00Z");
@@ -73,7 +72,7 @@ test("cns find lists the files named like PATTERN on each device that grants fil
   const documents = await find("*.md", "studio", "nas", "--in", "~/Documents");
   assert.equal(documents.code, 1, "nas has no Documents folder");
   assert.match(documents.stdout, /^MODIFIED \(UTC\) {4}SIZE {2}FILE\n2026-10-01 10:00 +1 {2}studio:\S+\/Documents\/notes\/report\.md\n$/);
-  assert.match(documents.stderr, /^cns: nas: failed: ENOENT: .+\n$/);
+  assert.equal(documents.stderr, `cns: nas: failed: nas has no folder ${path.join(nas!.dir, "Documents")}. Give --in a folder it has.\n`);
 
   // --json: one object per line, as cns audit --json escapes them.
   const json = await find("Report 2026", "studio", "--json");
@@ -90,10 +89,12 @@ test("cns find lists the files named like PATTERN on each device that grants fil
 
   // At most 200 from a device, and stderr says so.
   await Promise.all(Array.from({ length: 205 }, (_, index) => file(nas!.dir, `bulk/part-${index}.dat`, "2026-01-01T00:00:00Z")));
+  // Links that match are neither listed nor counted toward the 200.
+  await Promise.all(Array.from({ length: 300 }, (_, index) => symlink(`part-${index % 205}.dat`, path.join(nas!.dir, "bulk", `part-link-${index}.dat`))));
   const bulk = await find("part-", "nas");
   assert.equal(bulk.code, 0, bulk.output);
   assert.equal(bulk.stdout.trimEnd().split("\n").length, 201);
-  assert.equal(bulk.stderr, "cns: nas: more than 200 files match; these are the first 200 found there. Give more of the name, or search one folder with --in PATH.\n");
+  assert.equal(bulk.stderr, "cns: nas: more files match there; these are the first 200 found. Give more of the name, or search one folder with --in PATH.\n");
 
   // A device that takes a connection and never answers is given up on within --timeout, and the others are listed.
   await stopDaemon(slow!.state);

@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ALL_MATCHES, DEVICE_MATCHES, namePattern, report, type Match, type Searched } from "./find.js";
+import type { RpcStub } from "capnweb";
+import { AuthError } from "../auth.js";
+import { errorMessage } from "../errors.js";
+import { MAX_TIMEOUT_MS, type ShellApi } from "../shell.js";
+import { ALL_MATCHES, DEVICE_MATCHES, find, leftOut, namePattern, report, searchFailure, searchOn, type Link, type Match, type Searched } from "./find.js";
 
-const matches = (pattern: string, path: string) => new Bun.Glob(namePattern(pattern)).match(path);
+/** Whether the device's glob matches `path`, below the folder searched, and the name in it matches too, as cns find checks it. */
+const matches = (pattern: string, path: string) => {
+  const { glob, named } = namePattern(pattern);
+  return new Bun.Glob(glob).match(path) && named(path.split("/").at(-1)!);
+};
 
 test("PATTERN matches a file's name in any folder below, in either case, and a plain word anywhere in the name", () => {
   for (const path of ["report.pdf", "a/b/Report.PDF", "notes/my-REPORT-2026.txt"]) assert.ok(matches("report", path), path);
@@ -30,6 +38,107 @@ test("PATTERN holds no folder, so it cannot reach outside the folder searched", 
   assert.ok(!matches("a**b", "a/x/b"), "** within a name is one name's *");
   assert.throws(() => namePattern(""), /Give part of the file's name/);
   assert.throws(() => namePattern("a".repeat(300)), /PATTERN is too long/);
+  // A [...] can match the separator in the device's glob; the name must match on its own too.
+  for (const pattern of ["Doc[!x]*", "Doc[%-0]*"]) {
+    assert.ok(new Bun.Glob(namePattern(pattern).glob).match("Doc/report.pdf"), "the device's glob alone lets it through");
+    assert.ok(!matches(pattern, "Doc/report.pdf"), pattern);
+    assert.ok(matches(pattern, "a/Docs.txt") || pattern === "Doc[%-0]*", pattern);
+  }
+});
+
+test("an accented letter matches whether the name holds it as one character or as a letter and its accent, as a Mac may", () => {
+  const composed = "caf\u00e9.txt";
+  const decomposed = "cafe\u0301.txt";
+  for (const pattern of ["caf\u00e9", "cafe\u0301", "CAF\u00c9", "*\u00e9.txt"]) {
+    for (const name of [composed, decomposed, decomposed.toUpperCase()]) assert.ok(matches(pattern, `docs/${name}`), `${JSON.stringify(pattern)} ${JSON.stringify(name)}`);
+  }
+  assert.ok(!matches("caf\u00e9", "docs/cafe.txt"), "a letter without its accent is another letter");
+});
+
+test("a home's app data is left out where it is the folder searched: Library on a Mac, AppData on Windows", () => {
+  const skipped = ["**/.*/**", "**/node_modules/**"];
+  assert.deepEqual(leftOut({ platform: "darwin", cwd: "/Users/me" }, "/Users/me"), [...skipped, "Library/**"]);
+  assert.deepEqual(leftOut({ platform: "win32", cwd: "C:\\Users\\me" }, "C:\\Users\\me"), [...skipped, "AppData/**"]);
+  assert.deepEqual(leftOut({ platform: "linux", cwd: "/home/me" }, "/home/me"), skipped);
+  // --in names another folder: its own Library is searched, and --in Library searches a Mac's.
+  assert.deepEqual(leftOut({ platform: "darwin", cwd: "/Users/me" }, "/Users/me/Library"), skipped);
+  assert.deepEqual(leftOut({ platform: "darwin", cwd: "/Users/me" }, "/Users/me/Projects"), skipped);
+});
+
+const studio = { name: "studio", publicKey: "key", outgoing: [], addresses: [] };
+const never = new Promise<never>(() => {});
+/** A device's link as cns find uses it, whose glob and stat answer as given, recording what it was asked and whether it was closed. */
+function fakeLink({ platform = "darwin", glob, stat }: { platform?: string; glob: (pattern: string, folder: string) => Promise<string[]>; stat?: (file: string) => Promise<object> }) {
+  const asked = { closed: false, folder: "", ignore: [] as string[], limit: 0 };
+  const remote = {
+    info: async () => ({ platform, name: "studio", shell: "Bash", hostname: "studio", cwd: "/Users/me", pid: 1 }),
+    glob: (pattern: string, folder: string, options: { ignore: string[]; limit: number }) => {
+      Object.assign(asked, { folder, ignore: options.ignore, limit: options.limit });
+      return glob(pattern, folder);
+    },
+    stat: stat ?? (async () => ({ kind: "file", symlink: false, size: 1, mtimeMs: 0, mode: 0o644 })),
+    [Symbol.dispose]() {},
+  };
+  const link: Link = { remote: remote as unknown as RpcStub<ShellApi>, close: () => { asked.closed = true; } };
+  return { open: async () => link, asked };
+}
+
+test("a device that is reached but does not answer in time is given up on, with what to run, and its link is closed", async () => {
+  const { open, asked } = fakeLink({ glob: () => never });
+  const started = Date.now();
+  const result = await searchOn(studio, open, namePattern("report"), "~", 300);
+  assert.ok(Date.now() - started < 2000, `within the limit: ${Date.now() - started} ms`);
+  assert.deepEqual(result, { device: "studio", state: "failed", reason: "no answer within 300 ms. Search one folder with --in PATH, or wait longer with --timeout 30000." });
+  assert.equal(asked.closed, true, "closing the link ends the walk on the device");
+  // One that is not reached in time is unreachable.
+  const unreached = await searchOn(studio, () => never, namePattern("report"), "~", 1000);
+  assert.deepEqual(unreached, { device: "studio", state: "unreachable", reason: "no answer within 1 second" });
+});
+
+test("a device's matches leave out links, and names a [...] let through, without counting them, and its home's Library", async () => {
+  const links = Array.from({ length: 300 }, (_, index) => `/Users/me/link-${index}.txt`);
+  const files = Array.from({ length: DEVICE_MATCHES + 5 }, (_, index) => `/Users/me/file-${index}.txt`);
+  const { open, asked } = fakeLink({
+    glob: async () => ["/Users/me/Doc/x.pdf", ...links, ...files],
+    stat: async (file) => ({ kind: "file", symlink: file.includes("link-"), size: 1, mtimeMs: 0, mode: 0o644 }),
+  });
+  const result = await searchOn(studio, open, namePattern("[!x]*"), "~", 5000);
+  assert.equal(result.state, "found");
+  if (result.state !== "found") return;
+  assert.deepEqual(result.matches.map((match) => match.path), files.slice(0, DEVICE_MATCHES));
+  assert.equal(result.cut, true);
+  assert.deepEqual([asked.folder, asked.ignore.at(-1), asked.closed], ["/Users/me", "Library/**", true]);
+  // Fewer files than that, and nothing more found: not cut.
+  const few = fakeLink({ glob: async () => files.slice(0, 3) });
+  assert.deepEqual(await searchOn(studio, few.open, namePattern("file"), "Documents", 5000),
+    { device: "studio", state: "found", matches: files.slice(0, 3).map((path) => ({ device: "studio", path, size: 1, mtimeMs: 0 })), cut: false });
+  assert.deepEqual([few.asked.folder, few.asked.ignore.includes("Library/**")], ["/Users/me/Documents", false]);
+});
+
+test("each way a search can fail says what to run next", async () => {
+  const failed = async (error: Error) => {
+    const { open } = fakeLink({ glob: async () => { throw error; } });
+    return await searchOn(studio, open, namePattern("report"), "Documents", 5000);
+  };
+  const reason = async (error: Error) => {
+    const result = await failed(error);
+    assert.equal(result.state, "failed");
+    return result.state === "failed" ? result.reason : "";
+  };
+  assert.equal(await reason(new Error("ENOENT: no such file or directory, scandir '/Users/me/Documents'")), "studio has no folder /Users/me/Documents. Give --in a folder it has.");
+  assert.equal(await reason(new Error("ENOTDIR: not a directory, scandir '/Users/me/Documents'")), "studio has no folder /Users/me/Documents. Give --in a folder it has.");
+  assert.equal(await reason(new Error("EACCES: permission denied, scandir '/Users/me/Documents'")), "studio does not let cns read the folder /Users/me/Documents. Give --in a folder it can read.");
+  assert.equal(await reason(new Error("The search stopped after looking at 1000000 entries under /Users/me: search a smaller folder, or leave large ones out.")),
+    "the search there looked at too many files and stopped. Search one folder with --in PATH.");
+  assert.equal(await reason(new Error("'glob' is not a function")), "studio runs a cns too old to search. Run cns upgrade studio.");
+  assert.equal(await reason(new Error("RPC session was shut down by disposing the main stub")), "RPC session was shut down by disposing the main stub. Run cns doctor studio to see why.");
+  // A refusal, there or before anything was asked, says what to grant; one not reached says what it was.
+  assert.deepEqual(await failed(new Error("Permission denied: files not granted to laptop.")), { device: "studio", state: "refused", reason: "Permission denied: files not granted to laptop. To allow it, run on studio: cns peer grant laptop files" });
+  assert.deepEqual(searchFailure("studio", new AuthError("not-paired", "studio no longer accepts this device."), { linked: false, folder: "~" }),
+    { device: "studio", state: "refused", reason: "studio no longer accepts this device." });
+  assert.deepEqual(searchFailure("studio", new Error("Connection refused"), { linked: false, folder: "~" }), { device: "studio", state: "unreachable", reason: "Connection refused" });
+  // --timeout 0 names the option.
+  await assert.rejects(find("report", [], { timeout: "0" }), (error) => errorMessage(error) === `--timeout takes milliseconds, from 1 to ${MAX_TIMEOUT_MS}.`);
 });
 
 const at = (iso: string) => Date.parse(iso);
@@ -73,7 +182,7 @@ test("each device that refused, was not reached or not asked gets a line saying 
   ], { pattern: "x", skipped: ["tv"] });
   assert.equal(stdout, "MODIFIED (UTC)    SIZE  FILE\n1970-01-01 00:00     1  studio:/x\n");
   assert.equal(stderr, [
-    `cns: studio: more than ${DEVICE_MATCHES} files match; these are the first ${DEVICE_MATCHES} found there. Give more of the name, or search one folder with --in PATH.`,
+    "cns: studio: more files match there; these are the first 1 found. Give more of the name, or search one folder with --in PATH.",
     "cns: phone: refused: Permission denied: files not granted to laptop. To allow it, run on phone: cns peer grant laptop files",
     "cns: gone: unreachable: no answer within 10 seconds. Run cns doctor gone to see why.",
     "cns: slow: failed: no answer within 10 seconds. Search one folder with --in PATH, or wait longer with --timeout 30000.",
