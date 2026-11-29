@@ -38,6 +38,12 @@ export function createCli(): Command {
       delete process.env.CNS_TOKEN;
     });
   addPeerCommands(program, async (config) => {
+    // --when-online and --at: the local daemon keeps the command and runs it later; nothing connects now.
+    if (config.queue) {
+      const { queueRun } = await import("./commands/queue-cli.js");
+      process.exitCode = await queueRun(config);
+      return;
+    }
     // --secret: read and open the secrets here, before anything connects. They travel as the
     // program's environment in the command's options, never in the command's text.
     if (config.secrets) {
@@ -478,6 +484,29 @@ export function createCli(): Command {
       "Or as it is written there, until Ctrl-C: cns run studio -- cns audit --follow",
     ].join("\n"))
     .action(async (options) => { const { audit } = await import("./commands/audit-cli.js"); await audit(options); });
+  const queue = program.command("queue")
+    .description("List the commands cns run --when-online and --at queued on this device's daemon, and how each ended; or cancel one")
+    .addHelpText("after", "\ncns queue lists them, and cns queue ID shows one with its output, as cns queue list does (see its --help).");
+  queue.command("list", { isDefault: true })
+    .description("List queued commands, waiting and finished; with an ID, show that one with its output")
+    .argument("[id]", "A queued command's ID, as cns run printed it")
+    .option("-S, --state <path>", "Local daemon state file")
+    .addHelpText("after", [
+      "",
+      "This device's daemon (cns up) keeps the commands that cns run --when-online and --at queue, in",
+      "~/.cns/queue, and runs each once its link to the device is up and its time has come, one at a",
+      "time per device, as the device's grants are then. STATUS is waiting, running, exit N, timed out,",
+      "failed (the device refused it), interrupted (the link or this daemon stopped while it ran; it is",
+      "never run twice) or cancelled (also when the device was removed, or paired again as another",
+      "device). The last 64 KiB of each stream is kept. At most 100 wait at once; finished ones are",
+      "kept for 7 days, at most 100. cns queue ID shows that one too.",
+    ].join("\n"))
+    .action(async (id: string | undefined, options: { state?: string }) => { const { queueList } = await import("./commands/queue-cli.js"); await queueList(id, options); });
+  queue.command("cancel")
+    .description("Cancel a queued command; one that is running is ended on its device")
+    .argument("<id>", "The queued command's ID, as cns run printed it")
+    .option("-S, --state <path>", "Local daemon state file")
+    .action(async (id: string, options: { state?: string }) => { const { queueCancel } = await import("./commands/queue-cli.js"); await queueCancel(id, options); });
   program.command("status")
     .description("Show this device's identity, its daemon and its links")
     .option("-j, --json", "Print the status as JSON")

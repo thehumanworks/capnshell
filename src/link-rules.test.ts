@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AuthCode } from "./auth.js";
-import { afterDialFailure, DIAL_RACE_MS, dialTurn, keepsOutbound, onDialed, onInbound, redialDelay, UPGRADE_AFTER_MS, worthDialing, type HeldLink } from "./link-rules.js";
+import { CONNECT_MS } from "./connect.js";
+import { afterDialFailure, DIAL_RACE_MS, dialTurn, keepsOutbound, onDialed, onInbound, REDIAL_MAX_MS, redialDelay, settledAt, UPGRADE_AFTER_MS, worthDialing, type HeldLink } from "./link-rules.js";
+import { HANDSHAKE_MS } from "./secure.js";
 import { relayEndpoint } from "./relay-hub.js";
 
 const RELAY = "wss://relay.example/relay";
@@ -12,6 +14,14 @@ const VIA_RELAY = relayEndpoint(RELAY, "dial", LARGE);
 const NOW = 1_000_000;
 
 const link = (outbound: boolean, via: "direct" | "relay", age: number): HeldLink => ({ outbound, via, since: NOW - age });
+
+test("a link settles once a dial begun just before it has opened or failed, and a relayed one once the first try at a direct link has", () => {
+  const settles = (via: "direct" | "relay") => settledAt({ outbound: false, via, since: NOW }) - NOW;
+  // A dial of this daemon's that opens late replaces the link however old it is, if this side's key is the smaller.
+  assert.equal(onDialed({ outbound: false, via: "direct", since: NOW - 60_000 }, false, true), "replace");
+  assert.ok(settles("direct") >= CONNECT_MS + HANDSHAKE_MS, `${settles("direct")} ms`);
+  assert.ok(settles("relay") >= UPGRADE_AFTER_MS + REDIAL_MAX_MS + CONNECT_MS + HANDSHAKE_MS, `${settles("relay")} ms`);
+});
 
 test("redials wait 1 s, doubling to at most 30 s", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 50].map(redialDelay), [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
