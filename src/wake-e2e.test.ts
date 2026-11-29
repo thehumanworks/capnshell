@@ -127,3 +127,34 @@ test("cns cp from a device that answers to one that does not wakes the one that 
   assert.equal(lines[0], "cns: studio is not answering; waking it through nas and waiting up to 30 s (--no-wake skips this)");
   assert.match(lines[1] ?? "", /^cns: studio is awake: it answered \d+ s after the wake packet$/);
 });
+
+test("cns forward wakes a device that does not answer through a paired device on its network, and carries connections once it answers", { skip: !posix, timeout: 120_000 }, async (t) => {
+  const { devices, laptop, studio, ports, woke, letThrough } = await sleepingStudio(t, "cns-wake-forward-e2e-");
+  // The port on studio: here, as all test devices are, it echoes what it reads.
+  const echo = net.createServer((socket) => { socket.on("error", () => {}); socket.pipe(socket); });
+  await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+  t.after(() => { echo.close(); });
+  const port = (echo.address() as net.AddressInfo).port;
+  const local = await unusedPort("127.0.0.1");
+  const forwarding = launchCli(t, ["forward", "studio", String(port), "--local", local], { env: laptop.env });
+  forwarding.child.stdin.end();
+  await until(() => existsSync(woke) || forwarding.closed, "nas is asked to send the packet");
+  assert.equal(await readFile(woke, "utf8"), "wake --mac 3c:22:fb:12:34:56 --address 198.18.77.23\n");
+  await devices.up(studio, ports.studio);
+  letThrough();
+  await until(() => forwarding.stderr.includes("forwarding 127.0.0.1:") || forwarding.closed, "the forward reaches studio");
+  const answer = await new Promise<string>((resolve, reject) => {
+    let got = "";
+    const socket = net.connect(Number(local), "127.0.0.1", () => socket.end("ping"));
+    socket.on("data", (chunk) => { got += chunk; });
+    socket.on("end", () => resolve(got));
+    socket.on("error", reject);
+  });
+  assert.equal(answer, "ping");
+  forwarding.child.kill("SIGINT");
+  assert.equal(await forwarding.exited, 130, forwarding.output);
+  const lines = forwarding.stderr.trimEnd().split("\n");
+  assert.equal(lines[0], "cns: studio is not answering; waking it through nas and waiting up to 30 s (--no-wake skips this)");
+  assert.match(lines[1] ?? "", /^cns: studio is awake: it answered \d+ s after the wake packet$/);
+  assert.equal(lines[2], `cns: forwarding 127.0.0.1:${local} to localhost:${port} on studio, via a direct link (Ctrl-C stops)`);
+});
