@@ -114,10 +114,14 @@ export class KeptForwards {
   /** cns forward --keep and --stop, one at a time. */
   #queue: Promise<unknown> = Promise.resolve();
   #closed = false;
+  /** Whether start() read the file: until then nothing is written, so that a call that comes first cannot save part of the forwards over it. */
+  #started = false;
   constructor(host: KeptHost) { this.#host = host; }
 
-  /** Start each saved forward; one whose device is no longer paired here as itself is dropped, and the log says so. */
+  /** Start each saved forward, once; one whose device is no longer paired here as itself is dropped, and the log says so. */
   start(): void {
+    if (this.#started) return;
+    this.#started = true;
     let saved: Kept[];
     try {
       const text = readPrivateFile(this.#host.file, "The kept forwards' file", MAX_FILE_BYTES);
@@ -201,6 +205,7 @@ export class KeptForwards {
   }
 
   #readable(): void {
+    if (!this.#started) throw new Error("This device's daemon is still starting. Run this again in a moment.");
     if (this.#unreadable === undefined) return;
     throw new Error(`This device's daemon cannot read its kept forwards from ${this.#host.file} (${this.#unreadable}). Fix or remove that file, then restart the daemon: cns daemon restart.`);
   }
@@ -248,9 +253,11 @@ export class KeptForwards {
     const name = typeof device === "string" ? device : "";
     const number = portSchema.safeParse(port);
     if (!peerNamePattern.test(name) || !number.success) throw new TypeError("forwardStop takes a device's name and a port.");
-    // By the name it was kept under, or the device's name here now.
+    // By the device's name here now, else by the name it was kept under: after a rename, another
+    // device can have that name now, and its own forward to the port is the one meant.
     const named = (kept: Kept) => { try { return this.#host.paired(kept.publicKey)?.name === name; } catch { return false; } };
-    const running = [...this.#running.values()].find((each) => each.saved && each.kept.port === number.data && (each.kept.device === name || named(each.kept)));
+    const kept = [...this.#running.values()].filter((each) => each.saved && each.kept.port === number.data);
+    const running = kept.find((each) => named(each.kept)) ?? kept.find((each) => each.kept.device === name);
     if (!running) throw new Error(`No forward to port ${number.data} on ${printable(name)} is kept here. cns forward --list shows those that are.`);
     // Out of the file first: one that cannot be taken out stays kept, and running.
     this.#running.delete(running.kept.local);
@@ -382,7 +389,8 @@ export class KeptForwards {
 
   /** Write every saved forward to the file, whole or not at all. */
   #write(): void {
-    const forwards = [...this.#running.values()].filter((running) => running.saved).map((running) => running.kept).sort((a, b) => a.local - b.local);
+    if (!this.#started) throw new Error("The kept forwards were not read yet.");
+    const forwards =[...this.#running.values()].filter((running) => running.saved).map((running) => running.kept).sort((a, b) => a.local - b.local);
     writeAtomically(this.#host.file, JSON.stringify(fileSchema.parse({ version: 1, forwards }), null, 2) + "\n");
   }
 }

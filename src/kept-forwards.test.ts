@@ -83,22 +83,26 @@ function fakeDevice(t: TestContext, grants: string[], shell?: RpcTarget) {
     back() { online = true; },
   };
 }
+type FakeDevice = ReturnType<typeof fakeDevice>;
 
-/** A daemon's kept forwards, with its own file, the device paired while `paired` holds, and its log. */
-async function keeper(t: TestContext, device: ReturnType<typeof fakeDevice>, dir?: string) {
+/** A daemon's kept forwards, with its own file, the devices paired while `paired` holds, and its log; started, unless `start` is false. */
+async function keeper(t: TestContext, given: FakeDevice | FakeDevice[], dir?: string, { start = true } = {}) {
   const directory = dir ?? await mkdtemp(path.join(os.tmpdir(), "cns-kept-"));
   if (!dir) t.after(() => rm(directory, { recursive: true, force: true }));
   const log: string[] = [];
   const pairing: { paired: boolean; refused?: string } = { paired: true };
+  const devices = [given].flat();
+  const of = (publicKey: string) => devices.find((device) => device.publicKey === publicKey);
   const forwards = new KeptForwards({
     file: keptForwardsFile(path.join(directory, "daemon.json")),
-    paired: (publicKey) => pairing.paired && publicKey === device.publicKey ? device.device : undefined,
-    online: () => device.online,
+    paired: (publicKey) => pairing.paired ? of(publicKey)?.device : undefined,
+    online: (publicKey) => of(publicKey)?.online ?? false,
     refused: () => pairing.refused,
-    standing: () => device.standing(),
+    standing: (publicKey) => of(publicKey)?.standing(),
     say: (message) => log.push(message),
   });
   t.after(() => forwards.close());
+  if (start) forwards.start();
   return { forwards, log, pairing, directory, file: keptForwardsFile(path.join(directory, "daemon.json")) };
 }
 const stateOf = (forwards: KeptForwards, local: number): KeptForward | undefined => forwards.list().find((each) => each.local === local);
@@ -194,7 +198,6 @@ test("a kept forward waits for the link, comes back with it, survives a restart 
   await first.forwards.close();
   assert.equal(await echoed(local, "x"), "closed");
   const second = await keeper(t, device, first.directory);
-  second.forwards.start();
   await until(() => stateOf(second.forwards, local)?.state === "listening", "listening after a restart");
   assert.equal(await echoed(local, "again"), "again");
 
@@ -203,7 +206,6 @@ test("a kept forward waits for the link, comes back with it, survives a restart 
   const squatter = net.createServer().listen(local, "127.0.0.1");
   await once(squatter, "listening");
   const third = await keeper(t, device, first.directory);
-  third.forwards.start();
   await until(() => stateOf(third.forwards, local)?.state === "error", "the port in use in --list");
   assert.match((stateOf(third.forwards, local) as { why: string }).why,
     new RegExp(`^Port ${local} is in use on this device\\. Pick another: cns forward --stop studio ${port}, then cns forward studio ${port} --local \\d+ --keep\\. It tries again, at most 15 seconds apart, meanwhile\\.$`));
@@ -247,7 +249,7 @@ test("a device removed here, or paired again as another, stops its forwards, whi
   assert.ok("kept" in await forwards.keep({ publicKey: device.publicKey, port, local }));
   await forwards.close();
   pairing.paired = false;
-  const later = await keeper(t, device, directory);
+  const later = await keeper(t, device, directory, { start: false });
   later.pairing.paired = false;
   later.forwards.start();
   assert.deepEqual(later.forwards.list(), []);
@@ -292,7 +294,7 @@ test("a device's words reach the daemon's log, --list and --keep without control
 
 test("a file that cannot be read starts nothing, is never written over, and says what to do", { skip: !posix }, async (t) => {
   const device = fakeDevice(t, ["shell"]);
-  const { forwards, log, file } = await keeper(t, device);
+  const { forwards, log, file } = await keeper(t, device, undefined, { start: false });
   await writeFile(file, "{ not json", { mode: 0o600 });
   forwards.start();
   assert.match(log.join("\n"), /Kept forwards: cannot read .*daemon-forwards\.json .*Fix or remove that file, then restart the daemon: cns daemon restart\./);
@@ -300,14 +302,55 @@ test("a file that cannot be read starts nothing, is never written over, and says
   assert.throws(() => forwards.list(), /cannot read its kept forwards/);
   assert.equal(await readFile(file, "utf8"), "{ not json");
   // Nor one that others may read.
-  const { forwards: loose, log: looseLog, file: looseFile } = await keeper(t, device);
+  const { forwards: loose, log: looseLog, file: looseFile } = await keeper(t, device, undefined, { start: false });
   await writeFile(looseFile, JSON.stringify({ version: 1, forwards: [] }), { mode: 0o644 });
   loose.start();
   assert.match(looseLog.join("\n"), /must be a private file owned by your user/);
   // Nor one larger than cns writes, which is not read at all: here, valid JSON padded past 64 KiB.
-  const { forwards: large, log: largeLog, file: largeFile } = await keeper(t, device);
+  const { forwards: large, log: largeLog, file: largeFile } = await keeper(t, device, undefined, { start: false });
   await writeFile(largeFile, JSON.stringify({ version: 1, forwards: [] }) + " ".repeat(65536), { mode: 0o600 });
   large.start();
   assert.match(largeLog.join("\n"), /The kept forwards' file holds \d+ bytes, more than the 65536 cns writes there at most: .*Fix or remove that file, then restart the daemon: cns daemon restart\./);
   assert.throws(() => large.list(), /cannot read its kept forwards/);
+});
+
+test("a call that comes before the daemon has read its kept forwards changes nothing, and says to run it again", async (t) => {
+  const device = fakeDevice(t, ["shell"]);
+  const port = await echoService(t);
+  const local = await free();
+  const first = await keeper(t, device);
+  assert.ok("kept" in await first.forwards.keep({ publicKey: device.publicKey, port, local }));
+  await first.forwards.close();
+  const saved = await readFile(first.file, "utf8");
+  const next = await keeper(t, device, first.directory, { start: false });
+  const other = await free();
+  const starting = /This device's daemon is still starting\. Run this again in a moment\./;
+  await assert.rejects(next.forwards.keep({ publicKey: device.publicKey, port: port === 65535 ? 1 : port + 1, local: other }), starting);
+  assert.throws(() => next.forwards.list(), starting);
+  await assert.rejects(next.forwards.stop("studio", port), starting);
+  assert.equal(await readFile(first.file, "utf8"), saved);
+  assert.equal(await echoed(other, "x"), "closed");
+  next.forwards.start();
+  await until(() => stateOf(next.forwards, local)?.state === "listening", "the saved forward, once started");
+  assert.equal(next.forwards.list().length, 1);
+});
+
+test("--stop takes the device's name here now before the name a forward was kept under", async (t) => {
+  const renamed = fakeDevice(t, ["shell"]);
+  const now = fakeDevice(t, ["shell"]);
+  const { forwards } = await keeper(t, [renamed, now]);
+  const port = await echoService(t);
+  const [first, second] = [await free(), await free()];
+  // Kept as studio, then renamed mac, and another device paired as studio, with its own forward to the port.
+  assert.ok("kept" in await forwards.keep({ publicKey: renamed.publicKey, port, local: first }));
+  renamed.device.name = "mac";
+  assert.ok("kept" in await forwards.keep({ publicKey: now.publicKey, port, local: second }));
+  assert.deepEqual(forwards.list().map((each) => [each.device, each.local]), [["studio", first], ["studio", second]].sort((a, b) => Number(a[1]) - Number(b[1])));
+  assert.equal((await forwards.stop("studio", port)).local, second);
+  assert.deepEqual(forwards.list().map((each) => each.local), [first]);
+  // The renamed one, by its name now, and still by the one it was kept under.
+  assert.equal((await forwards.stop("mac", port)).local, first);
+  assert.ok("kept" in await forwards.keep({ publicKey: renamed.publicKey, port, local: first }));
+  renamed.device.name = "laptop2";
+  assert.equal((await forwards.stop("mac", port)).local, first);
 });
