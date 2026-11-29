@@ -30,6 +30,7 @@ import { holderDirectory, HOLDERS, socketsTooLong } from "../held-sessions.js";
 import { knownLatestRelease } from "../releases.js";
 import { describeService, installService, installedService, installedServiceRuns, lingering, registeredTask, runTask, startInstalledService, serviceEnvironment, serviceFailed, serviceFile, serviceKind, serviceLog, serviceName, serviceOverrides, SETTING_VARIABLES, startService, TaskGone, taskGone, taskName, uninstallService, type ServiceKind } from "../service.js";
 import { windowsUserSid } from "../config.js";
+import { builtInRelayHint, checkWorkers, usesGateway } from "../worker-versions.js";
 
 /** How long the invited device waits for the inviting person to decide. */
 const PROPOSAL_WAIT_MS = 10 * 60 * 1000;
@@ -796,9 +797,19 @@ function cnsOnPath(): string[] {
   });
 }
 
+/** The gateway cns gateway uses (CNS_GATEWAY, else the default one), or why CNS_GATEWAY is no gateway address. Loaded only for a device that uses a gateway. */
+async function gatewayAddress(): Promise<string | Error> {
+  const { gatewayUrl } = await import("./gateway.js");
+  try { return gatewayUrl({}); } catch (error) { return error instanceof Error ? error : new Error(String(error)); }
+}
+
 /** `cns doctor` with no name: whether paired devices can reach this device, and from where; with --fix, also the safe fixes. */
 async function doctorSelf(options: DoctorOptions): Promise<void> {
   const state = daemonStatePath(options.state);
+  const relay = builtInRelay();
+  const peers = listPeers();
+  // Asked first, so that their one GET each runs while the daemon is asked; the gateway only when this device uses one.
+  const workers = checkWorkers({ relay, gateway: usesGateway(peers) ? await gatewayAddress() : undefined });
   let identity: SelfFacts["identity"];
   try {
     const loaded = loadIdentity();
@@ -821,7 +832,6 @@ async function doctorSelf(options: DoctorOptions): Promise<void> {
     }
   }
   const installed = installedService(state);
-  const relay = builtInRelay();
   if (control) {
     try {
       const info = await control.remote.status();
@@ -848,8 +858,8 @@ async function doctorSelf(options: DoctorOptions): Promise<void> {
     } finally { control.close(); }
   }
   const { report, lines, exitCode } = selfCheck({
-    identity, identityPath: identityPath(), self: { version: CNS_VERSION, executable: selfPath() }, daemon, paired: listPeers().length, ...relay ? { relay } : {},
-    ...installed?.kind === "systemd" ? { lingering: lingering() } : {}, onPath: cnsOnPath(),
+    identity, identityPath: identityPath(), self: { version: CNS_VERSION, executable: selfPath() }, daemon, paired: peers.length, ...relay ? { relay } : {},
+    ...installed?.kind === "systemd" ? { lingering: lingering() } : {}, onPath: cnsOnPath(), workers: await workers,
   });
   if (options.json) console.log(JSON.stringify(report, null, 2));
   else console.log(lines.join("\n"));
@@ -899,6 +909,8 @@ export async function doctor(name: string | undefined, options: DoctorOptions): 
   /** The cns version the device runs, from the first address that answers; undefined for one too old to say. */
   let version: string | undefined;
   let answered = false;
+  /** How dialing through a relay failed, for builtInRelayHint. */
+  let relayFailure: { address: string; error: unknown } | undefined;
   // The saved addresses and, when none is a relay, the built-in relay, as commands dial them.
   const addresses = dialAddresses(entry, builtInRelay());
   if (!addresses.length) lines.push("  No saved address: cns peer address NAME ws://HOST:PORT adds one.");
@@ -926,10 +938,14 @@ export async function doctor(name: string | undefined, options: DoctorOptions): 
     } catch (error) {
       const detail = cancelled.signal.aborted ? "Timed out after 10 s." : printable(errorMessage(error));
       attempts.push({ address, result: error instanceof AuthError && !cancelled.signal.aborted ? error.code : "unreachable", detail });
+      if (isRelayAddress(address) && !cancelled.signal.aborted) relayFailure ??= { address, error };
     } finally { clearTimeout(timer); }
   }
   report.attempts = attempts;
   for (const attempt of attempts) lines.push(`  ${attempt.address}${isRelayAddress(attempt.address) ? (entry.addresses.includes(attempt.address) ? " [relay]" : " [built-in relay]") : ""}: ${attempt.result}${attempt.detail ? ` (${attempt.detail})` : ""}`);
+  // A relay that answers 404 or closes the link may be one deployed before what this cns needs.
+  const relayHint = relayFailure && await builtInRelayHint(relayFailure.error, [relayFailure.address]);
+  if (relayHint) { report.relayAdvice = relayHint; lines.push(`  ${relayHint}`); }
   if (answered) {
     report.version = version ?? null;
     const order = versionOrder(version);
