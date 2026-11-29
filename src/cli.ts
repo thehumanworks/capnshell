@@ -4,14 +4,14 @@ if (process.argv[2] === "daemon" && process.argv[3] === "hold") {
   const { hold } = await import("./holder.js");
   await hold();
 } else {
-  const [{ CommanderError }, { createCli }, { errorMessage }, { explainDenial }] = await Promise.all([
-    import("commander"), import("./cli-program.js"), import("./errors.js"), import("./peers.js"),
+  const [{ UsageError }, { runCli }, { errorMessage }, { explainDenial }] = await Promise.all([
+    import("./cli-kit.js"), import("./cli-program.js"), import("./errors.js"), import("./peers.js"),
   ]);
   try {
-    await createCli().parseAsync(process.argv);
+    await runCli(process.argv.slice(2));
   } catch (error) {
-    if (error instanceof CommanderError) {
-      // Commander already emitted help or the parsing error.
+    if (error instanceof UsageError) {
+      // The parsing error and the help after it are already printed.
       process.exitCode = error.exitCode;
     } else {
       console.error(explainDenial(errorMessage(error)));

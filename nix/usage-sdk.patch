@@ -1,0 +1,342 @@
+Fixes to `usage generate sdk`, which usage 7.1.3 to 7.4.1 need before the client they generate
+for cns compiles and calls cns correctly. Drop this patch once a usage release has them.
+
+1. A command's class, and its Args and Flags types, are named by every word of its path, not
+   by its last word. cns has `list` under five commands, `remove` under three, and `run`,
+   `pair`, `revoke`, `status` and `stop` under two each: named by the last word, each of those
+   was declared more than once in one module, which TypeScript refuses and Python resolves to
+   the last one.
+2. Flags are passed before the positional arguments, not after them. Passed after, a flag of
+   a command whose arguments follow `--` (double_dash="required") ended up among those
+   arguments, as did any flag after an argument such as `--` itself.
+3. The `--` before double_dash="required" arguments is written only when one of them is given.
+   `cns shell DEVICE --` is not `cns shell DEVICE`: it gives an empty command.
+4. The program's stdin is closed, not a pipe that nothing writes to or closes (TypeScript), nor
+   the caller's own (Python): a command that reads its stdin to the end, as `cns run` and
+   `cns secret set` do, waited for input that the client has no way to give.
+5. The TypeScript client imports its types with `import type`, which a project with
+   verbatimModuleSyntax requires.
+
+diff --git a/lib/src/sdk/mod.rs b/lib/src/sdk/mod.rs
+index aa8621a..a1fef31 100644
+--- a/lib/src/sdk/mod.rs
++++ b/lib/src/sdk/mod.rs
+@@ -161,9 +161,19 @@ pub(crate) fn generated_header(comment_prefix: &str, source: &Option<String>) ->
+     }
+ }
+ 
+-/// Returns the PascalCase type name for a command: the command name, or the package name for root.
++/// Returns the PascalCase type name for a command: every word of its path, or the package name
++/// for root.
++///
++/// The whole path and not the command's own name, because every command's class and its
++/// `Args`/`Flags` types are declared in one module: `peer list` and `mesh list` are two
++/// commands, and naming both `List` declares one class twice.
+ pub(crate) fn command_type_name(cmd: &SpecCommand, package_name: &str) -> String {
+-    if cmd.name.is_empty() {
++    if !cmd.full_cmd.is_empty() {
++        cmd.full_cmd
++            .iter()
++            .map(|part| AsPascalCase(part).to_string())
++            .collect()
++    } else if cmd.name.is_empty() {
+         AsPascalCase(package_name).to_string()
+     } else {
+         AsPascalCase(&cmd.name).to_string()
+@@ -172,14 +182,7 @@ pub(crate) fn command_type_name(cmd: &SpecCommand, package_name: &str) -> String
+ 
+ /// A command type name qualified by its full path, for declarations emitted at module scope.
+ pub(crate) fn command_path_type_name(cmd: &SpecCommand, package_name: &str) -> String {
+-    if cmd.full_cmd.is_empty() {
+-        command_type_name(cmd, package_name)
+-    } else {
+-        cmd.full_cmd
+-            .iter()
+-            .map(|part| AsPascalCase(part).to_string())
+-            .collect()
+-    }
++    command_type_name(cmd, package_name)
+ }
+ 
+ // ---------------------------------------------------------------------------
+diff --git a/lib/src/sdk/python/mod.rs b/lib/src/sdk/python/mod.rs
+index 4702926..6d69bdd 100644
+--- a/lib/src/sdk/python/mod.rs
++++ b/lib/src/sdk/python/mod.rs
+@@ -658,8 +658,8 @@ fn render_class(
+     } else {
+         w.line("self._runner = runner");
+     }
+-    for (name, _) in &visible_subcmds {
+-        let sub_class = AsPascalCase(name).to_string();
++    for (name, subcmd) in &visible_subcmds {
++        let sub_class = command_type_name(subcmd, package_name);
+         let prop = sanitize_py_ident(name);
+         w.line(&format!("self.{prop} = {sub_class}(self._runner)"));
+     }
+@@ -756,6 +756,16 @@ fn render_class(
+         .join(", ");
+     w.line(&format!("cmd_args: list[str] = [{path}]"));
+ 
++    // Flags go before the positional args: a word after `--` is never read as a flag, and
++    // neither is one after a positional arg by a program that stops at the first.
++    if has_flags {
++        if outputs.is_empty() {
++            w.line("cmd_args.extend(self._build_flag_args(flags))");
++        } else {
++            w.line("cmd_args.extend(self._build_flag_args(flags, _omit))");
++        }
++    }
++
+     if has_args {
+         let has_required_double_dash = visible_args
+             .iter()
+@@ -793,8 +803,9 @@ fn render_class(
+         }
+ 
+         if has_required_double_dash {
+-            w.line("cmd_args.append(\"--\")");
+-            // Args after `--`: only double_dash=required args
++            // Args after `--`: only double_dash=required args. The `--` is written only when
++            // one of them is given: alone, it is not the same command line.
++            w.line("after_dash: list[str] = []");
+             for arg in &visible_args {
+                 if !matches!(arg.double_dash, SpecDoubleDashChoices::Required) {
+                     continue;
+@@ -802,32 +813,22 @@ fn render_class(
+                 let ident = sanitize_py_ident(&arg.name);
+                 if arg.var {
+                     w.line(&format!(
+-                        "if args.{ident} is not None: cmd_args.extend(args.{ident})"
++                        "if args.{ident} is not None: after_dash.extend(args.{ident})"
+                     ));
+                 } else {
+                     w.line(&format!(
+-                        "if args.{ident} is not None: cmd_args.append(str(args.{ident}))"
++                        "if args.{ident} is not None: after_dash.append(str(args.{ident}))"
+                     ));
+                 }
+             }
++            w.line("if after_dash: cmd_args.extend([\"--\", *after_dash])");
+         } else if has_automatic_double_dash {
+             w.line("# double_dash=automatic: \"--\" is implied after the first positional arg");
+         }
+     }
+ 
+-    let omit_arg = if outputs.is_empty() { "" } else { ", _omit" };
+     if outputs.is_empty() {
+-        if has_flags {
+-            w.line("flag_args = self._build_flag_args(flags)");
+-            w.line("return self._runner.run(cmd_args + flag_args)");
+-        } else {
+-            w.line("return self._runner.run(cmd_args)");
+-        }
+-    } else if has_flags {
+-        w.line(&format!(
+-            "flag_args = self._build_flag_args(flags{omit_arg})"
+-        ));
+-        w.line("return cmd_args + flag_args");
++        w.line("return self._runner.run(cmd_args)");
+     } else {
+         w.line("return cmd_args");
+     }
+@@ -978,7 +979,7 @@ fn render_class(
+         for alias in &subcmd.aliases {
+             let alias_prop = sanitize_py_ident(alias);
+             let target_prop = sanitize_py_ident(name);
+-            let sub_class = AsPascalCase(name).to_string();
++            let sub_class = command_type_name(subcmd, package_name);
+             w.line("");
+             w.line("@property");
+             w.line(&format!("def {alias_prop}(self) -> {sub_class}:"));
+@@ -995,9 +996,9 @@ fn render_class(
+     w.dedent(); // end class
+ 
+     // render subcommand classes
+-    for (name, subcmd) in &visible_subcmds {
++    for (_, subcmd) in &visible_subcmds {
+         w.line("");
+-        let sub_class = AsPascalCase(name).to_string();
++        let sub_class = command_type_name(subcmd, package_name);
+         render_class(
+             subcmd,
+             &sub_class,
+diff --git a/lib/src/sdk/python/runtime.rs b/lib/src/sdk/python/runtime.rs
+index 78a223c..b6f031b 100644
+--- a/lib/src/sdk/python/runtime.rs
++++ b/lib/src/sdk/python/runtime.rs
+@@ -123,6 +123,7 @@ class CliRunner:
+         try:
+             result = subprocess.run(
+                 [self.bin_path, *args],
++                stdin=subprocess.DEVNULL,
+                 capture_output=True,
+                 text=True,
+             )
+@@ -151,6 +152,7 @@ class CliRunner:
+         try:
+             proc = subprocess.Popen(
+                 [self.bin_path, *args],
++                stdin=subprocess.DEVNULL,
+                 stdout=subprocess.PIPE,
+                 stderr=subprocess.PIPE,
+                 text=True,
+diff --git a/lib/src/sdk/typescript/runtime.rs b/lib/src/sdk/typescript/runtime.rs
+index 908b52a..07cd49f 100644
+--- a/lib/src/sdk/typescript/runtime.rs
++++ b/lib/src/sdk/typescript/runtime.rs
+@@ -130,7 +130,7 @@ export class CliRunner {
+   async run(args: string[]): Promise<CliResult> {
+     return new Promise<CliResult>((resolve, reject) => {
+       const child: ChildProcess = spawn(this.binPath, args, {
+-        stdio: ["pipe", "pipe", "pipe"],
++        stdio: ["ignore", "pipe", "pipe"],
+       });
+       let stdout = "";
+       let stderr = "";
+@@ -174,7 +174,7 @@ export class CliRunner {
+ 
+   runJsonl<T = unknown>(args: string[]): CliStream<T> {
+     return new CliStream<T>(
+-      spawn(this.binPath, args, { stdio: ["pipe", "pipe", "pipe"] }),
++      spawn(this.binPath, args, { stdio: ["ignore", "pipe", "pipe"] }),
+       this.binPath,
+     );
+   }
+diff --git a/lib/src/sdk/typescript/wrappers.rs b/lib/src/sdk/typescript/wrappers.rs
+index e270ffe..f013d95 100644
+--- a/lib/src/sdk/typescript/wrappers.rs
++++ b/lib/src/sdk/typescript/wrappers.rs
+@@ -1,8 +1,8 @@
+ use crate::case::{AsLowerCamelCase, AsPascalCase};
+ 
+ use crate::sdk::{
+-    CodeWriter, collect_choice_types, collect_type_imports, escape_jsdoc, escape_ts_string,
+-    generated_header,
++    CodeWriter, collect_choice_types, collect_type_imports, command_type_name, escape_jsdoc,
++    escape_ts_string, generated_header,
+ };
+ use crate::spec::arg::SpecDoubleDashChoices;
+ use crate::spec::cmd::SpecCommand;
+@@ -36,12 +36,12 @@ pub fn render(spec: &Spec, package_name: &str, source_file: &Option<String>) ->
+         all_imports.sort();
+         all_imports.dedup();
+         w.line(&format!(
+-            "import {{ {} }} from \"./types\";",
++            "import type {{ {} }} from \"./types\";",
+             all_imports.join(", ")
+         ));
+     } else if !type_imports.is_empty() {
+         w.line(&format!(
+-            "import {{ {} }} from \"./types\";",
++            "import type {{ {} }} from \"./types\";",
+             type_imports.join(", ")
+         ));
+     }
+@@ -134,7 +134,7 @@ fn render_class(
+ 
+     // subcommand properties
+     for (name, subcmd) in &visible_subcmds {
+-        let sub_class = AsPascalCase(name).to_string();
++        let sub_class = command_type_name(subcmd, package_name);
+         let prop = sanitize_ident(name);
+         let mut doc_parts = Vec::new();
+         if let Some(help) = &subcmd.help {
+@@ -154,7 +154,7 @@ fn render_class(
+         for alias in &subcmd.aliases {
+             let alias_prop = sanitize_ident(alias);
+             let target_prop = sanitize_ident(name);
+-            let sub_class = AsPascalCase(name).to_string();
++            let sub_class = command_type_name(subcmd, package_name);
+             w.line(&format!("/** Alias for `{}` */", escape_jsdoc(name)));
+             w.line(&format!(
+                 "get {alias_prop}(): {sub_class} {{ return this.{target_prop}; }}"
+@@ -176,8 +176,8 @@ fn render_class(
+         w.indent();
+         w.line("this.runner = runner;");
+     }
+-    for (name, _) in &visible_subcmds {
+-        let sub_class = AsPascalCase(name).to_string();
++    for (name, subcmd) in &visible_subcmds {
++        let sub_class = command_type_name(subcmd, package_name);
+         let prop = sanitize_ident(name);
+         w.line(&format!("this.{prop} = new {sub_class}(this.runner);"));
+     }
+@@ -251,6 +251,16 @@ fn render_class(
+         let path = subcmd_path(cmd);
+         w.line(&format!("const cmdArgs: string[] = [{path}];"));
+ 
++        // Flags go before the positional args: a word after `--` is never read as a flag,
++        // and neither is one after a positional arg by a program that stops at the first.
++        if has_flags {
++            if building {
++                w.line("cmdArgs.push(...this.buildFlagArgs(flags, omit));");
++            } else {
++                w.line("cmdArgs.push(...this.buildFlagArgs(flags));");
++            }
++        }
++
+         // add positional args with double_dash handling
+         if has_args {
+             let has_required_double_dash = visible_args
+@@ -289,8 +299,9 @@ fn render_class(
+             }
+ 
+             if has_required_double_dash {
+-                w.line("cmdArgs.push(\"--\");");
+-                // Args after `--`: only double_dash=required args
++                // Args after `--`: only double_dash=required args. The `--` is written only
++                // when one of them is given: alone, it is not the same command line.
++                w.line("const afterDash: string[] = [];");
+                 for arg in &visible_args {
+                     if !matches!(arg.double_dash, SpecDoubleDashChoices::Required) {
+                         continue;
+@@ -298,14 +309,15 @@ fn render_class(
+                     let ident = sanitize_ident(&arg.name);
+                     if arg.var {
+                         w.line(&format!(
+-                            "if (args.{ident} !== undefined) {{ cmdArgs.push(...args.{ident}); }}"
++                            "if (args.{ident} !== undefined) {{ afterDash.push(...args.{ident}); }}"
+                         ));
+                     } else {
+                         w.line(&format!(
+-                            "if (args.{ident} !== undefined) {{ cmdArgs.push(String(args.{ident})); }}"
++                            "if (args.{ident} !== undefined) {{ afterDash.push(String(args.{ident})); }}"
+                         ));
+                     }
+                 }
++                w.line("if (afterDash.length > 0) { cmdArgs.push(\"--\", ...afterDash); }");
+             } else if has_automatic_double_dash {
+                 w.line(
+                     "// double_dash=automatic: \"--\" is implied after the first positional arg",
+@@ -313,17 +325,8 @@ fn render_class(
+             }
+         }
+ 
+-        // add flags
+         if building {
+-            if has_flags {
+-                w.line("const flagArgs = this.buildFlagArgs(flags, omit);");
+-                w.line("return [...cmdArgs, ...flagArgs];");
+-            } else {
+-                w.line("return cmdArgs;");
+-            }
+-        } else if has_flags {
+-            w.line("const flagArgs = this.buildFlagArgs(flags);");
+-            w.line("return this.runner.run([...cmdArgs, ...flagArgs]);");
++            w.line("return cmdArgs;");
+         } else {
+             w.line("return this.runner.run(cmdArgs);");
+         }
+@@ -489,9 +492,9 @@ fn render_class(
+     w.line("}");
+ 
+     // render subcommand classes
+-    for (name, subcmd) in &visible_subcmds {
++    for (_, subcmd) in &visible_subcmds {
+         w.line("");
+-        let sub_class = AsPascalCase(name).to_string();
++        let sub_class = command_type_name(subcmd, package_name);
+         render_class(
+             subcmd,
+             &sub_class,

@@ -117,6 +117,8 @@ export function holdsCommit(commit: string): boolean {
 /**
  * The cns of `commit`, as an earlier release really is, taken from this repository's history (see
  * holdsCommit) with this checkout's dependencies; returns the command that runs it, for launchCli.
+ * A release from before cns read its command line with Effect (cli-kit.ts) reads it with
+ * commander, which package.json keeps as a development dependency for these tests alone.
  */
 export async function cnsAt(root: string, commit: string): Promise<string[]> {
   const dir = path.join(root, `cns-${commit.slice(0, 12)}`);

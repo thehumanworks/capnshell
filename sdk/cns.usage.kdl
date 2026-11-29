@@ -1,0 +1,738 @@
+name "cns"
+bin "cns"
+about "Shells, terminals and files on your paired devices, on Linux, macOS and Windows"
+flag "-f --token-file" help="Read the mesh bot token directly from this file instead of CNS_TOKEN" global=#true {
+    arg "<path>"
+}
+cmd "run" help="Execute one shell command on a paired device, or on several at once, and exit with its status" {
+    long_help "Execute one shell command on a paired device, or on several at once, and exit with its status\n\nEverything after -- is the command, in the remote shell's syntax. Several words are joined\nwith spaces, as ssh does; quote what your local shell would otherwise expand, such as $HOME,\nglobs, pipes and ;. One quoted string reaches the remote shell unchanged.\n--secret NAME sets a mesh secret this device reads as the command's variable NAME; MESH:NAME says\nwhich mesh when two hold the name. The value crosses the encrypted link beside the command, never\nin it, and the device needs cns 2.0.0 or later. See cns secret --help.\nWith several devices, studio,nas or --all for every paired device, the command runs on each at\nonce, 8 at a time, each within what it grants this one. Each line of output starts with its device's\nname, on the stream it came from; then a line per device on stderr says how it ended: exited N,\nrefused, unreachable or failed. Exit 0 when the command exited 0 on every device, else 1. Input is\nnot forwarded: each command's stdin is closed, as with -n.\n--when-online and --at hand the command to this device's daemon (cns up) and return at once with\nits ID: the daemon runs it once its link to the device is up, and not before --at, as the device's\ngrants are then. --at takes HH:MM, the next time this clock shows it, or YYYY-MM-DDTHH:MM, local\ntime. cns queue lists queued commands and how each ended, with the last 64 KiB of its output;\ncns queue cancel ID cancels one. --secret and piped input do not go with them: nothing secret is\nkept on disk.\nExamples: cns run studio -- git status    cns run studio -- ls -la /tmp\n          cns run studio -- 'cd /srv && make'    cns run studio -- 'printf \"hello\\n\"'\n          cns run studio --secret home:DEPLOY_KEY -- './deploy.sh'\n          cns run studio,nas -- uptime    cns run --all -- 'cns --version'\n          cns run studio -n --when-online -- 'make test'    cns run nas -n --at 02:00 -- './backup.sh'"
+    flag "-D --device" help="The paired device, in place of the DEVICE argument" {
+        arg "<name>"
+    }
+    flag "-w --cwd" help="Absolute working directory on the device (env: CNS_CWD)" {
+        arg "<path>"
+    }
+    flag "-t --timeout" help="Command timeout, 0-2147483647 ms (0 disables it)" {
+        arg "<ms>"
+    }
+    flag "-e --secret" help="Set mesh secrets this device reads as the program's environment variables: NAME or MESH:NAME, separated by commas or given again" var=#true {
+        arg "<names>"
+    }
+    flag "-z --no-wake" help="When the device does not answer, do not wake it as cns wake would and wait up to 30 s for it"
+    flag "-n --no-stdin" help="Do not forward this process's stdin to the command"
+    flag "-a --all" help="Run on every paired device at once, in place of DEVICE"
+    flag "-W --when-online" help="Queue the command on this device's daemon, print its ID and return; it runs once the device is online (see cns queue)"
+    flag "-A --at" help="Queue it to run at this local time, HH:MM or YYYY-MM-DDTHH:MM, or once the device is online after that" {
+        arg "<time>"
+    }
+    arg "[device]" help="The paired device's name, as cns pair saved it, or --device" required=#false
+    arg "[command]…" required=#false var=#true double_dash="required"
+}
+cmd "shell" help="Open an interactive terminal (PTY) on a paired device, or start a named session" {
+    long_help "Open an interactive terminal (PTY) on a paired device, or start a named session\n\nWithout a command, starts the remote user's login shell (PowerShell on Windows). At a terminal it\nruns in a session of its own, shell-1, shell-2 and so on, which survives disconnects and ends with the\nshell or when this terminal closes; Ctrl-] detaches and leaves it running for --attach NAME.\nIt is shown as ssh shows a shell: its lines scroll into this terminal's own scrollback, and\nevery key but the detach key goes to the session; --key none sends that one too. CNS_KEY sets\nthe key for cns shell and cns ui alike. As over ssh, clear on the device also clears this\nterminal's scrollback. If cns is killed outright (kill -9) while a full-screen program has the\nterminal, run reset to get the terminal back.\n--kitty-keys passes the kitty keyboard protocol on, for programs that ask for it, such as\nClaude Code and Neovim: they then see Shift+Enter, Ctrl+Enter and the like as their own keys.\nIt needs a terminal that speaks the protocol (kitty, Ghostty, foot, Alacritty, iTerm2, Warp,\nWindows Terminal, Rex; not Apple Terminal) and cns 1.10.0 or later on the device; without\neither it changes nothing and says so. The detach key keeps working. A terminal attached to the\nsame session without it, or cns ui, types plain keys there: Shift+Enter is Enter from that one.\nAfter kill -9 the terminal may type codes such as 9;5u: run reset.\nOtherwise everything after -- is the command, in the remote shell's syntax; several words are\njoined with spaces, as ssh does. A local terminal is switched to raw mode, so keys such as\nCtrl-C go to the remote program. Piped input is forwarded verbatim; send \\x04 yourself for Ctrl-D.\n--screen prints what the terminal shows, like tmux capture-pane; combine it with --timeout to\nsnapshot a program that keeps running.\n--name starts a session that outlives this command; --timeout then limits its lifetime.\n-d --session NAME types the command into the session NAME and returns. The session is a login\nshell that keeps running on the device: the first -d starts it, and each later one types another\ncommand into the same shell, so its directory and variables carry over. A program still running\nthere receives what is typed. Read the result with cns screen, join with --attach, end it with\ncns kill. --cwd, --timeout, --term and --secret apply when the session starts.\n-d --screen waits for the command to end, prints what the session shows from the line it was typed\non, and exits 0 with the session still running, whatever the command's status; when the shell\nexits, with the shell's status. The device's\ncns 2.1.0 or later says when the command ends; with an older one, or on Windows, it is once nothing\nnew shows for two seconds. A command that waits for input keeps it waiting: Ctrl-C stops waiting.\n--secret NAME sets a mesh secret this device reads as the variable NAME of the program or session\nstarted; MESH:NAME says which mesh when two hold the name. Values cross the encrypted link beside\nthe command, never in it. See cns secret --help.\nExamples: cns shell studio    cns shell studio --cwd /srv/app -- 'claude'    printf 'ls\\nexit\\n' | cns shell studio\n          cns shell studio --screen --timeout 5000 -- 'htop'\n          cns shell studio --name build -- 'make watch'    cns shell studio --attach build\n          cns shell studio -d --session work -- 'cd /srv/app && make'    cns screen studio work\n          cns shell -d -D studio -s work -p -- 'make test'\n          cns shell studio --secret NPM_TOKEN -- 'npm publish'"
+    flag "-D --device" help="The paired device, in place of the DEVICE argument" {
+        arg "<name>"
+    }
+    flag "-w --cwd" help="Absolute working directory on the device (env: CNS_CWD)" {
+        arg "<path>"
+    }
+    flag "-t --timeout" help="Command timeout, 0-2147483647 ms (0 disables it)" {
+        arg "<ms>"
+    }
+    flag "-e --secret" help="Set mesh secrets this device reads as the program's environment variables: NAME or MESH:NAME, separated by commas or given again" var=#true {
+        arg "<names>"
+    }
+    flag "-z --no-wake" help="When the device does not answer, do not wake it as cns wake would and wait up to 30 s for it"
+    flag "-x --cols" help="Terminal width (default: this terminal's, else 80)" {
+        arg "<n>"
+    }
+    flag "-y --rows" help="Terminal height (default: this terminal's, else 24)" {
+        arg "<n>"
+    }
+    flag "-T --term" help="TERM for the remote program (default: xterm-256color)" {
+        arg "<name>"
+    }
+    flag "-p --screen" help="Print the rendered screen when the program ends instead of its raw output; with -d, once the command ends"
+    flag "-H --history" help="With --screen, include up to 1000 scrollback lines" {
+        arg "<lines>"
+    }
+    flag "-N --name" help="Start a named session in the background and return; see cns keys, screen and kill" {
+        arg "<name>"
+    }
+    flag "-a --attach" help="Attach to a named session; Ctrl-] detaches and leaves it running" {
+        arg "<name>"
+    }
+    flag "-d --detached" help="Type the command into a session that keeps running on the device, starting it if needed, and return"
+    flag "-s --session" help="With -d, the session to run the command in (default: the next free shell-N, whose name is printed)" {
+        arg "<name>"
+    }
+    flag "-c --command" help="The command, in place of -- command" {
+        arg "<command>"
+    }
+    flag "-k --key" help="The key that detaches, such as C-b, or none to send every key to the session (default: CNS_KEY, else C-])" {
+        arg "<key>"
+    }
+    flag "-K --kitty-keys" help="Let programs in the session tell keys such as Shift+Enter from Enter; CNS_KITTY_KEYS=1 does the same"
+    arg "[device]" help="The paired device's name, as cns pair saved it, or --device" required=#false
+    arg "[command]…" required=#false var=#true double_dash="required"
+}
+cmd "cp" help="Copy files or directories between this device and a paired device, or between two paired devices" {
+    long_help "Copy files or directories between this device and a paired device, or between two paired devices\n\nEither path, or both, is on a paired device, written DEVICE:PATH. A relative or ~/ remote path\nstarts at the remote user's home. A destination that is a directory, or ends with /, receives\nthe source under its own name; with -T it is the copy itself, so cns cp -r -T ./site\nstudio:/srv/www fills an existing www. New files keep the source's permission bits. -r copies\na directory; links to files are copied as files, links to directories and special files are\nskipped, and the command then exits 1. Between two paired devices the data passes through\nthis one. Needs the files grant on each paired device.\nEach file is written as .NAME.cns-part beside NAME until it is whole, then replaces NAME,\nkeeping its permission bits. When a link drops, cp tries to reach the device again for up to\n2 minutes, then continues each file from the last part the other side confirmed. If it stops,\nrunning the same cns cp again continues from the .NAME.cns-part, here or on a device whose cns\nhashes and renames files. Two cns cp runs to one file at once are not supported: the file can\nend up holding zeros. Ctrl-C exits 130. Progress shows on a terminal.\nExamples: cns cp ./build.tar.gz studio:/tmp/    cns cp studio:~/notes.txt .\n          cns cp -r ./site studio:/srv/    cns cp -r studio:~/photos nas:~/backup/"
+    flag "-z --no-wake" help="When the device does not answer, do not wake it as cns wake would and wait up to 30 s for it"
+    flag "-r --recursive" help="Copy directories and everything in them"
+    flag "-T --no-target-directory" help="Copy to the destination itself, never into it: a directory there receives a directory's entries"
+    arg "<source>"
+    arg "<destination>"
+}
+cmd "open" help="Open a file on a paired device with this device's default app, from a private copy here" {
+    long_help "Open a file on a paired device with this device's default app, from a private copy here\n\nA relative or ~/ PATH starts at the remote user's home. The file is copied, with the files grant\ncns cp uses, into a new private folder in this device's temporary directory, and opened with the\napp this device opens such files with: open on macOS, xdg-open (or gio) on Linux, wslview or\nWindows PowerShell's Invoke-Item in WSL and on Windows. The copy's path is printed, and the first\ncns open a day later removes it. Only these types open, as their apps show them rather than run\nthem; for any other file, copy it with cns cp and open it yourself:\n  .pdf .txt .md .log .json .png .jpg .jpeg .gif .webp .bmp .tif .tiff .heic .heif .avif\n  .mp3 .m4a .aac .wav .flac .ogg .opus .mp4 .m4v .mov .mkv .webm .avi\nExamples: cns open studio:~/report.pdf    cns open nas:/srv/photos/cat.jpg"
+    arg "<file>" help="The file, written DEVICE:PATH"
+}
+cmd "sessions" help="List a paired device's named PTY sessions, or without a device, every paired device's" {
+    long_help "List a paired device's named PTY sessions, or without a device, every paired device's\n\nNamed sessions run on the device in processes of their own: they survive this command, reconnects\nand restarts of its daemon, and end when they are killed, their program exits, --timeout passes or\nthe device reboots (on Windows, also when its daemon stops). A session whose program has ended\nkeeps its final screen for an hour, or until a new session needs its place. Start one with\ncns shell DEVICE --name NAME.\n\nWithout a device, each paired device that lets this one list its sessions is asked at once, through\nthe local daemon's link when it has one. Devices that do not, or do not answer within 10 seconds,\nare named on stderr. Exit 0 when every device asked answered, 1 when one did not.\n--json then prints one entry per device: { device, state, sessions | reason }, where state is\nlisted, not-granted, refused or unreachable."
+    flag "-D --device" help="The paired device, in place of the DEVICE argument" {
+        arg "<name>"
+    }
+    flag "-j --json" help="Print the sessions as JSON"
+    arg "[device]" help="The paired device's name, as cns pair saved it; without one, every paired device" required=#false
+}
+cmd "keys" help="Send keys to a named PTY session" {
+    long_help "Send keys to a named PTY session\n\nNamed sessions run on the device in processes of their own: they survive this command, reconnects\nand restarts of its daemon, and end when they are killed, their program exits, --timeout passes or\nthe device reboots (on Windows, also when its daemon stops). A session whose program has ended\nkeeps its final screen for an hour, or until a new session needs its place. Start one with\ncns shell DEVICE --name NAME.\n\nEach argument is a tmux-style key name or literal text, up to 1000 arguments:\n  Enter Tab BTab Escape Space BSpace Up Down Left Right Home End PageUp PageDown\n  Insert Delete F1-F12, and C-, M- or S- prefixes, such as C-c, M-x, C-Left or S-Tab.\nArguments that are not key names are typed as they are. Put -- before text starting with -.\nExamples: cns keys studio build 'make test' Enter    cns keys studio build C-c\n          cns keys studio build -- -n Enter"
+    flag "-D --device" help="The paired device, in place of the DEVICE argument" {
+        arg "<name>"
+    }
+    flag "-s --session" help="The session, in place of the NAME argument" {
+        arg "<name>"
+    }
+    flag "-l --literal" help="Send every argument as literal text, without key names"
+    arg "[device]" help="The paired device's name, as cns pair saved it, or --device" required=#false
+    arg "[arguments]…" required=#false var=#true
+}
+cmd "screen" help="Print a named PTY session's screen, optionally once it shows some text" {
+    long_help "Print a named PTY session's screen, optionally once it shows some text\n\nNamed sessions run on the device in processes of their own: they survive this command, reconnects\nand restarts of its daemon, and end when they are killed, their program exits, --timeout passes or\nthe device reboots (on Windows, also when its daemon stops). A session whose program has ended\nkeeps its final screen for an hour, or until a new session needs its place. Start one with\ncns shell DEVICE --name NAME.\n\n--until exits 0 once the text appears, 1 if the program ends first and 124 on timeout,\nprinting the screen in each case. It checks the screen after every chunk of output."
+    flag "-D --device" help="The paired device, in place of the DEVICE argument" {
+        arg "<name>"
+    }
+    flag "-s --session" help="The session, in place of the NAME argument" {
+        arg "<name>"
+    }
+    flag "-H --history" help="Include up to 1000 scrollback lines" {
+        arg "<lines>"
+    }
+    flag "-u --until" help="Wait until the screen shows this text, then print it" {
+        arg "<text>"
+    }
+    flag "-t --timeout" help="With --until, stop waiting after this long (default: 30000; 0 waits indefinitely)" {
+        arg "<ms>"
+    }
+    arg "[device]" help="The paired device's name, as cns pair saved it, or --device" required=#false
+    arg "[arguments]…" required=#false var=#true
+}
+cmd "kill" help="End a named PTY session and remove it" {
+    long_help "End a named PTY session and remove it\n\nNamed sessions run on the device in processes of their own: they survive this command, reconnects\nand restarts of its daemon, and end when they are killed, their program exits, --timeout passes or\nthe device reboots (on Windows, also when its daemon stops). A session whose program has ended\nkeeps its final screen for an hour, or until a new session needs its place. Start one with\ncns shell DEVICE --name NAME."
+    flag "-D --device" help="The paired device, in place of the DEVICE argument" {
+        arg "<name>"
+    }
+    flag "-s --session" help="The session, in place of the NAME argument" {
+        arg "<name>"
+    }
+    arg "[device]" help="The paired device's name, as cns pair saved it, or --device" required=#false
+    arg "[arguments]…" required=#false var=#true
+}
+cmd "find" help="Find files by name on every paired device that grants files, or on those named, at once" {
+    long_help "Find files by name on every paired device that grants files, or on those named, at once\n\nEach device searches its own files, with the files grant it gives this one; up to 8 devices are\nsearched at once. It searches the folder, its home or --in, and every folder below it but hidden\nones and node_modules, and in a home a Mac's Library or a Windows AppData, which --in can name. Links\nare neither entered nor listed. Letters match in either case, but inside [...], and a PATTERN\nwithout * ? [ or { matches any name that holds it. A search ends at a million entries, or as its link closes.\nEach file is listed as DEVICE:PATH, newest first, quoted for this shell only where it must be, for\ncns cp or cns open. At most 200 are taken from a device and 1000 listed; stderr says when there were\nmore, and has a line for each device that refused, could not be reached or did not answer within\n--timeout, with what to run. Exit 0 when every device searched answered, else 1.\nExamples: cns find report    cns find '*.pdf' studio nas    cns find invoice --in Downloads\n          cns cp studio:/home/me/Documents/Report\\ 2026.pdf ."
+    flag "-D --device" help="The devices to search, separated by commas, in place of the DEVICE arguments" {
+        arg "<name>"
+    }
+    flag "-i --in" help="Search this folder and the folders below it on each device; a relative path starts at the home there (default: the home)" {
+        arg "<path>"
+    }
+    flag "-t --timeout" help="How long each device has to answer (default: 10000)" {
+        arg "<ms>"
+    }
+    flag "-j --json" help="Print one { device, path, size, mtime } object per line, newest first"
+    arg "<pattern>" help="Part of the file's name, or a glob such as '*.pdf' or 'report-202?.*'"
+    arg "[device]…" help="Paired devices to search, separated by spaces or commas (default: each that grants this one files)" required=#false var=#true
+}
+cmd "daemon" help="Start, stop or restart this device's peer daemon" {
+    flag "--bind" help="Numeric interface address" hide=#true {
+        arg "<address>"
+    }
+    flag "--port" help="TCP port" hide=#true {
+        arg "<port>"
+    }
+    flag "--state" help="Daemon state file" hide=#true {
+        arg "<path>"
+    }
+    flag "--service" help="Run in the foreground for launchd or systemd (used by cns up --install)" hide=#true
+    flag "--supervise" help="Run the daemon with --service and restart it after a failure (used by the Windows scheduled task)" hide=#true
+    cmd "start" help="Run this device as a paired peer: start its daemon, or report the running one (also cns up)" {
+        long_help "Run this device as a paired peer: start its daemon, or report the running one (also cns up)\n\nOnly paired devices can connect, after authenticating; each gets what cns pair granted it.\nThe daemon also registers at the relay built into cns, so paired devices on other networks reach it\nwith nothing to set up. Links are encrypted end to end, directly or through the relay. Pair with cns pair.\n--install keeps the running daemon's --bind and --port unless given; run it again to change them."
+        flag "-f --token-file" help="Read the mesh bot token directly from this file instead of CNS_TOKEN" {
+            arg "<path>"
+        }
+        flag "-b --bind" help="Interface to listen on (default: every interface; CNS_BIND)" {
+            arg "<address>"
+        }
+        flag "-p --port" help="TCP port (default: 47381; CNS_PORT)" {
+            arg "<port>"
+        }
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        flag "-i --install" help="Run the daemon as a service that starts at login and restarts if it fails: a launchd agent on macOS, a systemd user service on Linux, a scheduled task on Windows"
+        flag "-u --uninstall" help="Stop the service's daemon and remove the service"
+    }
+    cmd "stop" help="Stop the daemon and its peer connections; named sessions keep running; a service starts it again at the next login or cns daemon start (also cns stop)" {
+        long_help "Stop the daemon and its peer connections; named sessions keep running; a service starts it again at the next login or cns daemon start (also cns stop)\n\nNamed sessions keep running once the daemon stops, and the next daemon adopts them. cns stop names\neach with its holder's pid; --end-sessions ends them, also when no daemon runs, as after a crash."
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        flag "-E --end-sessions" help="End the named sessions too, also those an older cns left running out of its reach"
+    }
+    cmd "restart" help="Stop the daemon and start it again as it runs now, also when a paired device runs this, which drops its link" {
+        long_help "Stop the daemon and start it again as it runs now, also when a paired device runs this, which drops its link\n\nThe daemon comes back through its service when one runs it (systemd restarts it, launchd or Task\nScheduler starts it again), else detached with the same --bind and --port, running this cns. A paired device can run it:\n  cns run studio -- cns daemon restart\nIt then returns at once, the daemon restarts a second later, and the link comes back within seconds.\nNamed sessions keep running across the restart, in processes of their own; a reboot ends them, and\nso does the restart on Windows, or under a systemd unit an older cns wrote until cns up --install\nwrites it again. A daemon that was not running is started."
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        flag "--worker" hide=#true {
+            arg "<ms>"
+        }
+        flag "--reload" hide=#true
+    }
+    cmd "help" help="display help for command" hide=#true {
+        arg "[command]…" required=#false var=#true
+    }
+}
+cmd "mcp" help="Serve MCP tools that run commands and terminal sessions on paired devices" {
+    long_help "Serve MCP tools that run commands and terminal sessions on paired devices\n\nBy default an MCP client starts cns mcp and talks to it over stdin and stdout. With a device's\nname the tools reach that paired device, connecting for each call. Without one they use the\ndevices linked to this device's daemon (cns up), chosen by name in each call.\n--http clients must send Authorization: Bearer TOKEN. TOKEN is CNS_MCP_TOKEN, at least 32\ncharacters, or else a random token printed at startup. Browser origins are refused.\nClients get shell access as the devices' users: connect only clients you would trust with it.\n--env GITHUB_TOKEN,NPM_TOKEN lets run_command and start_session set those variables, with the\nvalues they have here, for programs on devices: the agent names them and never sees the values,\nunless a program prints them. Only the names listed are offered.\nExamples: cns mcp studio    cns mcp --cwd /srv/app    cns mcp studio --env GITHUB_TOKEN\n          CNS_MCP_TOKEN=$(openssl rand -hex 32) cns mcp studio --http 47382"
+    flag "-D --device" help="The paired device, in place of the DEVICE argument" {
+        arg "<name>"
+    }
+    flag "-S --state" help="Without a device, the local daemon's state file" {
+        arg "<path>"
+    }
+    flag "-w --cwd" help="Absolute working directory on devices for calls that do not name one (env: CNS_CWD)" {
+        arg "<path>"
+    }
+    flag "-e --env" help="Variables of this process, comma-separated, that tools may set for programs on devices, by name (env: CNS_MCP_ENV)" {
+        arg "<names>"
+    }
+    flag "-p --http" help="Serve Streamable HTTP at http://127.0.0.1:PORT/mcp instead of stdio" {
+        arg "<port>"
+    }
+    flag "-b --http-bind" help="Numeric interface address for --http (default: 127.0.0.1)" {
+        arg "<address>"
+    }
+    flag "-R --allow-remote" help="Explicitly allow a non-loopback --http-bind"
+    arg "[device]" help="A paired device's name; without one, the devices linked to the local daemon" required=#false
+}
+cmd "peer" help="Manage paired devices: their names, grants and addresses" {
+    cmd "remove" help="Unpair a device: forget it here, and end its links at once; with --everywhere, a lost one everywhere" {
+        long_help "Unpair a device: forget it here, and end its links at once; with --everywhere, a lost one everywhere\n\nFor a lost device, on one you trust:  cns peer remove phone --everywhere --dry-run\n                                      cns peer remove phone --everywhere\nThat also takes it out of the meshes this device runs, the gateway CNS_GATEWAY names, and each\npaired device that lets this one run commands, by that device's own cns peer remove. Each place\nis reported with what to run there or later. Running it again is safe, but narrows again a mesh\nallowed again since; once the device is gone here, name it by its fingerprint.\nA removed device gets no record here from any mesh again, until you pair with it directly. A mesh\nit runs stays at its last list here, and its members may use nothing here; to end it here: cns\nmesh leave NAME. cns mesh allow undoes that, but only once cns mesh list NAME shows no device you\ndo not know.\nExit status with --everywhere, --fingerprint, --dry-run or --json: 0 when done, 4 when a place\nstill needs something run there, 1 when a place was unreachable or failed."
+        flag "-D --device" help="The paired device, in place of the NAME argument" {
+            arg "<name>"
+        }
+        flag "-F --fingerprint" help="The device with this fingerprint, in place of its name: one another device names otherwise, or one removed here already" {
+            arg "<fingerprint>"
+        }
+        flag "-E --everywhere" help="For a lost or stolen device: also take it out of the meshes this device runs, the gateway CNS_GATEWAY names if this device is an owner, and every paired device that lets this one run commands"
+        flag "--meshes" hide=#true
+        flag "-n --dry-run" help="Show what would change in each place, and change nothing"
+        flag "-j --json" help="Print each place as JSON: [{ device, place, outcome, detail, next }], device null for this device and the gateway"
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "[name]" help="A paired device's name, or --device" required=#false
+    }
+    cmd "grant" help="Let a paired device use more of this device: shell, files, skills, sessions, all, proxy, port:N or permissions" {
+        flag "-D --device" help="The paired device, in place of the NAME argument" {
+            arg "<name>"
+        }
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "[name]" help="A paired device's name, or --device" required=#false
+        arg "[grants]…" required=#false var=#true
+    }
+    cmd "revoke" help="Take access away from a paired device, now; without grants, all of it" {
+        flag "-D --device" help="The paired device, in place of the NAME argument" {
+            arg "<name>"
+        }
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "[name]" help="A paired device's name, or --device" required=#false
+        arg "[grants]…" required=#false var=#true
+    }
+    cmd "address" help="Add where to reach a paired device, or remove addresses with --remove" {
+        flag "-D --device" help="The paired device, in place of the NAME argument" {
+            arg "<name>"
+        }
+        flag "-r --remove" help="Remove these addresses instead of adding them"
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "[name]" help="A paired device's name, or --device" required=#false
+        arg "[urls]…" required=#false var=#true
+    }
+    cmd "list" help="List paired devices" {
+        flag "-j --json" help="Print a JSON array sorted by name, [] when there are none: { name, fingerprint, publicKey, addresses, grants, mesh?, revoked } per device"
+    }
+    cmd "help" help="display help for command" hide=#true {
+        arg "[command]…" required=#false var=#true
+    }
+}
+cmd "mesh" help="Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it" {
+    long_help "Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it\n\nOn the device that runs it:  cns mesh create home\n                             cns mesh add home laptop studio     (devices paired with this one)\nOn each of those:            cns mesh join home --via NAME --allow shell\n                             (NAME: its name for the device that runs the mesh)\nEvery member then reaches every other one, without pairing with each, as far as each allows:\n--allow, or later cns mesh allow, sets what members may use on that device, and the admin's\ncns mesh add --limit narrows it for one member. The member list is signed by the device that runs\nthe mesh, and devices pass the newest one to each other over their encrypted links."
+    cmd "create" help="Start a mesh that this device runs" {
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "<name>"
+    }
+    cmd "add" help="Put devices paired with this one in the mesh, or change the limit of ones in it" {
+        flag "-l --limit" help="The most each may use on other members, whatever they allow: shell, files, sessions, all, or permissions" {
+            arg "<grants>"
+        }
+        flag "-g --gateway" help="The device is the cns gateway: members let Claude's connectors in through it, never dial it or share secrets with it (default limit: what it may use here)"
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "<name>"
+        arg "<devices>…" var=#true var_min=1
+    }
+    cmd "token" help="Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT" {
+        long_help "Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT\n\nThe token goes to stdout, once; store it as a secret. On the bot's machine, set CNS_TOKEN to it:\nany cns command there first makes the machine the bot, and CNS_TOKEN=... cns up runs it as a member\nthe others reach. For a mounted secret, use cns up --token-file PATH instead of CNS_TOKEN.\nThe token works again on a new machine, one machine at a time. To revoke it\nand free its name on this device: cns mesh remove NAME BOT --unpair.\n\nTo type it by hand instead, on a machine with no other way in:\nOn this device:       cns mesh token home box --allow shell --code   (shows a code and waits)\nOn the bot's machine: cns mesh join --code 42-orbit-canyon-velvet, then cns up\nThe code works once, through the relay, like a pairing code. Three wrong tries end it, and\nnothing is added to the mesh until the right code is typed."
+        flag "-a --allow" help="Required: what other members may use on the bot: none, shell, files, sessions, all, or permissions" {
+            arg "<grants>"
+        }
+        flag "-l --limit" help="The most the bot may use on other members, whatever they allow" {
+            arg "<grants>"
+        }
+        flag "-c --code" help="Show a short code to type on the bot's machine, with cns mesh join --code, instead of printing the token"
+        flag "-e --expires" help="With --code: how long the code stays valid (default: 5)" {
+            arg "<minutes>"
+        }
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "<name>"
+        arg "<bot>"
+    }
+    cmd "remove" help="Take devices out of the mesh; the other members drop them" {
+        flag "-u --unpair" help="Also remove their direct pairings on this admin, end their links and free their names"
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "<name>"
+        arg "<devices>…" var=#true var_min=1
+    }
+    cmd "join" help="Take part in a mesh run by a paired device that added this one, or join as a bot with a code" {
+        flag "-v --via" help="The device that runs the mesh, by its name here" {
+            arg "<device>"
+        }
+        flag "-a --allow" help="What members may use on this device: none, shell, files, sessions, all, or permissions (default: none)" {
+            arg "<grants>"
+        }
+        flag "-c --code" help="The code cns mesh token --code shows on the admin: this machine, new to cns, becomes that bot" {
+            arg "<code>"
+        }
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "[name]" required=#false
+        arg "[words]…" help="With --code, the rest of a code typed as separate words" required=#false var=#true
+    }
+    cmd "allow" help="Set what every member of the mesh may use on this device; none takes it all away" {
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "<name>"
+        arg "<grants>…" var=#true var_min=1
+    }
+    cmd "leave" help="Forget the mesh and its members here; the device that runs it deletes it instead" {
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "<name>"
+    }
+    cmd "delete" help="Delete a mesh this device runs, once every other member has been removed from it" {
+        long_help "Delete a mesh this device runs, once every other member has been removed from it\n\nOnly the device that runs a mesh deletes it, and only when it is the last member: take the others\nout first with cns mesh remove NAME DEVICE..., which names them when any are left. Deleting\nforgets the mesh and its secrets here. Pairings made by hand stay."
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "<name>"
+    }
+    cmd "list" help="List this device's meshes and their members" {
+        flag "-j --json" help="Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit }] } per mesh"
+        arg "[name]" required=#false
+    }
+    cmd "help" help="display help for command" hide=#true {
+        arg "[command]…" required=#false var=#true
+    }
+}
+cmd "secret" help="Keep secrets, such as API keys, that every member of a mesh can read, or one member only" {
+    long_help "Keep secrets, such as API keys, that every member of a mesh can read, or one member only\n\nlaptop $ cns secret set OPENAI_API_KEY                       (asks for the value, hidden)\nlaptop $ op read op://dev/npm/token | cns secret set home:NPM_TOKEN --device ci\nstudio $ cns secret get OPENAI_API_KEY                       (prints the value)\nstudio $ cns secret run --only OPENAI_API_KEY -- 'python agent.py'\nlaptop $ cns run studio --secret OPENAI_API_KEY -- 'python agent.py'\n\nA secret is named NAME, or MESH:NAME to say which mesh. The mesh may be left out when it is\nclear: for get, rm, run and --secret, when one mesh holds the name; for set, when this device is\nin one mesh. When two meshes hold the name, the command stops and shows both ways to write it.\nMESH NAME as two words works as well.\n\nA secret set without --device reaches every member of the mesh, now and later, bots included;\nwith --device, only that member and the device that set it can read it. On a device, get returns\nthe one set for it alone before the mesh's. Values are never arguments, so they stay out of ps\nand shell history. Each device keeps its copies encrypted to its own key, and daemons pass them\non over their encrypted links, sealed to each member that may read them. Only the device that set\na secret changes or removes it. A member removed from the mesh drops its copies and gets no new\nversions, but keeps what it read."
+    cmd "set" help="Set or change a secret: the value comes from a hidden prompt, or from stdin" {
+        flag "-D --device" help="Only this member, besides the device that sets it, may read it" {
+            arg "<name>"
+        }
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "<secret>" help="NAME, or MESH:NAME to say which mesh"
+        arg "[name]" required=#false
+    }
+    cmd "get" help="Print a secret's value: the one set for this device alone, else the mesh's" {
+        flag "-D --device" help="The one set for this member alone" {
+            arg "<name>"
+        }
+        arg "<secret>" help="NAME, or MESH:NAME to say which mesh"
+        arg "[name]" required=#false
+    }
+    cmd "run" help="Run a command on this device with the secrets it reads as environment variables" {
+        long_help "Run a command on this device with the secrets it reads as environment variables\n\nEach secret this device reads becomes a variable of its own name, for this command only: the one\nset for this device alone before the mesh's. Without --only or --exclude, all of them. A name that\ntwo meshes hold stops the command until --only MESH:NAME picks one or --exclude MESH:NAME leaves\none out. Everything after -- is the command, in this device's shell syntax, with the rules of\ncns run: Bash (PowerShell on Windows) runs it, several words are joined with spaces, and one\nquoted string reaches the shell unchanged, so quote $NAME to have it read there and not here.\nAs the words are joined, the shell also reads a word that holds spaces or shell characters, such as\na file name from a script: quote it for the shell, as over ssh.\nThe command gets this terminal or these pipes, and cns exits with its status.\nEvery member of a mesh can set a secret of any name. Without --only, a variable that tells programs\nwhat to run or where to connect, such as PATH, BASH_ENV, NODE_OPTIONS or HTTPS_PROXY, stops the\ncommand when another device set it: name it with --only, or leave it out with --exclude. cns cannot\nknow every program's variables, so use --only when a mesh has members you would not let run commands\nhere.\nExamples: cns secret run -- ./deploy.sh    cns secret run --only NPM_TOKEN -- npm publish\n          cns secret run --exclude work:API_KEY -- 'terraform plan | tee plan.txt'"
+        flag "-o --only" help="Set only these: NAME or MESH:NAME, separated by commas or given again" var=#true {
+            arg "<names>"
+        }
+        flag "-x --exclude" help="Set every secret but these" var=#true {
+            arg "<names>"
+        }
+        arg "[command]…" required=#false var=#true double_dash="required"
+    }
+    cmd "list" help="List the secrets this device can read, by name; never their values" {
+        flag "-j --json" help="Print a JSON array: { mesh, name, for, setBy, version, setAt } per secret; for is null for the whole mesh"
+        arg "[mesh]" required=#false
+    }
+    cmd "rm" help="Remove a secret this device set, from every member" {
+        flag "-D --device" help="The one set for this member alone" {
+            arg "<name>"
+        }
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "<secret>" help="NAME, or MESH:NAME to say which mesh"
+        arg "[name]" required=#false
+    }
+    cmd "help" help="display help for command" hide=#true {
+        arg "[command]…" required=#false var=#true
+    }
+}
+cmd "skills" help="Agent skills from ~/.agents/skills on this device and every paired device, as one set" {
+    long_help "Agent skills from ~/.agents/skills on this device and every paired device, as one set\n\nlaptop $ cns skills list                          (every skill, the newest copy of each)\nlaptop $ cns skills load pdf                      (prints the newest pdf skill's SKILL.md)\nlaptop $ cns skills load studio:pdf               (studio's own copy)\nlaptop $ cns skills ls pdf; cns skills cat pdf scripts/fill.py\nlaptop $ cns skills rg -i 'invoice'\nlaptop $ cns skills sync pdf                      (copies it into this device's ~/.agents/skills)\nlaptop $ cns skills sync --to studio: pdf         (into studio's ~/.agents/skills)\n\nA skill is a directory in ~/.agents/skills that holds a SKILL.md; its name is the directory's.\nEach device keeps its own. Where several hold a skill of the same name, the one modified last\nwins: the copy whose newest file is newest, compared in UTC to the second, with this device first\non a tie. NAME is that copy; DEVICE:NAME is the paired device's own. Hidden files, such as .git\nor .env, are not part of a skill, and a link is followed only to a file inside its skill.\n\nA paired device is read when it grants this one skills (read-only, its skills alone) or files:\non it, run cns peer grant NAME skills. Devices that do not, or do not answer within 10 seconds,\nare named on stderr. sync keeps each file's modification time, so a copy ties with its source\nrather than looking newer, and needs the files grant on a paired device it copies to."
+    cmd "list" help="List every skill once, from the device with its newest copy" {
+        flag "-j --json" help="Print { skills: [{ name, device, modified, description, copies: [{ device, modified }] }], devices: [{ device, state, reason }] }; device is null for this device"
+    }
+    cmd "load" help="Print a skill's SKILL.md; stderr says where it came from and names its other files" {
+        arg "<skill>" help="NAME, the newest copy, or DEVICE:NAME for that paired device's"
+    }
+    cmd "ls" help="List a skill's files, with their sizes and modification times" {
+        arg "<skill>" help="NAME, the newest copy, or DEVICE:NAME for that paired device's"
+    }
+    cmd "cat" help="Print files of a skill" {
+        arg "<skill>" help="NAME, the newest copy, or DEVICE:NAME for that paired device's"
+        arg "<files>…" help="Paths inside the skill, such as references/api.md" var=#true var_min=1
+    }
+    cmd "rg" help="Print the lines of skills' files that match a pattern, as NAME/FILE:LINE:TEXT; exit 1 when none match" {
+        flag "-i --ignore-case" help="Match letters in either case"
+        arg "<pattern>" help="A JavaScript regular expression"
+        arg "[skills]…" help="The skills to search; without any, the newest copy of every skill" required=#false var=#true
+    }
+    cmd "sync" help="Copy skills into this device's ~/.agents/skills, or to --to, keeping their files' times" {
+        long_help "Copy skills into this device's ~/.agents/skills, or to --to, keeping their files' times\n\nEach skill goes to PATH/NAME. Its files replace files of the same name there, and other files\nthere are kept. A PATH/NAME that is not a skill (it has no SKILL.md) is never copied over."
+        flag "-t --to" help="Copy into this directory instead: on a paired device as DEVICE:PATH, or DEVICE: for its ~/.agents/skills" {
+            arg "<[device:]path>"
+        }
+        arg "<skills>…" help="NAME, the newest copy, or DEVICE:NAME for that paired device's" var=#true var_min=1
+    }
+    cmd "help" help="display help for command" hide=#true {
+        arg "[command]…" required=#false var=#true
+    }
+}
+cmd "gateway" help="Administer the gateway that lets Claude's connectors reach devices paired with it" {
+    long_help "Administer the gateway that lets Claude's connectors reach devices paired with it\n\nThe gateway is a Cloudflare Worker you deploy (gateway/README.md). Commands are signed with this\ndevice's identity, which the gateway accepts when its public key is in the gateway's OWNER_KEYS.\nThe gateway's address is CNS_GATEWAY, or --url, or https://gateway.cns.nothuman.work."
+    cmd "status" help="Show the gateway's fingerprint, devices, approved connectors and approvals waiting" {
+        flag "-u --url" help="The gateway's address (default: CNS_GATEWAY, else https://gateway.cns.nothuman.work)" {
+            arg "<url>"
+        }
+        flag "-j --json" help="Print the answer as JSON"
+    }
+    cmd "pair" help="Pair the gateway with the device showing this code, or that printed this cns1: invite (cns pair there)" {
+        long_help "Pair the gateway with the device showing this code, or that printed this cns1: invite (cns pair there)\n\nOn the device: cns pair; it shows a code and asks before saving, showing the gateway's\nfingerprint and what it requests. Compare the fingerprint with cns gateway status. The\ndevice grants at most what was requested; cns pair --grant files there grants less."
+        flag "-u --url" help="The gateway's address (default: CNS_GATEWAY, else https://gateway.cns.nothuman.work)" {
+            arg "<url>"
+        }
+        flag "-j --json" help="Print the answer as JSON"
+        flag "-n --name" help="The gateway's name for the device (default: the name it suggests)" {
+            arg "<name>"
+        }
+        flag "-r --request" help="What the gateway asks to use there (default: shell,files,sessions:create)" {
+            arg "<grants>"
+        }
+        arg "<code>…" var=#true var_min=1
+    }
+    cmd "remove" help="Forget a device: no connector reaches it from now on" {
+        flag "-u --url" help="The gateway's address (default: CNS_GATEWAY, else https://gateway.cns.nothuman.work)" {
+            arg "<url>"
+        }
+        flag "-j --json" help="Print the answer as JSON"
+        flag "-D --device" help="The device, in place of the NAME argument" {
+            arg "<name>"
+        }
+        arg "[name]" help="The device's name at the gateway, or --device" required=#false
+    }
+    cmd "approve" help="Approve a connector that is waiting with this code on its sign-in page" {
+        flag "-u --url" help="The gateway's address (default: CNS_GATEWAY, else https://gateway.cns.nothuman.work)" {
+            arg "<url>"
+        }
+        flag "-j --json" help="Print the answer as JSON"
+        flag "-d --devices" help="The devices it may reach, comma-separated, or all: every one paired with the gateway, now and later (default: all)" {
+            arg "<names>"
+        }
+        flag "-t --tools" help="The tools it may use, comma-separated, read (look only) or all (default: all)" {
+            arg "<tools>"
+        }
+        flag "-y --yes" help="Approve without asking, after checking the details it prints"
+        arg "<code>"
+    }
+    cmd "deny" help="Decline a connector that is waiting with this code" {
+        flag "-u --url" help="The gateway's address (default: CNS_GATEWAY, else https://gateway.cns.nothuman.work)" {
+            arg "<url>"
+        }
+        flag "-j --json" help="Print the answer as JSON"
+        arg "<code>"
+    }
+    cmd "grants" help="List approved connectors" {
+        flag "-u --url" help="The gateway's address (default: CNS_GATEWAY, else https://gateway.cns.nothuman.work)" {
+            arg "<url>"
+        }
+        flag "-j --json" help="Print the answer as JSON"
+    }
+    cmd "revoke" help="Revoke an approved connector at once, by the ID cns gateway grants shows" {
+        flag "-u --url" help="The gateway's address (default: CNS_GATEWAY, else https://gateway.cns.nothuman.work)" {
+            arg "<url>"
+        }
+        flag "-j --json" help="Print the answer as JSON"
+        arg "<id>"
+    }
+    cmd "log" help="Show the newest tool calls connectors made: when, which device, which tool, the command or path" {
+        flag "-u --url" help="The gateway's address (default: CNS_GATEWAY, else https://gateway.cns.nothuman.work)" {
+            arg "<url>"
+        }
+        flag "-j --json" help="Print the answer as JSON"
+        flag "-l --limit" help="How many entries (default: 50, at most 1000)" {
+            arg "<n>"
+        }
+    }
+    cmd "help" help="display help for command" hide=#true {
+        arg "[command]…" required=#false var=#true
+    }
+}
+cmd "up" help="Run this device as a paired peer: start its daemon, or report the running one (also cns daemon start)" {
+    long_help "Run this device as a paired peer: start its daemon, or report the running one (also cns daemon start)\n\nOnly paired devices can connect, after authenticating; each gets what cns pair granted it.\nThe daemon also registers at the relay built into cns, so paired devices on other networks reach it\nwith nothing to set up. Links are encrypted end to end, directly or through the relay. Pair with cns pair.\n--install keeps the running daemon's --bind and --port unless given; run it again to change them."
+    flag "-f --token-file" help="Read the mesh bot token directly from this file instead of CNS_TOKEN" {
+        arg "<path>"
+    }
+    flag "-b --bind" help="Interface to listen on (default: every interface; CNS_BIND)" {
+        arg "<address>"
+    }
+    flag "-p --port" help="TCP port (default: 47381; CNS_PORT)" {
+        arg "<port>"
+    }
+    flag "-S --state" help="Local daemon state file" {
+        arg "<path>"
+    }
+    flag "-i --install" help="Run the daemon as a service that starts at login and restarts if it fails: a launchd agent on macOS, a systemd user service on Linux, a scheduled task on Windows"
+    flag "-u --uninstall" help="Stop the service's daemon and remove the service"
+}
+cmd "pair" help="Pair this device with another: show a pairing code, or type the code the other device shows" {
+    long_help "Pair this device with another: show a pairing code, or type the code the other device shows\n\nOn the device you want to reach:  cns pair                        (shows a code and waits)\nOn the other device:              cns pair 42-orbit-canyon-velvet\nThe code works once, through the relay built into cns; the first four letters of each word are\nenough. Three wrong tries end it. Without the relay, cns pair --long prints an invite to paste\nwith cns pair 'cns1:...'. Both sides show the other's fingerprint and ask before saving anything."
+    flag "-n --name" help="Save the other device under this name" {
+        arg "<name>"
+    }
+    flag "-r --request" help="With an invite: what to ask for on the other device: shell, files, sessions, all, or permissions (default: all)" {
+        arg "<grants>"
+    }
+    flag "-g --grant" help="What the other device may do here: none, shell, files, sessions, all, or permissions. Without --grant either side asks, and --yes alone grants nothing; the inviting device grants at most what was requested" {
+        arg "<grants>"
+    }
+    flag "-e --expires" help="How long a code or invite stays valid (default: 5)" {
+        arg "<minutes>"
+    }
+    flag "-l --long" help="Print a cns1: invite to paste instead of a code, for pairing without the relay or from scripts"
+    flag "-y --yes" help="Pair without asking; for scripts, after comparing fingerprints yourself"
+    flag "-S --state" help="Local daemon state file" {
+        arg "<path>"
+    }
+    arg "[code]…" help="The code the other device shows, such as 42-orbit-canyon-velvet, or a cns1:... invite" required=#false var=#true
+}
+cmd "peers" help="List paired devices with their status" {
+    flag "-j --json" help="Print the list as JSON"
+    flag "-S --state" help="Local daemon state file" {
+        arg "<path>"
+    }
+}
+cmd "audit" help="Show what paired devices did on this device: the commands, terminals, sessions, files and skills they used" {
+    long_help "Show what paired devices did on this device: the commands, terminals, sessions, files and skills they used\n\nThe daemon appends a line to audit.log in ~/.cns (or CNS_CONFIG_DIR) for each command and terminal a\npaired device runs here, each named session it starts, attaches to or kills and each one's end, each\nfile it reads or writes, each skill file it reads, and refusals. A command or terminal gets a line as\nit starts and one as it ends, with its exit status; this shows them once, as \"no end recorded\" while\nit runs or when the daemon stopped before it ended. A program's line names the mesh secrets it got\nhere (secrets) and the variables the device gave it (variables), such as a --secret from cns run;\nnever their values. File contents and typed keys never appear either. The daemon's own upgrades\n(cns upgrade --auto) are there too, as the action upgrade by this device, with their outcome.\nPast 10 MB the log moves to audit.log.1, so the two hold at most 20 MB. Only your user can read them.\nWith --follow, a command's line as it starts says started, and its line as it ends follows later.\nPiped into head or grep -m1, --follow ends only when the next entry is written, not when they exit.\nAnother device's log: cns run studio -- cns audit --since 1d\nOr as it is written there, until Ctrl-C: cns run studio -- cns audit --follow"
+    flag "-p --peer" help="Only what this paired device did: its name here, or its fingerprint" {
+        arg "<name>"
+    }
+    flag "-t --since" help="Only what happened since then: a time ago such as 30m, 2h or 7d, or a date such as 2026-11-28" {
+        arg "<time>"
+    }
+    flag "-l --limit" help="How many entries, newest first (default: 50)" {
+        arg "<n>"
+    }
+    flag "-f --follow" help="Print the entries oldest first, then each new one as the daemon writes it, until Ctrl-C"
+    flag "-j --json" help="Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, cwd, command, secrets, variables, exitCode, signal, timedOut, outcome, reason, error } per entry, each field only when it applies; with --follow, one entry per line, oldest first"
+}
+cmd "queue" help="List the commands cns run --when-online and --at queued on this device's daemon, and how each ended; or cancel one" {
+    long_help "List the commands cns run --when-online and --at queued on this device's daemon, and how each ended; or cancel one\n\ncns queue lists them, and cns queue ID shows one with its output, as cns queue list does (see its --help)."
+    flag "-S --state" help="Local daemon state file" {
+        arg "<path>"
+    }
+    arg "[id]" help="A queued command's ID, as cns run printed it" required=#false
+    cmd "list" help="List queued commands, waiting and finished; with an ID, show that one with its output" {
+        long_help "List queued commands, waiting and finished; with an ID, show that one with its output\n\nThis device's daemon (cns up) keeps the commands that cns run --when-online and --at queue, in\n~/.cns/queue, and runs each once its link to the device is up and its time has come, one at a\ntime per device, as the device's grants are then. STATUS is waiting, running, exit N, timed out,\nfailed (the device refused it), interrupted (the link or this daemon stopped while it ran; it is\nnever run twice) or cancelled (also when the device was removed, or paired again as another\ndevice). The last 64 KiB of each stream is kept. At most 100 wait at once; finished ones are\nkept for 7 days, at most 100. cns queue ID shows that one too."
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "[id]" help="A queued command's ID, as cns run printed it" required=#false
+    }
+    cmd "cancel" help="Cancel a queued command; one that is running is ended on its device" {
+        flag "-S --state" help="Local daemon state file" {
+            arg "<path>"
+        }
+        arg "<id>" help="The queued command's ID, as cns run printed it"
+    }
+    cmd "help" help="display help for command" hide=#true {
+        arg "[command]…" required=#false var=#true
+    }
+}
+cmd "status" help="Show this device's identity, its daemon and its links" {
+    flag "-j --json" help="Print the status as JSON"
+    flag "-S --state" help="Local daemon state file" {
+        arg "<path>"
+    }
+}
+cmd "doctor" help="Check this device (identity, daemon, relay, addresses), or how it reaches a paired device: each saved address, authentication and grants" {
+    long_help "Check this device (identity, daemon, relay, addresses), or how it reaches a paired device: each saved address, authentication and grants\n\nWith NAME: exit 0 when an address answered as the paired device, 3 when it answered as another device or refused the pairing, 5 when none answered or none is saved.\nWithout: exit 0 when paired devices can reach this device (warnings, such as only private addresses, do not change it), 3 when the daemon runs as another identity, 5 when there is no identity, no paired daemon or no address.\n\n--fix makes only these fixes, which are harmless to repeat: it restarts a daemon that runs an older cns, as cns daemon\nrestart does, where that starts this cns and ends no named session; and it removes the state file a crashed daemon left.\nAnything else it finds, such as a systemd drop-in that pins another cns, a nix profile install ahead on PATH, a service\nmanager cns did not install or lingering off, it prints with the command to run. Another device: cns run DEVICE -- cns doctor --fix"
+    flag "-D --device" help="The paired device to check, in place of the NAME argument" {
+        arg "<name>"
+    }
+    flag "-j --json" help="Print the report as JSON"
+    flag "-S --state" help="Local daemon state file" {
+        arg "<path>"
+    }
+    flag "-f --fix" help="Without NAME: also make the safe fixes, and say each one"
+    flag "-n --dry-run" help="With --fix: say what it would change, changing nothing"
+    arg "[name]" help="A paired device's name; without one, check this device" required=#false
+}
+cmd "upgrade" help="Upgrade cns on a paired device, or on every one, to the latest release, and restart its daemon on it; or let this device's daemon upgrade itself daily (--auto)" {
+    long_help "Upgrade cns on a paired device, or on every one, to the latest release, and restart its daemon on it; or let this device's daemon upgrade itself daily (--auto)\n\nEach device is upgraded through the shell grant it gives this one, with the commands cns run would\nrun there. A cns that mise installed gets the release by its exact version (mise use -g\ngithub:thehumanworks/capnshell@VERSION, or the tool alias mise's config gives it there, which pins\nit in mise's global config); then the new cns restarts the daemon in a process of its own, as cns\ndaemon restart does, or with cns up --install where a service still runs the old cns, so the device\nkeeps a daemon. Its named sessions outlive the restart, except where the daemon runs them itself\n(Windows, an older cns, or a systemd unit without KillMode=process); such a device with any, or\nwhose cns is too old to say, is left as it is unless --end-sessions. So is a device whose cns Nix\nmanages, or that was installed another way; the report says what to run there.\nThe report has one line per device: upgraded, already current, needs a manual step, or unreachable,\nwith what to run later. Exit 1 when a device did not answer or a step failed there, else 4 when a\ndevice needs a manual step, else 0, also for a --dry-run whose plans would all go ahead.\n\n--auto on: once a day between 03:00 and 05:00 here (or, for a device asleep then, within an hour\nof waking once a day has passed), this device's daemon learns the latest release and, when it is\nnewer, takes these same steps on itself, with the mise on its PATH. It never restarts while named\nsessions are open that the restart would end, and tries again the next day; it does not try a\nrelease again that the daemon failed to come back on. Nix and other installs are left alone. Off\nby default, per device; another one: cns run DEVICE -- cns upgrade --auto on. Each check goes to\ncns audit; --auto status says how the last one went. It undoes a downgrade: turn it off first."
+    flag "-D --device" help="The paired device, in place of the DEVICE argument" {
+        arg "<name>"
+    }
+    flag "-a --all" help="Every paired device"
+    flag "-n --dry-run" help="Show what each device runs and what would run there, and whether it upgrades itself, changing nothing"
+    flag "-E --end-sessions" help="Upgrade a device even though restarting its daemon ends its named sessions"
+    flag "-A --auto" help="This device only: on lets its daemon upgrade cns itself once a day, off stops it (the default), status shows the setting and the last check" {
+        arg "<mode>" {
+            choices "on" "off" "status"
+        }
+    }
+    flag "-S --state" help="With --auto: the local daemon's state file" {
+        arg "<path>"
+    }
+    arg "[device]" help="A paired device's name; without one, --all" required=#false
+}
+cmd "wake" help="Wake a sleeping paired device: this device, or a paired one on its network, sends it a Wake-on-LAN packet" {
+    long_help "Wake a sleeping paired device: this device, or a paired one on its network, sends it a Wake-on-LAN packet\n\nDaemons tell paired devices their network cards over their links, and each device keeps the last\nit heard, so it knows them once a device sleeps. cns wake DEVICE sends the packet from this device\nwhen it is on one of DEVICE's networks, and asks each paired device that said it is on one to send\nit too, by running cns wake --mac there through the shell grant it gives this one, as cns run would.\nA packet goes to UDP port 9 at the network's broadcast address and at 255.255.255.255, so it does\nnot cross a router. DEVICE must have Wake-on-LAN turned on, which most machines allow only on a\nwired card. Exit 0 when a packet went out, 4 when each sender refused this device, else 1.\ncns run, cp, shell and forward do this themselves for a device that does not answer, through this\ndevice or one that grants this one shell, and wait up to 30 seconds for it; --no-wake skips it.\nExamples: cns wake studio    cns wake studio --via nas    cns wake --mac 3c:22:fb:12:34:56"
+    flag "-D --device" help="The paired device to wake, in place of the DEVICE argument" {
+        arg "<name>"
+    }
+    flag "-v --via" help="Only this paired device sends the packet, through the shell grant it gives this one (default: this device and each paired device known to be on DEVICE's network)" {
+        arg "<device>"
+    }
+    flag "-m --mac" help="Send the packet from this device for the network card with this MAC address, in place of DEVICE; each sender runs this" {
+        arg "<mac>"
+    }
+    flag "-a --address" help="With --mac: the card's IPv4 address, so the packet goes to the network here that holds it" {
+        arg "<ip>"
+    }
+    arg "[device]" help="A paired device's name" required=#false
+}
+cmd "forward" help="Reach a port on localhost on a paired device: listen on 127.0.0.1 here and carry each connection there" {
+    long_help "Reach a port on localhost on a paired device: listen on 127.0.0.1 here and carry each connection there\n\nEach connection to 127.0.0.1:LOCALPORT here reaches localhost:PORT on DEVICE, 127.0.0.1 or else ::1\nthere, over the link cns holds to it, directly or through the relay. Any program on this device can\nuse the port, as with ssh -L. DEVICE must grant this one shell, or the port alone: on DEVICE, run\ncns peer grant NAME port:5432 (several: port:5432,port:8080). A lost link closes its connections and\nreconnects, and the listener stays. Exit 3 when DEVICE no longer accepts this device, 4 when it no\nlonger lets it reach the port, 130 after Ctrl-C.\n\n--keep returns at once and leaves the forward to this device's daemon (cns up), which listens on\n127.0.0.1 only and carries each connection over its standing link to DEVICE, with the same grant,\nchecked for each connection, and the same limits. It keeps the forward across link losses and its\nown restarts, in a private file beside its state, until cns forward --stop DEVICE PORT. It never\nwakes DEVICE: a device asleep is reached once it wakes. cns forward --list shows each one: listening,\nwaiting for the link, or error and why, such as a port in use here, which it tries again. A device\nremoved here, or paired again as another device, stops its forwards. When --keep keeps nothing, it\nexits 4 when DEVICE refused this device the port, 3 when DEVICE no longer accepts this device or was\nremoved here meanwhile, else 1.\nExamples: cns forward studio 5432    cns forward studio 3000 --local 13000\n          cns forward studio 5432 --keep    cns forward --list    cns forward --stop studio 5432"
+    flag "-D --device" help="The paired device, in place of the DEVICE argument" {
+        arg "<name>"
+    }
+    flag "-l --local" help="The port to listen on here, on 127.0.0.1 only (default: PORT)" {
+        arg "<port>"
+    }
+    flag "-z --no-wake" help="When the device does not answer, do not wake it as cns wake would and wait up to 30 s for it"
+    flag "-B --keep" help="Hand the forward to this device's daemon, which keeps it, also across its restarts, until --stop; it never wakes DEVICE"
+    flag "-Q --list" help="List the forwards this device's daemon keeps, and what each does now"
+    flag "-X --stop" help="End the forward to DEVICE PORT that this device's daemon keeps"
+    flag "-j --json" help="With --list: print them as JSON, [{ device, port, local, state, via, why, since, ... }]"
+    flag "-S --state" help="With --keep, --list and --stop: the local daemon's state file" {
+        arg "<path>"
+    }
+    arg "[device]" help="A paired device's name, or --device" required=#false
+    arg "[port]" help="The port on localhost on the device, such as 5432" required=#false
+}
+cmd "proxy" help="Reach hosts on a paired device's local networks: a SOCKS5 proxy on 127.0.0.1 here whose connections leave from there" {
+    long_help "Reach hosts on a paired device's local networks: a SOCKS5 proxy on 127.0.0.1 here whose connections leave from there\n\nEach SOCKS5 CONNECT to 127.0.0.1:PORT here leaves from DEVICE, over the link cns holds to it, directly\nor through the relay: to hosts on its private local networks (10/8, 172.16/12, 192.168/16, fc00::/7\non a card with a MAC address), never a public address, and to DEVICE itself only on a port cns forward\ncould reach. DEVICE resolves names, so set the client to send them (socks5h, or Firefox's \"Proxy DNS\nwhen using SOCKS v5\"). DEVICE must grant this one proxy or shell: on DEVICE, run cns peer grant NAME\nproxy. Exit 3 when DEVICE no longer accepts this device, 4 when it no longer lets it use its\nnetworks, 130 after Ctrl-C.\nExamples: cns proxy studio    cns proxy studio --local 1081    curl -x socks5h://127.0.0.1:1080 http://nas.local:5000/"
+    flag "-D --device" help="The paired device, in place of the DEVICE argument" {
+        arg "<name>"
+    }
+    flag "-l --local" help="The port to listen on here, on 127.0.0.1 only (default: 1080)" {
+        arg "<port>"
+    }
+    arg "[device]" help="A paired device's name, or --device" required=#false
+}
+cmd "mount" help="Use a folder on a paired device as a drive here: a WebDAV server on 127.0.0.1, behind a password, for Finder, Explorer and Linux file managers" {
+    long_help "Use a folder on a paired device as a drive here: a WebDAV server on 127.0.0.1, behind a password, for Finder, Explorer and Linux file managers\n\nServes the folder until Ctrl-C, on 127.0.0.1 only. stdout gets the drive's URL, a password made for\nthis mount (any user name goes with it) and how to mount it: Finder > Go > Connect to Server, net use\non Windows (net start webclient first, as administrator, if it says the folder is not valid), dav://\nin GNOME Files and webdav:// in Dolphin. A relative or ~/ PATH starts at the remote user's home.\nEach read, save, new folder and rename is a files call checked on DEVICE, over the link cns holds to\nit: DEVICE must grant this one files. A save goes to a hidden .NAME.cns-part, then replaces NAME whole;\nof two saves to one file the last wins. A rename or move takes a file or an empty folder; a folder that\nholds anything, and every delete, are refused with the cns run line that does it, quoted to paste here.\nLinks on DEVICE are neither shown nor followed. Finder's ._ and .DS_Store files, from Finder, stay in this\ncommand's memory. A lost link is reached again. Exit 1 when the first attempt fails, 3 when DEVICE no\nlonger accepts this device, 4 when it no longer lets it use its files, 130 after Ctrl-C: eject the drive\nfirst.\nExamples: cns mount studio:~/projects    cns mount studio:/srv/www --local 14918"
+    flag "-l --local" help="The port to listen on here, on 127.0.0.1 only (default: 4918)" {
+        arg "<port>"
+    }
+    arg "<folder>" help="The folder, written DEVICE:PATH"
+}
+cmd "identity" help="Show this device's identity for pairing, creating it on first use" {
+    flag "-j --json" help="Print { publicKey, fingerprint, createdAt, path } as JSON"
+}
+cmd "ui" help="Move between named sessions on every paired device, one at a time or side by side in panes" {
+    long_help "Move between named sessions on every paired device, one at a time or side by side in panes\n\nA session fills the terminal. Ctrl-] opens the switcher: every paired device and its sessions,\nwith the selected session's screen beside them. In the switcher:\n  Enter   open the selected session         1-9   open that numbered session\n  Tab     the session before the last one   Esc   back to the session you came from\n  n       start the next shell-N on the selected device\n  +       add the selected session in a pane, up to four side by side\n  -       close the current session's pane; the session keeps running\n  x       kill the selected session (asks first)\n  d, q    detach: leave cns ui\nDetaching, or closing the terminal, leaves every session running; cns ui returns to them.\nA device removes a session an hour after its program ends. Each device's grants apply as\nwith cns sessions, cns shell --attach and cns kill.\nExamples: cns ui    cns ui studio    cns ui studio/build    cns ui -D studio -s build    cns ui --key C-b"
+    flag "-D --device" help="The device to open the switcher on, in place of the TARGET argument" {
+        arg "<name>"
+    }
+    flag "-s --session" help="With a device, the session to open at once, in place of DEVICE/SESSION" {
+        arg "<name>"
+    }
+    flag "-k --key" help="The key that opens the switcher, such as C-b (default: CNS_KEY, else C-])" {
+        arg "<key>"
+    }
+    arg "[target]" help="DEVICE to open the switcher on, or DEVICE/SESSION to open that session at once" required=#false
+}
+cmd "attach" help="Attach an interactive console to a local daemon" {
+    flag "-S --state" help="Local daemon state file" {
+        arg "<path>"
+    }
+}
+cmd "stop" help="Stop the local daemon and its peer connections; named sessions keep running (also cns daemon stop)" {
+    long_help "Stop the local daemon and its peer connections; named sessions keep running (also cns daemon stop)\n\nNamed sessions keep running once the daemon stops, and the next daemon adopts them. cns stop names\neach with its holder's pid; --end-sessions ends them, also when no daemon runs, as after a crash."
+    flag "-S --state" help="Local daemon state file" {
+        arg "<path>"
+    }
+    flag "-E --end-sessions" help="End the named sessions too, also those an older cns left running out of its reach"
+}
+cmd "completion" help="Print the script that tab-completes cns commands, options, paired devices, named sessions and DEVICE:PATH in a shell" {
+    long_help "Print the script that tab-completes cns commands, options, paired devices, named sessions and DEVICE:PATH in a shell\n\nLoad it in each shell once:\n  bash  in ~/.bashrc (~/.bash_profile on macOS):  eval \"$(cns completion bash)\"\n  zsh   in ~/.zshrc, after compinit:              source <(cns completion zsh)\n  fish  cns completion fish > ~/.config/fish/completions/cns.fish\n  pwsh  in $PROFILE:                              cns completion pwsh | Out-String | Invoke-Expression\nTab then completes commands and options, paired devices, a device's named sessions, and the\nremote path of cns cp DEVICE:PATH, one directory at a time. Sessions and paths come through the\nlocal daemon's link to the device (cns up), with the sessions or files grant the device gives\nthis one. A device that does not answer within 300 ms offers nothing; nothing else is dialed."
+    arg "<shell>" help="bash, zsh, fish or pwsh" {
+        choices "bash" "zsh" "fish" "pwsh"
+    }
+}
+cmd "help" help="display help for command" hide=#true {
+    arg "[command]…" required=#false var=#true
+}

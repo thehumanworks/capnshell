@@ -6,7 +6,8 @@ import { after, before, test } from "node:test";
 import { mock } from "bun:test";
 import * as config from "./config.js";
 import { generateIdentity } from "./identity.js";
-import { isLoopback, parseMcpOptions, parseOptions as parsePeerOptions, splitRemote, type DaemonConfig, type PeerConfig } from "./options.js";
+import { isLoopback, splitRemote, type DaemonConfig, type PeerConfig } from "./options.js";
+import { parseMcpOptions, parseOptions as parsePeerOptions } from "./peer-commands.js";
 import { expandGrants, savePairedPeer } from "./peers.js";
 
 const posix = process.platform !== "win32";
@@ -41,7 +42,7 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// Exercise Commander's real environment handling without inheriting user defaults
+// Exercise the commands' real environment handling without inheriting user defaults
 // or leaking an individual test's environment to other tests.
 function withEnvironment<T>(env: NodeJS.ProcessEnv, parse: () => T): T {
   const names = ["CNS_BIND", "CNS_PORT", "CNS_CWD", "CNS_KEY", "CNS_KITTY_KEYS", "CNS_MCP_ENV"];
@@ -135,6 +136,25 @@ test("loopback addresses are told from others", () => {
   assert.ok(isLoopback("::1"));
   assert.ok(!isLoopback("127.0.0.1.example.test"));
   assert.ok(!isLoopback("192.168.1.50"));
+});
+
+test("an option that is given or not never takes the next word, and an option's value is one word", { skip: !posix }, () => {
+  // Effect's own booleans read on, yes, 1 and the like after them as their value.
+  assert.deepEqual(parseOptions(["keys", "studio", "build", "-l", "1", "yes"]).keys, ["1", "yes"]);
+  assert.equal(parseOptions(["keys", "studio", "build", "-l", "1"]).literal, true);
+  assert.equal(parseOptions(["run", "-n", "studio", "--", "on"]).stdin, false);
+  assert.equal(parseOptions(["run", "studio", "--timeout=5", "--", "pwd"]).timeoutMs, 5);
+  // The word after an option that takes a value is its value, also when it starts with a dash.
+  assert.equal(parseOptions(["screen", "studio", "build", "--until", "-x"]).until, "-x");
+  assert.equal(parseOptions(["screen", "studio", "build", "-u", "--help"]).until, "--help");
+  assert.equal(parseOptions(["shell", "studio", "-c", "-v; ls"]).command, "-v; ls");
+  assert.equal(parseOptions(["shell", "--name", "run", "studio"]).name, "run");
+  // Not the delimiter, and not after it: there, nothing is an option or its value.
+  assert.throws(() => parseOptions(["screen", "studio", "build", "--until", "--"]), /option '-u, --until <text>' argument missing/);
+  assert.equal(parseOptions(["run", "studio", "--", "grep", "--cwd", "-r"]).command, "grep --cwd -r");
+  // Each option once: a second --timeout is not taken over the first.
+  assert.throws(() => parseOptions(["run", "studio", "-t", "1", "--timeout", "2", "--", "pwd"]), /option '--timeout' is given more than once/);
+  assert.throws(() => parseOptions(["run", "studio", "--no-secret", "--", "pwd"]), /unknown option '--no-secret'/);
 });
 
 test("rejects unknown commands", () => {

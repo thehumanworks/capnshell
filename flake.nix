@@ -27,6 +27,7 @@
           inherit capnweb-shell;
           cns = capnweb-shell;
           default = capnweb-shell;
+          usage = pkgs.callPackage ./nix/usage.nix { };
         }
       );
 
@@ -52,6 +53,9 @@
               pkgs.bash
               pkgs.git
               pkgs.dotenvx
+              # Reads what `cns --usage-spec` prints: `usage generate markdown`, `completion`
+              # and `sdk`, which `bun run build:sdk` writes sdk/ with.
+              self.packages.${system}.usage
             ];
             shellHook = ''
               echo "capnweb-shell: bun install --frozen-lockfile --ignore-scripts; bun run build"
