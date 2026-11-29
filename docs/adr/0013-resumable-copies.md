@@ -29,7 +29,9 @@ syncs or hashes a file on the device. An older peer answers a method it lacks wi
 - **Resume within one run.** cp continues each file from the last `writeFileAt` the destination
   confirmed. Before that, it checks two things with `stat`: the source's size and mtime are
   unchanged, and the destination is at least as long as the confirmed part. If either check fails,
-  that file starts over. A recursive copy keeps going file by file.
+  that file starts over. A recursive copy keeps going file by file. A drop after `renameFile` put
+  the copy in place, before its answer came: when every byte was confirmed, the source is unchanged
+  and the partial copy is gone, cp hashes NAME on each end, and a match ends the file.
 - **Progress.** One line on stderr, redrawn at most 4 times a second, and only when stderr is a TTY:
   `cns: 1.2 GiB of 4.0 GiB  30%  18.4 MiB/s  2:31 left`. A directory's copy has no total, so it
   shows what is in place and the rate. When the copy ends, the line becomes `cns: copied 4.0 GiB in
@@ -41,17 +43,31 @@ syncs or hashes a file on the device. An older peer answers a method it lacks wi
 ## Option B, as built
 
 - **`hashFile(path, length?)`** returns `{ sha256, bytes }`: the SHA-256 of the file's first
-  `length` bytes, or of all of it, and how many it covered. It reads 1 MiB at a time, stops after
-  10 minutes, and refuses a link, a directory or a pipe. It reveals less than `readFile` already
-  does, and is audited as `file.hash`.
+  `length` bytes, or of all of it, and how many it covered. Like `readFile`, it reads no further
+  than the size the opened file reports, so a file that reports none, as `/proc/PID/environ`,
+  hashes as empty: hashing past that size one byte longer each time would reveal, byte by byte,
+  what `readFile` does not. It reads 1 MiB at a time, one call at a time in a session (the next
+  waits), stops after 10 minutes or when the session closes, and refuses a link, a directory or a
+  pipe. It reveals less than `readFile` already does, and is audited as `file.hash`.
 - **`renameFile(from, to, { size?, mode? })`** puts a partial copy in place. `from` must be
-  `partName(basename(to))` in `to`'s folder, a regular file this user owns with no other name; `to`
-  must be missing or a regular file, never a link or a directory. It fsyncs `from`, checks that it
-  holds `size` bytes, gives it `to`'s permission bits (or, for a new file, its own within `mode`),
-  and renames it over `to`. On Windows a rename refused as busy or denied, as a virus scanner causes,
-  is tried again for about 1.5 s. It is audited as `file.rename`, by `to`.
-- **`writeFileAt`'s `part`** writes a partial copy: never through a link, and only to a regular file
-  this user owns with no other name, which is emptied only once that is known.
+  `partName(basename(to))` in `to`'s folder, a regular file with no other name that is this user's
+  or its folder owner's (below); `to` must be missing or a regular file this user may write, never a
+  link or a directory. A rename needs only the folder to be writable, so without that last check a
+  files-only peer could replace a read-only file, or another user's, that `writeFileAt` is refused:
+  `renameFile` opens `to` to write, without changing it, and is refused as `writeFileAt` would be.
+  It fsyncs `from`, checks that it holds `size` bytes, gives it `to`'s permission bits (or, for a
+  new file, its own within `mode`), and renames it over `to`. On Windows, and under WSL, a rename
+  refused as busy or denied, as a virus scanner causes, is tried again for about 1.5 s. It is
+  audited as `file.rename`, by `to`.
+- **`writeFileAt`'s `part`** writes a partial copy: never through a link, created (with `O_EXCL`)
+  only by a write from its start, so one that went missing is not made again with a hole, and only
+  to a regular file with no other name that the call creates or that is this user's or its folder
+  owner's, which is emptied only once that is known.
+- **Whose partial copy.** One that a call creates is its own, whatever owner the file system then
+  reports, as FAT, exFAT or NTFS mounted with a umask, sshfs without idmap, or a squashing NFS can.
+  One already there must be this user's or its folder owner's: the folder's owner may replace
+  anything in it anyway, sticky bit or not, and a mount that gives every file one owner gives the
+  folder that owner too. Another user's, as in sticky `/tmp`, is not written to.
 - All three take the same absolute paths as `stat` and `writeFileAt`, need `files` through
   `GrantedShell` like every file call, and add no grant. The files grant has no folder roots: any
   absolute path the device's user can reach is in reach, as it is for `writeFileAt`.
@@ -76,24 +92,36 @@ syncs or hashes a file on the device. An older peer answers a method it lacks wi
   rename, which costs a little time per file on a copy of many small ones.
 - **An earlier run's partial copy** is kept only if both ends hash the same over its length, each
   on the device that holds those bytes: here with `hashFile` locally, there with the call. Nothing
-  is read across a link to hash it. Otherwise it is emptied and the file starts over. A partial copy
-  that is a link, or not this user's, or has another name is refused with what to remove.
-- **A folder where no partial copy can be made.** If creating it fails with EACCES or EPERM, as in
-  a folder this user may not write to that holds a file it may, the file is written in place, as
-  before, and is not continued by a later run.
+  is read across a link to hash it. Otherwise it is emptied and the file starts over; when a hash
+  fails, as one that took more than 10 minutes, cp says why. A partial copy that is a link, has
+  another name, or is another user's is never written through: the file is written in place, as
+  below.
+- **A file this user may not write.** A read-only file, or another user's, is refused as writing
+  it in place was: here by `partFor`, before anything is copied; on a device by `renameFile`, once
+  the copy is whole, which keeps the partial copy for a later run.
+- **No partial copy.** If creating or opening it fails with EACCES or EPERM, as in a folder this
+  user may not write to that holds a file it may, or it is not this user's, the file is written in
+  place, as before, is not continued by a later run, and cp says so in one line. Only that call
+  counts: the first part of the source is read before the destination is opened, so a source that
+  cannot be read leaves the destination as it was.
 - **A tree** skips names of the form `.*.cns-part` on its source side, as skipped entries, so one
   copy's partial file is never taken for another's.
-- **Windows.** Without `O_NOFOLLOW`, a partial copy is looked at with `lstat` before it is opened,
-  and the file opened must have the same device and inode. A rename refused as busy is tried again;
-  here, one that still fails says to close the program that has the file open.
+- **Windows.** Without `O_NOFOLLOW`, a partial copy is looked at with `lstat` before and after it
+  is opened, and the file opened must have the same device and inode both times, so a link put there
+  after it was found missing is not written through. A rename refused as busy is tried again, and
+  under WSL too, whose Windows drives refuse renames as Windows does; here, one that still fails says
+  the file may be read-only or open in another program.
 
 ## Older devices
 
 A device whose handshake lacks the features falls back to what needs no new call: it is written in
 place, and a file from it to a partial copy here starts over, since its source cannot be hashed
-there. cp says so once, at the start: `cns: studio runs cns 2.17.0, which cannot continue a partial
+there. cp says so once, at the start: `cns: studio runs cns 2.20.0, which cannot continue a partial
 copy, so if this copy stops, running it again starts over; update cns there to continue copies`.
-The give-up message then says `Run the same cns cp again to copy it again.` Nothing fails.
+The give-up message then says `Run the same cns cp again to copy it again.` Nothing fails. A copy
+from such a device that stops leaves its partial copy here; cp names it, and the next run copies
+the file from the start over it.
 
-Nothing locks files. Two copies to the same NAME at once can still interfere with each other, as
-they could before.
+Nothing locks files, so two cns cp runs to the same NAME at once are not supported. They share
+`.NAME.cns-part`; the one that finishes second finds it gone and fails, saying to run one cns cp to
+a file at a time. If their sources differ, the file the first put in place may hold parts of both.

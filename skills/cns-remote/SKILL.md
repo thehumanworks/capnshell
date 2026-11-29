@@ -102,8 +102,13 @@ or device there is written in place, and a directory there is refused.
   it checks the `.NAME.cns-part` by hash on each device and sends only the rest. Ctrl-C (exit 130)
   and other failures that leave a partial copy say the same. Do not delete `.cns-part` files you
   mean to continue.
+- When the `.NAME.cns-part` there is another user's, or none can be made in that folder, `cp`
+  says it writes the file in place; such a file starts over if the copy stops.
+- Run one `cns cp` to a destination at a time: two at once share its partial copy, and the one
+  that finishes second fails.
 - A device on an older `cns` gets one line saying it cannot continue a partial copy: there,
-  files are written in place and a copy that stops starts over.
+  files are written in place and a copy that stops starts over. A copy from one to here that
+  stops leaves its `.NAME.cns-part`, which the next run copies over from the start.
 - Progress shows only when stderr is a terminal, so piped output holds no progress lines.
 
 When you do not know which device or folder holds a file:
