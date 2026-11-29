@@ -147,27 +147,52 @@ and Dolphin by hand. Also CLI, completion, README, `skills/cns-remote`. B is ~60
 
 ## As built
 
-- **Deletes wait on ADR 0017.** No `removeFile` was added: DELETE is sync's B, 403 with `cns run
-  studio -- rm -- 'PATH'` on stderr (`rm -r --` for a folder; on a Windows device `Remove-Item
-  -LiteralPath 'PATH'`, as the move's hint is `Move-Item -LiteralPath 'FROM' -Destination 'TO'`).
-  Finder's `._` and `.DS_Store` files, which live in memory, are deleted. Once ADR 0017 decides,
-  `remove()` in `src/mount.ts` calls `removeFile(root, relative)` on a device that lists it, as
-  `move()` calls `moveFile`.
-- **The challenge offers Digest alone.** Bun joins two `WWW-Authenticate` headers into one, which
-  RFC 7235 allows and some clients misread. Basic sent unasked (`curl -u`) is still taken.
-- **moveFile's names** are `/`-separated and relative to root, each checked on the device as the
+- **Deletes wait on ADR 0017.** No `removeFile` was added: DELETE is sync's B, 403 with the `cns
+  run` that deletes on stderr. Finder's `._` and `.DS_Store` files, which live in memory, are
+  deleted. Once ADR 0017 decides, `remove()` in `src/mount.ts` calls `removeFile(root, relative)`
+  on a device that lists it, as `move()` calls `moveFile`.
+- **The hints are pasted into a shell here**, which strips one level of quotes, and `cns run` joins
+  its words with spaces: so the device's command is one word for this device's shell (Bash, or
+  PowerShell on Windows), and each path in it a word for the device's, quoted only where a
+  character needs it: `cns run studio -- 'rm -r -- '\''/home/me/My Folder'\'''`. On a Windows
+  device the commands are `Remove-Item -LiteralPath 'PATH' [-Recurse]` and
+  `[System.IO.Directory]::Move('FROM', 'TO')`, which reads no wildcards. No line is printed for a
+  name with control or format characters, which stderr would not show as they are, nor, on Windows
+  here, for one with `"`, which Windows PowerShell 5.1 passes to a program unescaped; stderr then
+  says to do it on the device.
+- **Reads.** GET, HEAD and COPY stat the file afresh, never from the 2 s cache. A read is cut off
+  (the stream errors, never a short end) when a part's `size` differs from the one its headers
+  gave, and the last of several parts goes only once a fresh `stat` finds the same size and time;
+  a first part already changed is 503 with `Retry-After: 1`.
+- **Finder's files** stay in memory only for Finder's own requests (a `User-Agent` of `WebDAVFS` or
+  `WebDAVLib`); any other client reads and writes the device's `._` and `.DS_Store` files as files.
+- **Case.** On a Mac's or Windows' device, partial copies are hidden and Finder's names found in any
+  case, and saves to names that differ only in case take turns, as they share one partial copy.
+- **moveFile** takes `/`-separated names relative to root, each checked on the device as the
   mount checks names (`partOfPath`), so a peer's call cannot climb out with `..` or a drive letter.
   Its refusals start with their code (`ENOTEMPTY:`, `EXDEV:`), which the mount maps to 403 and 412.
-  It also refuses a `to` that is another hard link of `from`; a rename to another case of its own
-  name, on a file system that takes the two for one, is let through.
+  An empty folder moves only when it is this user's and its owner may write it, so another user's
+  empty folder in a shared folder is not renamed and made again; on Windows, whose `stat` names no
+  owner, the folder's ACL decides, as for any rename there. It also refuses a `to` that is another hard link of `from`; a rename to another case of
+  its own name, on a file system that takes the two for one, is let through.
+- **Authentication.** The challenge offers Digest alone: Bun joins two `WWW-Authenticate` headers
+  into one, which RFC 7235 allows and some clients misread; Basic sent unasked (`curl -u`) is still
+  taken. Each nonce's `nc` and `cnonce` are taken once, and a nonce answers at most 10,000
+  requests: a request seen again gets a new nonce with `stale=TRUE`, without the password. A
+  request whose `Sec-Fetch-Site` is other than `none` or `same-origin` is 403, as one with an
+  `Origin` is. LOCK, PROPPATCH and MKCOL bodies over 64 KiB are 413. Sizes and times from the
+  device that are not numbers in range are 502, never put in XML.
 - **A device removed here** (`cns peer remove studio`), or another saved under its name, is looked
-  for at most once a second, at a request: the mount exits 3 even while its own link stays up.
+  for at most once a second, once a request is authenticated: the mount exits 3 even while its own
+  link stays up.
 - **Small things.** The status line reads `(Ctrl-C stops; eject the drive first)`; a lost link says
   `the link to studio was lost; reconnecting`, then `reconnected to studio via ...`. The mount never
-  wakes a sleeping device, as forward's first link may. GET of a folder is 200 with no body; MOVE or
-  COPY onto a folder is 403, with or without `Overwrite`.
+  wakes a sleeping device, as forward's first link may. GET of a folder is 200 with no body. MOVE or
+  COPY onto a folder is 412 with `Overwrite: F`, as RFC 4918 says, and 403 with `T`. A case-only
+  MOVE over another file, on a device that tells cases apart, replaces it only with `Overwrite: T`
+  (204).
 - **Not done here:** Finder, Explorer, GNOME Files and Dolphin by hand. Tests drive real daemons with
-  `fetch` and `curl --digest` (`src/mount-e2e.test.ts`).
+  `fetch` and `curl --digest`, through the mount's own link and the daemon's (`src/mount-e2e.test.ts`).
 
 ## Known limits
 

@@ -698,10 +698,11 @@ export function createCli(): Command {
       "Each read, save, new folder and rename is a files call checked on DEVICE, over the link cns holds to",
       "it: DEVICE must grant this one files. A save goes to a hidden .NAME.cns-part, then replaces NAME whole;",
       "of two saves to one file the last wins. A rename or move takes a file or an empty folder; a folder that",
-      "holds anything, and every delete, are refused with the cns run that does it. Links on DEVICE are",
-      "neither shown nor followed. Finder's ._ and .DS_Store files stay in this command's memory. A lost link",
-      "is reached again. Exit 1 when the first attempt fails, 3 when DEVICE no longer accepts this device, 4",
-      "when it no longer lets it use its files, 130 after Ctrl-C: eject the drive first.",
+      "holds anything, and every delete, are refused with the cns run line that does it, quoted to paste here.",
+      "Links on DEVICE are neither shown nor followed. Finder's ._ and .DS_Store files, from Finder, stay in this",
+      "command's memory. A lost link is reached again. Exit 1 when the first attempt fails, 3 when DEVICE no",
+      "longer accepts this device, 4 when it no longer lets it use its files, 130 after Ctrl-C: eject the drive",
+      "first.",
       "Examples: cns mount studio:~/projects    cns mount studio:/srv/www --local 14918",
     ].join("\n"))
     .action(async (folder: string, options: { local?: string }) => {

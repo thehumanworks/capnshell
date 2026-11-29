@@ -165,8 +165,12 @@ cns mount studio:/srv/www --local 14918      # another port here when 4918 is ta
   replace NAME whole; of two saves to one file, the last wins. Links on the device are neither
   shown nor followed.
 - A rename or move takes a file or an empty folder. A folder that holds anything, and every
-  delete, are refused (403 in the file manager), and stderr gives the `cns run studio -- mv`
-  or `rm` that does it with `shell`: tell the user, and do not run it for them unasked.
+  delete, are refused (403 in the file manager), and stderr gives the line that does it with
+  `shell`, as `cns run studio -- 'rm -r -- '\''/home/me/My Folder'\'''`. Give the user that
+  line exactly as printed: it is quoted for this device's shell (bash, or PowerShell on
+  Windows) and, inside, for the device's, so retyping or requoting it, or running it through
+  another shell, can touch other files. Do not run it for them unasked. A name that cannot go
+  on a command line gets no line: it is done on the device.
 - It exits 4 when the device no longer lets this one use its files, with the command to run
   there, and 3 when it no longer accepts this one. A device whose cns cannot rename files gets
   `update it: cns upgrade studio` on stderr when a move is tried.

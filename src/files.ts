@@ -466,11 +466,13 @@ export async function moveFile(root: string, from: string, to: string, options: 
   if (moving.isDirectory()) {
     if ((await readdir(source)).length) throw refusal("ENOTEMPTY", `${source} is a folder that holds files or folders: a move takes a file or an empty folder.`);
     // Another user's empty folder, in a folder this one may write, is not this one's to rename, and then to make again as its own.
-    // Its owner's write bit says whether this user may write it: access() would ask for the real user, not the effective one.
+    // On Windows, whose stat names no owner, the folder's ACL decides, as for any rename there.
     const user = process.geteuid?.();
-    if (user !== undefined && moving.uid !== user) throw refusal("EACCES", `${source} is another user's folder, which a move does not take.`);
-    const writes = user !== undefined ? (moving.mode & 0o200) !== 0 : await access(source, constants.W_OK).then(() => true, () => false);
-    if (!writes) throw refusal("EACCES", `${source} is a folder this user may not write, which a move does not take.`);
+    if (user !== undefined) {
+      if (moving.uid !== user) throw refusal("EACCES", `${source} is another user's folder, which a move does not take.`);
+      // Its owner's write bit: access() would ask for the real user, not the effective one.
+      if (!(moving.mode & 0o200)) throw refusal("EACCES", `${source} is a folder this user may not write, which a move does not take.`);
+    }
   } else if (moving.isFile()) await writable(source);
   else throw refusal("EPERM", `${source} is ${moving.isSymbolicLink() ? "a link" : "not a regular file"}, which a move does not take.`);
   const there = await lstat(target).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
