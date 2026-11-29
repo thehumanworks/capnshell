@@ -477,18 +477,23 @@ export function addPeerCommands(
  * for one. Each name must be a paired device, so a misspelt or removed one runs nothing anywhere.
  */
 function runFleet(name: string | undefined, secrets: boolean): ExpectedPeer[] | undefined {
-  let devices: ExpectedPeer[];
-  if (name !== undefined) {
-    if (!name.includes(",")) return undefined;
-    const names = name.split(",");
-    if (names.includes("")) throw new Error("Separate the devices' names with commas alone: cns run studio,nas -- command.");
-    devices = names.map((each) => resolvePeer(each));
-  } else {
-    if (secrets) throw new Error("--secret gives its values to each device: name them, as in cns run studio,nas --secret NAME -- command, rather than --all.");
-    // As for cns upgrade --all: every paired device but those removed here, and the gateway, which is never dialed.
-    devices = reachablePeers().filter((peer) => !peer.gateway).map((peer) => resolvePeer(peer.name));
-    if (!devices.length) throw new Error("No paired devices to run on. Pair with one first: cns pair.");
-  }
+  if (name !== undefined && !name.includes(",")) return undefined;
+  const names = name?.split(",") ?? [];
+  if (names.includes("")) throw new Error("Separate the devices' names with commas alone: cns run studio,nas -- command.");
+  if (name === undefined && secrets) throw new Error("--secret gives its values to each device: name them, as in cns run studio,nas --secret NAME -- command, rather than --all.");
+  const devices = severalDevices(names);
+  if (!devices.length) throw new Error("No paired devices to run on. Pair with one first: cns pair.");
+  return devices;
+}
+
+/**
+ * The devices a command reaches several of at once: each that `names` names, which must be a
+ * paired device, so a misspelt or removed one reaches nothing anywhere; or with none, as for
+ * cns upgrade --all, every paired device but those removed here and the gateway, which is never dialed.
+ */
+export function severalDevices(names: readonly string[]): ExpectedPeer[] {
+  const devices = names.length ? names.map((each) => resolvePeer(each))
+    : reachablePeers().filter((peer) => !peer.gateway).map((peer) => resolvePeer(peer.name));
   // Once each, by key: on a filesystem that ignores case, studio,Studio names one device twice.
   const seen = new Set<string>();
   return devices.filter((device) => !seen.has(device.publicKey) && !!seen.add(device.publicKey));

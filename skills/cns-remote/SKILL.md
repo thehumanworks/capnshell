@@ -1,6 +1,6 @@
 ---
 name: cns-remote
-description: Run commands, copy files, reach ports and drive terminal programs on the user's other devices with cns (cns run, cns cp, cns forward, cns shell -d, cns screen, cns keys), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
+description: Run commands, find and copy files, reach ports and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns forward, cns shell -d, cns screen, cns keys), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
 ---
 
 # Working on another device with cns
@@ -89,6 +89,21 @@ cns cp -r studio:~/photos nas:~/backup/   # device to device, through this one
 
 `cp` needs the `files` grant on each device it uses. A destination that is a directory, or
 ends in `/`, gets the source under its own name. Existing files are overwritten.
+
+When you do not know which device or folder holds a file:
+
+```sh
+cns find report                                  # MODIFIED (UTC), SIZE, DEVICE:PATH, newest first
+cns find '*.pdf' studio nas --in Documents --json  # one { device, path, size, mtime } per line
+```
+
+- It searches every device that grants `files` (or those named) at once, from the home or
+  `--in PATH` down, skipping hidden folders and `node_modules`, and in a home a Mac's
+  `Library` or a Windows `AppData`; `--in` names any of them to search it.
+- PATTERN is a file's name, not a path, in either case; a word without `* ? [ {` matches
+  names that contain it. Each `DEVICE:PATH` is quoted for the shell, ready for `cns cp`.
+- At most 200 per device and 1000 in all. stderr says when it cut, and has a line for each
+  device that refused or did not answer within 10 s (`--timeout MS`). Exit 1 if one did not.
 
 To show the user a file from another device on this device's screen, when they ask for that:
 
