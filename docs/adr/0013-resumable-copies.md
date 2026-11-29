@@ -51,23 +51,26 @@ syncs or hashes a file on the device. An older peer answers a method it lacks wi
   pipe. It reveals less than `readFile` already does, and is audited as `file.hash`.
 - **`renameFile(from, to, { size?, mode? })`** puts a partial copy in place. `from` must be
   `partName(basename(to))` in `to`'s folder, a regular file with no other name that is this user's
-  or its folder owner's (below); `to` must be missing or a regular file this user may write, never a
-  link or a directory. A rename needs only the folder to be writable, so without that last check a
+  (below); `to` must be missing or a regular file this user may write, never a link or a directory. A rename needs only the folder to be writable, so without that last check a
   files-only peer could replace a read-only file, or another user's, that `writeFileAt` is refused:
-  `renameFile` opens `to` to write, without changing it, and is refused as `writeFileAt` would be.
+  `renameFile` opens `to` to write, without changing it, and is refused as `writeFileAt` would be,
+  except that a running program (ETXTBSY) may be replaced, as installers do.
   It fsyncs `from`, checks that it holds `size` bytes, gives it `to`'s permission bits (or, for a
-  new file, its own within `mode`), and renames it over `to`. On Windows, and under WSL, a rename
+  new file, its own within `mode`), and renames it over `to`. FAT and exFAT keep no permission bits
+  and refuse fchmod (EPERM or ENOTSUP); the copy then keeps those it was made with, as a file
+  written in place does. On Windows, and under WSL, a rename
   refused as busy or denied, as a virus scanner causes, is tried again for about 1.5 s. It is
   audited as `file.rename`, by `to`.
 - **`writeFileAt`'s `part`** writes a partial copy: never through a link, created (with `O_EXCL`)
   only by a write from its start, so one that went missing is not made again with a hole, and only
-  to a regular file with no other name that the call creates or that is this user's or its folder
-  owner's, which is emptied only once that is known.
+  to a regular file with no other name that the call creates or that is this user's, which is
+  emptied only once that is known.
 - **Whose partial copy.** One that a call creates is its own, whatever owner the file system then
   reports, as FAT, exFAT or NTFS mounted with a umask, sshfs without idmap, or a squashing NFS can.
-  One already there must be this user's or its folder owner's: the folder's owner may replace
-  anything in it anyway, sticky bit or not, and a mount that gives every file one owner gives the
-  folder that owner too. Another user's, as in sticky `/tmp`, is not written to.
+  One already there must be this user's. Another user's is never written to, not even the folder
+  owner's: in a folder that user lets this one write, it would catch what this user copies. On a
+  file system that reports another owner, a later run therefore writes the file in place rather
+  than continue it.
 - All three take the same absolute paths as `stat` and `writeFileAt`, need `files` through
   `GrantedShell` like every file call, and add no grant. The files grant has no folder roots: any
   absolute path the device's user can reach is in reach, as it is for `writeFileAt`.
@@ -122,6 +125,12 @@ The give-up message then says `Run the same cns cp again to copy it again.` Noth
 from such a device that stops leaves its partial copy here; cp names it, and the next run copies
 the file from the start over it.
 
-Nothing locks files, so two cns cp runs to the same NAME at once are not supported. They share
-`.NAME.cns-part`; the one that finishes second finds it gone and fails, saying to run one cns cp to
-a file at a time. If their sources differ, the file the first put in place may hold parts of both.
+## Known limits
+
+- Nothing locks files, so two cns cp runs to the same NAME at once are not supported. They share
+  `.NAME.cns-part`; the one that finishes second finds it gone and fails, saying to run one cns cp
+  to a file at a time. The file the first put in place may hold zeros, where the other emptied the
+  partial copy to start over, even when both copy the same source, or parts of both when their
+  sources differ.
+- A read that hangs, as on a stalled network file system, blocks later `hashFile` calls in that
+  session until it returns: the 10-minute limit and the session's end are checked between reads.

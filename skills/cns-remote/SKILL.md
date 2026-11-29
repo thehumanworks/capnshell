@@ -104,8 +104,9 @@ or device there is written in place, and a directory there is refused.
   mean to continue.
 - When the `.NAME.cns-part` there is another user's, or none can be made in that folder, `cp`
   says it writes the file in place; such a file starts over if the copy stops.
-- Run one `cns cp` to a destination at a time: two at once share its partial copy, and the one
-  that finishes second fails.
+- Run one `cns cp` to a destination at a time; two at once are not supported. They share its
+  partial copy, the one that finishes second fails, and the file the first put in place may hold
+  zeros, even when both copy the same source.
 - A device on an older `cns` gets one line saying it cannot continue a partial copy: there,
   files are written in place and a copy that stops starts over. A copy from one to here that
   stops leaves its `.NAME.cns-part`, which the next run copies over from the start.
