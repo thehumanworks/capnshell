@@ -75,7 +75,7 @@ test("commands and options come from the program, without hidden ones", async ()
   assert.ok(!top.includes("__complete"));
   assert.deepEqual(await at(["s"]), ["screen", "secret", "sessions", "shell", "skills", "status", "stop"]);
   assert.deepEqual(await at(["peer", "re"]), ["remove", "revoke"]);
-  assert.deepEqual(await at(["cp", "-"]), ["--help", "--no-wake", "--recursive"]);
+  assert.deepEqual(await at(["cp", "-"]), ["--help", "--no-target-directory", "--no-wake", "--recursive"]);
   assert.deepEqual(await at(["forward", "-"]), ["--device", "--help", "--json", "--keep", "--list", "--local", "--no-wake", "--state", "--stop"]);
   for (const command of ["run", "shell"]) assert.ok((await at([command, "--no"])).includes("--no-wake"), command);
   assert.deepEqual(await at(["-"]), ["--help", "--token-file", "--version"]);

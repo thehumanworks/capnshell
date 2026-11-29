@@ -24,7 +24,7 @@ until a person on it paired with the other device, or joined a mesh, and chose w
 | Grant | Allows |
 | --- | --- |
 | `shell` | Run commands and open terminals. This is everything the user can do there. |
-| `files` | Read, write and list files (`cns cp`, the MCP file tools). Also reads skills. |
+| `files` | Read, write and list files (`cns cp`, the MCP file tools). `copy_files` needs it on both devices. Also reads skills. |
 | `skills` | Read `~/.agents/skills` only, without hidden files. Not part of `all`. |
 | `sessions` | All of `sessions:list`, `sessions:create`, `sessions:view`, `sessions:control`, `sessions:kill` |
 | `all` | `shell`, `files` and `sessions` |

@@ -72,7 +72,9 @@ Deploy again after upgrading cns. A connector can only be approved for tools the
 has, so a gateway left on an older cns cannot grant the tools a release adds. `cns gateway
 status` and `cns gateway approve` say when the gateway runs another cns than the one you run,
 and which tools it lacks; `approve` then grants the tools the gateway has. Before 2.3.1, an
-approval at a gateway older than cns failed with `Unknown tool list_skills`. On a device that
+approval at a gateway older than cns failed with `Unknown tool list_skills`. Redeploying
+leaves connectors as they were, each with the tools it was approved for: to get a tool a
+release adds, such as `copy_files` in 2.26.0, remove the connector and add it again. On a device that
 uses the gateway (`CNS_GATEWAY` set, or paired with it under the name `gateway`), `cns doctor` warns when the gateway is
 older than the `MIN_GATEWAY` in `src/worker-versions.ts`, the oldest this cns works with, which
 a release raises when it changes gateway code that cns relies on.
@@ -135,8 +137,8 @@ Upgrade every member to 2.6.0 or newer first. A member on an older cns cannot re
 that names the gateway, and leaves the mesh: after upgrading it, run `cns mesh join` there
 again. `cns mesh remove home gateway` takes the gateway out.
 [ADR 0009](../docs/adr/0009-gateway-in-a-mesh.md) has the design. A connector keeps the tools it was approved for: when a cns release
-adds tools, such as the skill tools and `list_secrets` in 2.3.0, remove the connector and add it
-again to approve them. `--tools read` includes the skill tools. Other commands:
+adds tools, such as the skill tools and `list_secrets` in 2.3.0, or `copy_files` in 2.26.0,
+remove the connector and add it again to approve them. `--tools read` includes the skill tools. Other commands:
 
 | Command | Does |
 | --- | --- |
@@ -156,6 +158,36 @@ pairings and meshes elsewhere; without `CNS_GATEWAY` it asks no gateway, and say
 owner, it can still approve connectors until its key is out of `OWNER_KEYS`: put the list
 without it with `npx wrangler@4.151.3 secret put OWNER_KEYS`, then list connectors with
 `cns gateway grants` and stop any it approved with `cns gateway revoke ID`.
+
+### Copying files between devices
+
+`copy_files` copies a file or folder from one device the connector reaches to another, as
+`cns cp` copies between two paired devices through the device it runs on: here each byte is
+decrypted from one device's link and encrypted again for the other's in the gateway, and
+never passes over a pairing of the two devices with each other. Both devices must grant the
+gateway `files`. The result is the file count, total size and each file's SHA-256, which
+each device works out itself.
+
+`wrangler.toml` sets no `[limits]`, so the Durable Object that runs every connector's tools
+has Cloudflare's defaults: 30 s of CPU per request (`limits.cpu_ms` can raise it to 5
+minutes), 128 MB of memory for the isolate, shared by all connectors, and no wall-clock
+limit while the client stays connected. Passing a byte on costs CPU (about 40 ms per MiB in
+Bun), so one call copies at most 128 MiB, two files at a time, and two copies run at once
+for the whole gateway (`GATEWAY_COPY` in `object.ts`). The MCP handler builds a server for
+each request, so the copies at once are counted on one object the Durable Object holds, for
+all its connectors together. A larger file is refused before any of it is copied, a folder
+stops at the file that would pass the limit, and a file that grows past it while it is
+copied is stopped; each error names the `cns cp` to run in a shell on a device paired with
+both devices instead. A third copy at once is refused, saying to wait or to run `cns cp`.
+The tool's description states the limits too.
+
+As anywhere, a copy whose path exists is refused unless `overwrite`, links are skipped and
+listed, and a copy that stopped names the `copy_files` call that finishes it where it went.
+
+A gateway deployed before `copy_files` lacks it, as `cns gateway status` says: redeploy it.
+A connector keeps the tools it was approved for, so one added before 2.26.0 has no
+`copy_files`: remove it and add it again to approve it. It writes files, so `--tools read`
+leaves it out.
 
 ## Notes
 
