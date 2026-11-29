@@ -578,6 +578,8 @@ export function createCli(): Command {
       "A packet goes to UDP port 9 at the network's broadcast address and at 255.255.255.255, so it does",
       "not cross a router. DEVICE must have Wake-on-LAN turned on, which most machines allow only on a",
       "wired card. Exit 0 when a packet went out, 4 when each sender refused this device, else 1.",
+      "cns run, cp, shell and forward do this themselves for a device that does not answer, through this",
+      "device or one that grants this one shell, and wait up to 30 seconds for it; --no-wake skips it.",
       "Examples: cns wake studio    cns wake studio --via nas    cns wake --mac 3c:22:fb:12:34:56",
     ].join("\n"))
     .action(async (name: string | undefined, { device, ...options }: { device?: string; via?: string; mac?: string; address?: string }) => {

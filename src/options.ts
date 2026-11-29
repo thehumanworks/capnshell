@@ -159,7 +159,7 @@ const naming = (option: string, what: string) => (value: string) => {
   return value;
 };
 /** --no-wake, for cns run, shell, cp and forward. */
-export const noWakeOption = ["-z, --no-wake", "Do not wake the device through one on its network when it does not answer, as cns wake would"] as const;
+export const noWakeOption = ["-z, --no-wake", "When the device does not answer, do not wake it as cns wake would and wait up to 30 s for it"] as const;
 /** -D, --device: the device a command reaches, given as an option in place of its DEVICE argument. */
 export const deviceOption = (description = "The paired device, in place of the DEVICE argument") =>
   new Option("-D, --device <name>", description).argParser(naming("device", "a paired device's name"));

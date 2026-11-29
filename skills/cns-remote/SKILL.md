@@ -53,8 +53,15 @@ cns run --all --timeout 60000 -- 'cns --version'
 
 ## A device that is offline: queue the command
 
-When `cns peers` shows the device `offline`, or the user wants a command run later, queue it
-on this device's daemon rather than retrying:
+A device that sleeps is often woken for you: when `cns run`, `cns cp`, `cns shell` or
+`cns forward` gets no answer and cns knows a device on its network that can send a Wake-on-LAN
+packet, it sends one, prints `cns: studio is not answering; waking it through nas ...` on
+stderr, and waits up to 30 seconds before going on. stdout stays the command's own. Do not add
+your own retry loop around that; add `--no-wake` (`-z`) when waking it is not wanted, as for a
+quick check that should fail fast: `cns run studio --no-wake -- uptime`.
+
+When `cns peers` shows the device `offline` and that did not bring it back, or the user wants a
+command run later, queue it on this device's daemon rather than retrying:
 
 ```sh
 cns run studio -n --when-online -- 'cd /srv/app && make test'   # prints an ID, returns at once
