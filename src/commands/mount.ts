@@ -146,9 +146,9 @@ export async function mount(folder: string, options: { local?: string }): Promis
       try { found = await plain(link.remote.stat(root)); }
       catch (error) {
         if (failure(error, first) || !/^E[A-Z]{2,}\b/.test(errorMessage(error))) throw error;
-        if (first) throw new Final(`There is no folder ${name}:${root} to mount (${errorMessage(error)}). cns find on ${name} looks for one.`, 1);
+        if (first) throw new Final(`There is no folder ${name}:${root} to mount (${errorMessage(error)}). Name one that is there, as in cns mount ${name}:~/projects.`, 1);
       }
-      if (first && found?.kind !== "directory") throw new Final(`${name}:${root} is not a folder: cns mount serves a folder, such as the one that holds it.`, 1);
+      if (first && found?.kind !== "directory") throw new Final(`${name}:${root} is not a folder: cns mount serves a folder, such as the one that holds it. cns cp copies a file.`, 1);
       const via = link.lent ? `this device's daemon (${link.via === "relay" ? "through the relay" : "directly"})` : link.via === "relay" ? "the relay" : "a direct link";
       return { link, info, via };
     } catch (error) {

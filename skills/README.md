@@ -6,7 +6,7 @@ the [Agent Skills](https://agentskills.io) format: a `SKILL.md` with a `name` an
 
 | Skill | Teaches |
 | --- | --- |
-| [cns-remote](cns-remote/SKILL.md) | Run commands, find and copy files and drive terminal programs on another device |
+| [cns-remote](cns-remote/SKILL.md) | Run commands, find, copy and mount files and drive terminal programs on another device |
 | [cns-skills](cns-skills/SKILL.md) | Find, read and copy skills kept on any paired device |
 | [cns-secrets](cns-secrets/SKILL.md) | Give commands mesh secrets without printing them |
 | [cns-access](cns-access/SKILL.md) | Pairing, grants, denials, meshes, bots, gateway approvals, lost devices and the audit log |

@@ -1,6 +1,6 @@
 ---
 name: cns-remote
-description: Run commands, find and copy files, reach ports and home networks and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns forward, cns proxy, cns shell -d, cns screen, cns keys), keep a forwarded port up without a terminal (cns forward --keep), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
+description: Run commands, find and copy files, reach ports and home networks and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns mount, cns forward, cns proxy, cns shell -d, cns screen, cns keys), keep a forwarded port up without a terminal (cns forward --keep), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
 ---
 
 # Working on another device with cns
@@ -146,6 +146,31 @@ It copies the file into a private temporary folder here and opens it with this d
 default app. It opens only PDFs, images, audio, video and plain text; another type is refused
 with the `cns cp` to run instead. To read a file yourself, use `cns cp` or `cns run`, not
 `cns open`.
+
+## A folder as a drive: cns mount
+
+When the user wants to browse or edit a folder of another device in their own apps (Finder,
+Explorer, an editor), rather than copy files back and forth:
+
+```sh
+cns mount studio:~/projects                  # WebDAV on 127.0.0.1:4918, until Ctrl-C
+cns mount studio:/srv/www --local 14918      # another port here when 4918 is taken
+```
+
+- Run it as a background process and wait for its stderr line `cns: serving studio:PATH via
+  ...`. stdout has the drive's URL, a password made for this mount, and how to mount it on
+  macOS, Windows and Linux: give the user those lines. Stop it when they are done, after they
+  eject the drive.
+- It needs `files` on the device, as cp does. Saves go through a hidden `.NAME.cns-part` and
+  replace NAME whole; of two saves to one file, the last wins. Links on the device are neither
+  shown nor followed.
+- A rename or move takes a file or an empty folder. A folder that holds anything, and every
+  delete, are refused (403 in the file manager), and stderr gives the `cns run studio -- mv`
+  or `rm` that does it with `shell`: tell the user, and do not run it for them unasked.
+- It exits 4 when the device no longer lets this one use its files, with the command to run
+  there, and 3 when it no longer accepts this one. A device whose cns cannot rename files gets
+  `update it: cns upgrade studio` on stderr when a move is tried.
+- To read or change files yourself, use `cns cp` or `cns run`, not a mount.
 
 ## A port on the device: cns forward
 
