@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { appendFile, chmod, chown, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, chown, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -655,6 +655,36 @@ test("a copy into a folder another user owns and this one may write never fills 
   assert.equal(await readFile(path.join(shared, "secret.txt"), "utf8"), "nobody's secret");
   assert.equal((await stat(path.join(shared, "secret.txt"))).uid, 65534);
   assert.deepEqual(notes, [`${path.join(shared, "secret.txt")} is written in place, so if this copy stops it starts over: ${trap} is not a file of this user's`]);
+});
+
+test("a file system that refuses to set permission bits, as FAT does, still gets its copies, here and on a device", async () => {
+  const here = await folder();
+  const home = await folder();
+  const bytes = randomBytes(5 * MiB);
+  await writeFile(path.join(here, "big.bin"), bytes);
+  // Every file handle's fchmod is refused while this runs, as FAT and exFAT refuse it.
+  const opened = await open(path.join(here, "big.bin"), "r");
+  const prototype = Object.getPrototypeOf(opened) as { chmod(mode: number): Promise<void> };
+  await opened.close();
+  const chmod = prototype.chmod;
+  const refusing = (code: string) => () => Promise.reject(Object.assign(new Error(`${code}: refused, fchmod`), { code }));
+  const device = studio(home, { continues: true });
+  const studioSide = await relinkingSide("studio", device.connect, device.relink);
+  try {
+    prototype.chmod = refusing("EPERM");
+    await copy(localSide(), path.join(here, "big.bin"), localSide(), path.join(home, "here.bin"));
+    prototype.chmod = refusing("ENOTSUP");
+    await copy(localSide(), path.join(here, "big.bin"), studioSide, "there.bin");
+    // Any other failure still stops the copy.
+    prototype.chmod = refusing("EIO");
+    await assert.rejects(copy(localSide(), path.join(here, "big.bin"), localSide(), path.join(home, "failed.bin")), { message: "EIO: refused, fchmod" });
+  } finally {
+    prototype.chmod = chmod;
+    studioSide.close();
+  }
+  assert.deepEqual(await readFile(path.join(home, "here.bin")), bytes);
+  assert.deepEqual(await readFile(path.join(home, "there.bin")), bytes);
+  assert.equal((await readdir(home)).includes("failed.bin"), false);
 });
 
 test("a file in a folder where no partial copy can be made is written in place, here and on a device, as said", { skip: !posix }, async () => {

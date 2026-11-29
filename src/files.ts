@@ -171,6 +171,18 @@ export async function writable(file: string): Promise<void> {
   await (await openRegular(file, constants.O_WRONLY, { refused: () => new Error(`Cannot replace ${file}: it is not a regular file.`) })).close();
 }
 
+/**
+ * Give a partial copy the permission bits it is to have, where its file system keeps them. FAT and
+ * exFAT refuse (EPERM or ENOTSUP), and the copy keeps the bits it was made with, as a file written
+ * in place does.
+ */
+export async function setPartMode(handle: Pick<FileHandle, "chmod">, mode: number): Promise<void> {
+  try { await handle.chmod(mode); }
+  catch (error) {
+    if (!(error instanceof Error && "code" in error && (error.code === "EPERM" || error.code === "ENOTSUP"))) throw error;
+  }
+}
+
 /** Whether renames are tried again when refused as busy: on Windows, and under WSL, whose Windows drives refuse them as Windows does. */
 export const retriesRenames = (platform: string = process.platform, release: string = os.release()) =>
   platform === "win32" || (platform === "linux" && /microsoft/i.test(release));
@@ -367,7 +379,7 @@ export async function hashFile(file: string, length?: number, { stopped = () => 
  * `to`, over `to`. `from` must be a regular file with no other name and this user's (openRegular),
  * and `to` nothing yet or a regular file this user may write, never a link or a directory. The copy
  * is synced to disk first, checked against `size`, and given `to`'s permission bits, or for a new
- * file `from`'s within `mode`.
+ * file `from`'s within `mode`, where its file system keeps them (setPartMode).
  */
 export async function renameFile(from: string, to: string, options: RenameOptions = {}): Promise<void> {
   const part = path.resolve(pathSchema.parse(from));
@@ -386,7 +398,7 @@ export async function renameFile(from: string, to: string, options: RenameOption
     await handle.sync();
     const found = await handle.stat();
     if (size !== undefined && found.size !== size) throw new Error(`${part} holds ${found.size} bytes, not ${size}, so it was not put in place.`);
-    await handle.chmod(existing ? existing.mode & 0o777 : found.mode & mode);
+    await setPartMode(handle, existing ? existing.mode & 0o777 : found.mode & mode);
   } finally {
     await handle.close();
   }

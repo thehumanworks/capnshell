@@ -4,7 +4,7 @@ import path from "node:path";
 import type { RemoteFiles } from "../console.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import {
-  hashFile, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
+  hashFile, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "../files.js";
 import { explainDenial } from "../peers.js";
 import { MAX_WRITE_BYTES, type ShellInfo } from "../shell.js";
@@ -184,7 +184,7 @@ export function localSide(): Side {
               }
               // The file it replaces keeps its permission bits; a new one gets the source's, less the umask.
               const existing = await lstat(partOf).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
-              await handle.chmod(existing?.isFile() ? existing.mode & 0o777 : written.mode & mode & 0o777);
+              await setPartMode(handle, existing?.isFile() ? existing.mode & 0o777 : written.mode & mode & 0o777);
               const named = await lstat(file);
               if (named.dev !== written.dev || named.ino !== written.ino) {
                 throw new Error(`${file} was replaced while the copy was written to it, so it was not put in place. Run the same cns cp again.`);
