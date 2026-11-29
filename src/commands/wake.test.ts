@@ -3,11 +3,13 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { AuthError } from "../auth.js";
+import { errorMessage } from "../errors.js";
 import { fingerprint, generateIdentity } from "../identity.js";
 import { revokeDevice, savePairedPeer, type LanCard, type Permission } from "../peers.js";
 import { wakeHere, type SendPacket } from "../wake.js";
 import { commandLine, type Device, type Reach } from "./upgrade.js";
-import { planWake, reportLine, wake, wakeArguments, wakeExitCode, type Outcome } from "./wake.js";
+import { openOrWake, planWake, reportLine, wake, wakeArguments, wakeExitCode, type Outcome, type WakeOnUse } from "./wake.js";
 
 const key = () => generateIdentity().publicKey;
 const card = (mac: string, cidr: string): LanCard => ({ mac, cidr });
@@ -261,4 +263,111 @@ test("cns wake --mac sends from this device, and refuses what is not a MAC addre
   await assert.rejects(run("studio", { address: "192.168.1.23" }, unused, here, send), /--address goes with --mac/);
   await assert.rejects(run(undefined, {}, unused, here, send), /Name the paired device to wake: cns wake DEVICE\./);
   assert.equal(packets.length, 2);
+});
+
+/** A command's opening of its link to a device: it fails as `failure` says on try N, as unreachable by default, and then opens. */
+function link(fails: number, failure: (attempt: number) => unknown = () => new Error("Timed out connecting to ws://192.168.1.23:47381.")) {
+  const target = {
+    tries: 0,
+    async open() { if (++target.tries <= fails) throw failure(target.tries); return "link"; },
+  };
+  return target;
+}
+
+/** openOrWake as cns run, cp, shell and forward call it, keeping what it says; null `wake` is --no-wake. */
+async function opening(name: string, target: ReturnType<typeof link>, reach: Reach, wake: WakeOnUse | null = {}, signal = new AbortController().signal) {
+  const lines: string[] = [];
+  // The same object each time, as it holds whether the command woke a device already.
+  const options = wake ? Object.assign(wake, { waitMs: 3000, here: () => [], reach, ...wake, say: (line: string) => lines.push(line) }) : undefined;
+  try { return { value: await openOrWake(name, () => target.open(), signal, options), lines }; }
+  catch (error) { return { error, lines }; }
+}
+
+test("a command that finds a device not answering wakes it through a device on its network, as cns wake does, and opens its link once it answers", async (t) => {
+  await fleet(t);
+  const { reach, commands } = devices({ nas: () => ({ code: 0 }), pi: () => ({ code: 0 }) });
+  const target = link(2);
+  const { value, lines } = await opening("studio", target, reach);
+  assert.equal(value, "link");
+  assert.equal(target.tries, 3);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0], "studio is not answering; waking it through nas and pi and waiting up to 3 s (--no-wake skips this)");
+  assert.match(lines[1]!, /^studio is awake: it answered \d+ s after the wake packet$/);
+  assert.deepEqual(commands.sort(), [["nas", "cns wake --mac '3c:22:fb:12:34:56' --address '192.168.1.23'"], ["pi", "cns wake --mac '3c:22:fb:12:34:56' --address '192.168.1.23'"]]);
+  // This device sends it itself when it is on that network; the command's --timeout shortens the wait.
+  const packets: string[][] = [];
+  const send: SendPacket = async (mac, to) => { packets.push([mac, ...to]); return { sent: [...to], failed: [] }; };
+  const here = await opening("studio", link(1), devices({}).reach, { here: () => [card("a6:00:00:00:00:09", "192.168.1.40/24")], send, timeoutMs: 5000, waitMs: undefined });
+  assert.equal(here.value, "link");
+  assert.equal(here.lines[0], "studio is not answering; waking it from this device and through nas and pi and waiting up to 5 s (--no-wake skips this)");
+  assert.deepEqual(packets, [["3c:22:fb:12:34:56", "192.168.1.255", "255.255.255.255"]]);
+});
+
+test("when the woken device does not answer in time, the command fails with the usual error and what to try; one that refuses fails at once", async (t) => {
+  await fleet(t);
+  const { reach } = devices({ nas: () => ({ code: 0 }), pi: () => ({ code: 1, stderr: "nope" }) });
+  const asleep = await opening("studio", link(Infinity), reach, { waitMs: 1200 });
+  assert.equal(asleep.lines.length, 1);
+  assert.equal((asleep.error as Error).message, "Timed out connecting to ws://192.168.1.23:47381. studio did not answer within 1 s of the wake packet. It may need longer, or have Wake-on-LAN off: cns peers shows it online once its daemon has linked again, then run this again; cns doctor studio shows how it is reached.");
+  // A relay that closed the connection refused nothing; what it was stays, for the exit status.
+  const closed = await opening("studio", link(Infinity, () => new AuthError("closed", "The relay closed the connection.")), reach, { waitMs: 600 });
+  assert.ok(closed.error instanceof AuthError && closed.error.code === "closed");
+  // It woke, and does not take this device any more: that says so, and nothing waits longer.
+  const changed = await opening("studio", link(2, (attempt) => attempt === 1 ? new Error("unreachable") : new AuthError("identity-changed", "studio's identity changed.")), reach);
+  assert.ok(changed.error instanceof AuthError && changed.error.code === "identity-changed");
+  // No packet went out: each sender's line says why, and the command fails as it did.
+  const none = await opening("studio", link(1), devices({}).reach);
+  assert.equal((none.error as Error).message, "Timed out connecting to ws://192.168.1.23:47381.");
+  assert.deepEqual(none.lines.slice(1).sort(), [
+    "studio: not sent from nas: unreachable (Cannot connect to nas: connect ECONNREFUSED 192.168.1.9:47381). cns doctor nas shows how it is reached",
+    "studio: not sent from pi: unreachable (Cannot connect to pi: connect ECONNREFUSED 192.168.1.9:47381). cns doctor pi shows how it is reached",
+  ]);
+});
+
+test("nothing changes with --no-wake, for a device whose card cns does not know or with no device on its network, or when that one does not let this one run commands", async (t) => {
+  const { save } = await fleet(t);
+  // tv's network has hub on it, which lets this device use only its files.
+  save("tv", [card("3c:22:fb:00:00:01", "192.168.5.23/24")]);
+  savePairedPeer("hub", { publicKey: key(), addresses: [], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: ["files"] }, lan: [card("00:11:32:00:00:02", "192.168.5.10/24")] });
+  const { reach, reached } = devices({ nas: () => ({ code: 0 }), pi: () => ({ code: 0 }), hub: () => ({ code: 0 }) });
+  const cases: Array<[string, WakeOnUse | null]> = [["studio", null], ["box", {}], ["laptop", {}], ["tv", {}], ["nobody", {}]];
+  for (const [name, wake] of cases) {
+    const failure = new Error(`Timed out connecting to ${name}.`);
+    const target = link(1, () => failure);
+    const result = await opening(name, target, reach, wake);
+    assert.equal(result.error, failure, name);
+    assert.deepEqual(result.lines, [], name);
+    assert.equal(target.tries, 1, name);
+  }
+  assert.deepEqual(reached, []);
+});
+
+test("only a device that does not answer is woken, once in a command: never one that refused, one removed here, nor after Ctrl-C", async (t) => {
+  const { save } = await fleet(t);
+  const removed = save("old", [card("3c:22:fb:00:00:03", "192.168.1.30/24")]);
+  revokeDevice(fingerprint(removed));
+  const { reach, reached } = devices({ nas: () => ({ code: 0 }), pi: () => ({ code: 0 }) });
+  const refusals: Array<[string, unknown]> = [
+    ["studio", new AuthError("identity-changed", "studio's identity changed.")],
+    ["studio", new AuthError("not-paired", "Not paired with this device.")],
+    ["studio", new AuthError("refused", "Refused.")],
+    ["studio", new Error("Permission denied: shell not granted to laptop.")],
+    ["old", new Error("old was removed from this device (cns peer remove), so cns does not connect to it.")],
+  ];
+  for (const [name, failure] of refusals) {
+    const result = await opening(name, link(1, () => failure), reach);
+    assert.equal(result.error, failure, errorMessage(failure));
+    assert.deepEqual(result.lines, []);
+  }
+  const stopped = new AbortController();
+  stopped.abort();
+  assert.deepEqual((await opening("studio", link(1), reach, {}, stopped.signal)).lines, []);
+  assert.deepEqual(reached, []);
+  // One wake for the command, however many links it opens.
+  const once: WakeOnUse = {};
+  assert.equal((await opening("studio", link(1), reach, once)).value, "link");
+  const again = await opening("studio", link(1), reach, once);
+  assert.match(errorMessage(again.error), /^Timed out connecting/);
+  assert.deepEqual(again.lines, []);
+  assert.deepEqual(reached.sort(), ["nas", "pi"]);
 });

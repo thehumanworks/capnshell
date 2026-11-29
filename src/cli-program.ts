@@ -1,5 +1,5 @@
 import { Argument, Command, Option } from "commander";
-import { addDaemonCommand, addMcpCommand, addPeerCommands, deviceAndRest, deviceOption, oneDevice } from "./options.js";
+import { addDaemonCommand, addMcpCommand, addPeerCommands, deviceAndRest, deviceOption, noWakeOption, oneDevice } from "./options.js";
 import { CNS_VERSION } from "./version.js";
 
 export function createCli(): Command {
@@ -591,6 +591,7 @@ export function createCli(): Command {
     .argument("[port]", "The port on localhost on the device, such as 5432")
     .addOption(deviceOption("The paired device, in place of the DEVICE argument"))
     .option("-l, --local <port>", "The port to listen on here, on 127.0.0.1 only (default: PORT)")
+    .option(...noWakeOption)
     .addHelpText("after", [
       "",
       "Each connection to 127.0.0.1:LOCALPORT here reaches localhost:PORT on DEVICE, 127.0.0.1 or else ::1",
@@ -601,7 +602,7 @@ export function createCli(): Command {
       "longer lets it reach the port, 130 after Ctrl-C.",
       "Examples: cns forward studio 5432    cns forward studio 3000 --local 13000",
     ].join("\n"))
-    .action(async (name: string | undefined, port: string | undefined, given: { device?: string; local?: string }) => {
+    .action(async (name: string | undefined, port: string | undefined, given: { device?: string; local?: string; wake?: boolean }) => {
       const { device, after, options } = paired("forward", "DEVICE PORT", [name, port], given);
       if (after.length !== 1) throw new Error("forward takes a device and one port: cns forward DEVICE PORT [--local LOCALPORT].");
       const { forward } = await import("./commands/forward.js");

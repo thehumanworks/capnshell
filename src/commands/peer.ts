@@ -25,6 +25,7 @@ import { listeningAddresses } from "../addresses.js";
 import { serveControl, type PairingController } from "./daemon-server.js";
 import { daemonStatePath, keptSessions, listenFailure, removeStaleState } from "./daemon.js";
 import { runOneShot } from "./one-shot.js";
+import { openOrWake } from "./wake.js";
 import { infoSchema } from "./connect-device.js";
 import { describeVersion } from "../version.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
@@ -830,7 +831,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       // encrypted connection at the first of its addresses, or the relay, that answers as it.
       let link: DeviceLink;
       try {
-        link = await openDeviceLink(expect, identity, cancelled.signal);
+        link = await openOrWake(expect.name, (signal) => openDeviceLink(expect, identity, signal), cancelled.signal, command.wake ? { timeoutMs: command.timeoutMs } : undefined);
       } catch (error) {
         if (error instanceof AuthError) throw error;
         throw new Error(`Cannot connect to ${expect.name}: ${errorMessage(error)}`, { cause: error });

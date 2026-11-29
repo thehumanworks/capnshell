@@ -6,6 +6,7 @@ import { connectDevice } from "./connect-device.js";
 import { describeVersion } from "../version.js";
 import { explainDenial } from "../peers.js";
 import { continuesCopies, copy, LinkGone, localSide, relinkingSide, type CopyProgress, type Linked, type RelinkingSide, type Side } from "./copy.js";
+import { openOrWake, type WakeOnUse } from "./wake.js";
 
 /** How long cns cp keeps trying to reach a device again after its link drops. */
 export const RETRY_MS = Number(process.env.CNS_COPY_RETRY_MS) > 0 ? Number(process.env.CNS_COPY_RETRY_MS) : 2 * 60 * 1000;
@@ -126,14 +127,20 @@ export async function runCopy(config: PeerConfig): Promise<number> {
   let continues = true;
   const hint = () => continues ? "Run the same cns cp again: it continues from the partial copy." : "Run the same cns cp again to copy it again.";
   const opened = new Map<string, RelinkingSide>();
+  // Shared by both devices: a command wakes one once at most.
+  const wake: WakeOnUse | undefined = config.wake ? { say } : undefined;
   /** One side per device: within one device, one link serves both ends. */
   const sideOf = async (device: string | undefined): Promise<Side> => {
     if (device === undefined) return localSide();
     const known = opened.get(device);
     if (known) return known;
     const expect = device === config.expect.name ? config.expect : config.copyTo!;
+    // Only its first link: one that drops is reached again for RETRY_MS, as it is.
+    let first = true;
     const side = await relinkingSide(device, async (signal): Promise<Linked> => {
-      const { remote, info, lost, close } = await connectDevice(expect, signal);
+      const waking = first ? wake : undefined;
+      first = false;
+      const { remote, info, lost, close } = await connectDevice(expect, signal, (open) => openOrWake(device, open, signal, waking));
       return { files: remote, info, lost, close };
     }, { retryMs: RETRY_MS, say, final: lasting, hint });
     opened.set(device, side);

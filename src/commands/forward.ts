@@ -9,6 +9,7 @@ import { allowHint, resolvePeer } from "../peers.js";
 import { secureReady } from "../secure.js";
 import { RETRY_MAX_MS, RETRY_MIN_MS } from "../shell-recovery.js";
 import type { ShellApi } from "../shell.js";
+import { openOrWake } from "./wake.js";
 
 /** Say `message` on stderr, as cns forward says everything: it can hold the device's words. */
 export const say = (message: string) => { process.stderr.write(`cns: ${strictlyPrintable(message)}\n`); };
@@ -79,7 +80,7 @@ interface Linked { link: DeviceLink; handle: RpcStub<PortForward>; flow: Flow; t
  * this one, 4 when it no longer lets it reach the port, 1 for another failure, and 130, 143 or
  * 129 after Ctrl-C or another signal stopped it.
  */
-export async function forward(name: string, portText: string, options: { local?: string }): Promise<number> {
+export async function forward(name: string, portText: string, options: { local?: string; wake?: boolean }): Promise<number> {
   const port = portOf(portText, "PORT");
   const local = options.local === undefined ? port : portOf(options.local, "--local");
   const { publicKey } = resolvePeer(name);
@@ -175,7 +176,8 @@ export async function forward(name: string, portText: string, options: { local?:
   async function reach(first: boolean): Promise<Linked> {
     const device = saved();
     let link: DeviceLink;
-    try { link = await openDeviceLink(device, identity, stopping.signal); }
+    // Only before anything was forwarded, unless --no-wake: a device that sleeps later is reconnected to, as one that moved.
+    try { link = await openOrWake(name, (signal) => openDeviceLink(device, identity, signal), stopping.signal, first && options.wake !== false ? {} : undefined); }
     catch (error) { throw error instanceof AuthError ? error : new Error(`Cannot connect to ${name}: ${errorMessage(error)}`, { cause: error }); }
     try {
       const handle = await openForward(link.remote, name, port, first);
