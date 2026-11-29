@@ -22,9 +22,9 @@ async function script(file: string, body: string): Promise<string> {
   return file;
 }
 
-async function daemonAt(state: string): Promise<{ pid: number; version?: string }> {
+async function daemonAt(state: string): Promise<{ pid: number; version?: string; findsMise?: boolean }> {
   const control = await connectControl(state);
-  try { const { pid, version } = await control.remote.status(); return { pid, ...version ? { version } : {} }; } finally { control.close(); }
+  try { const { pid, version, findsMise } = await control.remote.status(); return { pid, ...version ? { version } : {}, findsMise }; } finally { control.close(); }
 }
 
 test("the daily check upgrades this device's daemon through mise and the restart worker, and the daemon that comes back records it", { skip: process.platform === "win32", timeout: 120000 }, async (t) => {
@@ -75,6 +75,8 @@ test("the daily check upgrades this device's daemon through mise and the restart
   const after = await daemonAt(studio.state);
   assert.notEqual(after.pid, before.pid);
   assert.equal(after.version, CNS_VERSION);
+  // The restart worker ran with mise first on the PATH, and the daemon it brought up says it finds it.
+  assert.equal(after.findsMise, true);
   const settings = readAuto()!;
   assert.deepEqual([settings.last?.from, settings.last?.to, settings.pending], ["2.7.0", CNS_VERSION, undefined]);
   // The daemon that restarted writes the end; the check in this process wrote its start to its own log.
@@ -83,7 +85,7 @@ test("the daily check upgrades this device's daemon through mise and the restart
   const status = await devices.cli(studio, ["upgrade", "--auto", "status", "--state", studio.state]);
   assert.equal(status.code, 0, status.output);
   assert.match(status.stdout, new RegExp(`^Last check: +.*, upgraded from cns 2\\.7\\.0 to ${CNS_VERSION.replaceAll(".", "\\.")}\\.$`, "m"));
-  assert.doesNotMatch(status.stdout, /does not upgrade itself/);
+  assert.doesNotMatch(status.stdout, /does not upgrade itself|No mise/);
   const summary = await devices.cli(studio, ["status", "--state", studio.state]);
   assert.equal(summary.code, 0, summary.output);
   assert.match(summary.stdout, new RegExp(`^Auto-upgrade: on, last check on \\d{4}-\\d\\d-\\d\\d: upgraded to ${CNS_VERSION.replaceAll(".", "\\.")}\\. cns upgrade --auto status says more\\.$`, "m"));

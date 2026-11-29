@@ -6,11 +6,12 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import type { AuditEntry } from "./audit.js";
 import {
-  autoFile, autoJson, AutoUpgrader, describeAuto, findMise, HERE, isDue, localDevice, readAuto, RESTART_MS, setAuto, THIS_DEVICE, updateAuto,
+  autoFile, autoJson, AutoUpgrader, describeAuto, HERE, isDue, localDevice, readAuto, RESTART_MS, setAuto, THIS_DEVICE, updateAuto,
   type AutoParts, type AutoSettings,
 } from "./auto-upgrade.js";
 import { autoSummary, commandLine, MISE_TOOL, type Device } from "./commands/upgrade.js";
 import { formatAudit } from "./commands/audit-cli.js";
+import { findMise } from "./runtime.js";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -450,7 +451,8 @@ test("a cns that Nix manages is left alone, without asking for mise, and status 
   assert.equal(last.reason, "Nix manages cns here");
   assert.match(last.next!, /^In its flake directory, run nix flake update capnshell/);
   assert.equal(audited[0]?.outcome, "left alone");
-  const lines = describeAuto(readAuto(), { running: true, upgradesItself: true, executable: nix }, { hostname: "nixbox", platform: "linux" });
+  const lines = describeAuto(readAuto(), { running: true, upgradesItself: true, executable: nix, missesMise: true }, { hostname: "nixbox", platform: "linux" });
+  assert.doesNotMatch(lines.join("\n"), /No mise/);
   assert.match(lines[2]!, /^Nix manages cns here, so each check leaves it alone\. In its flake directory, run nix flake update capnshell .*sudo nixos-rebuild switch --flake \./);
   assert.match(autoSummary(autoJson())!, /^Auto-upgrade: on, last check on \d{4}-\d\d-\d\d: left alone\.$/);
 });
@@ -471,6 +473,12 @@ test("mise not on the daemon's PATH is recorded with what to run, never thrown",
   updateAuto((current) => ({ ...current!, last: undefined }));
   await upgrader({ at: night, findMise: () => undefined, platform: "win32" }).checker.check();
   assert.match(readAuto()!.last!.next!, /^If mise installed cns here, add mise's folder to your user PATH, then run cns daemon restart; or upgrade by hand: /);
+  // --auto on and --auto status say so before any check, from what the daemon's status says.
+  const warning = (platform: NodeJS.Platform, missesMise?: boolean) =>
+    describeAuto(readAuto(), { running: true, upgradesItself: true, executable: old, ...missesMise === undefined ? {} : { missesMise } }, { platform }).filter((line) => line.startsWith("No mise"));
+  assert.deepEqual(warning("linux", true), ["No mise on the daemon's PATH, so its checks cannot upgrade cns. If mise installed cns here, run cns up --install from a shell where mise works, so that the daemon's service gets that shell's PATH."]);
+  assert.deepEqual(warning("win32", true), ["No mise on the daemon's PATH, so its checks cannot upgrade cns. If mise installed cns here, add mise's folder to your user PATH, then run cns daemon restart."]);
+  assert.deepEqual([warning("linux", false), warning("linux")], [[], []]);
 });
 
 /** PATH, SHELL and HOME as the test sets them, put back after it. */

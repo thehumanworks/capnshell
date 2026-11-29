@@ -13,7 +13,7 @@ async function daemonFacts(state?: string): Promise<DaemonFacts> {
   try {
     const status = await control.remote.status();
     const version = reportedVersion(status.version);
-    return { running: true, ...version ? { version } : {}, ...status.executable ? { executable: printable(status.executable) } : {}, upgradesItself: status.upgradesItself === true };
+    return { running: true, ...version ? { version } : {}, ...status.executable ? { executable: printable(status.executable) } : {}, upgradesItself: status.upgradesItself === true, missesMise: status.findsMise === false };
   } catch { return { running: false }; } finally { control.close(); }
 }
 

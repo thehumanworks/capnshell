@@ -49,6 +49,8 @@ service manager (launchd, systemd, Task Scheduler, Home Manager).
   aliases work. No mise is a recorded `failed: mise not found on the daemon's PATH`, with
   `cns up --install` from a shell where mise works as what to run; on Windows, whose task
   passes no environment, mise's folder added to the user `PATH`, then `cns daemon restart`.
+  The daemon's control status says whether it finds mise (`findsMise`, looked up at each call),
+  so `--auto on` and `--auto status` warn at once rather than after the first night.
 - **Left alone.** A daemon that runs from `/nix/store` is never handed to mise; each check is
   `left alone` with the Nix steps, and `--auto status` says so up front. Other installs get
   what `cns upgrade` would report for them.

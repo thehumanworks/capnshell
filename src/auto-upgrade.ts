@@ -8,7 +8,7 @@ import { AUTO_OUTCOMES, installPath, MISE_TOOL, nixSteps, prepareUpgrade, report
 import { errorMessage, strictlyPrintable } from "./errors.js";
 import { settingFiles } from "./peer-files.js";
 import { latestRelease } from "./releases.js";
-import { selfInvocation, selfPath } from "./runtime.js";
+import { findMise, selfInvocation, selfPath } from "./runtime.js";
 import { ShellApi } from "./shell.js";
 import { CNS_VERSION, compareVersions, describeVersion, reportedVersion } from "./version.js";
 
@@ -135,12 +135,6 @@ export function isDue(settings: AutoSettings | undefined, now: number): boolean 
   const inWindow = date.getHours() >= WINDOW_START_HOUR && date.getHours() < WINDOW_END_HOUR;
   return (inWindow && last < tonight) || now - last >= DAY;
 }
-
-/**
- * mise, as cns upgrade finds it on a paired device: on the daemon's PATH. Undefined when it is not
- * there, which the check records with what to run.
- */
-export const findMise = (): string | undefined => Bun.which("mise", { PATH: process.env.PATH ?? process.env.Path ?? "" }) ?? undefined;
 
 /**
  * How mise gets onto the daemon's PATH: launchd and systemd services keep the PATH cns up --install
@@ -428,6 +422,8 @@ export interface DaemonFacts {
   executable?: string;
   /** It runs the daily check: absent from a daemon from before cns upgrade --auto. */
   upgradesItself?: boolean;
+  /** It says mise is not on its PATH, so its checks cannot upgrade cns. */
+  missesMise?: boolean;
 }
 
 /**
@@ -441,10 +437,11 @@ export function describeAuto(settings: AutoSettings | undefined, daemon: DaemonF
     `Auto-upgrade is on for ${here}: its daemon upgrades cns itself, with the steps cns upgrade takes.`,
     `Checks:       once a day between ${WINDOW} here, or within an hour of waking once a day has passed since the last.`,
   ];
-  const executable = daemon.executable ?? selfPath();
-  if (installPath(executable) === "nix") lines.push(`Nix manages cns here, so each check leaves it alone. ${nixSteps(platform)}`);
+  const nix = installPath(daemon.executable ?? selfPath()) === "nix";
+  if (nix) lines.push(`Nix manages cns here, so each check leaves it alone. ${nixSteps(platform)}`);
   if (!daemon.running) lines.push("No daemon runs here, so nothing checks: cns up starts it.");
   else if (!daemon.upgradesItself) lines.push(`The daemon runs ${describeVersion(daemon.version)}, which does not upgrade itself: cns daemon restart moves it onto this cns, ${CNS_VERSION}.`);
+  else if (daemon.missesMise && !nix) lines.push(`No mise on the daemon's PATH, so its checks cannot upgrade cns. If mise installed cns here, ${misePathStep(platform)}.`);
   if (settings.heldBack) lines.push(`Held back:    cns ${settings.heldBack}, as the daemon did not come back on it after a restart. A newer release is tried; cns upgrade --auto on tries it again.`);
   if (settings.pending) lines.push(`Upgrading:    mise installed cns ${settings.pending.to} at ${localTime(settings.pending.at)}, and the daemon is restarting on it.`);
   lines.push(`Last check:   ${settings.last ? `${localTime(settings.last.at)}, ${describeRecord(settings.last)}` : "none yet."}`);
