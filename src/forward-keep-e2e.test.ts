@@ -171,7 +171,7 @@ test("cns forward --keep says a refusal at once and keeps nothing, and --stop en
 
   await devices.cli(studio, ["peer", "grant", "laptop", `port:${port}`, "--state", studio.state]);
   // A port word widens in place: the link stays, and the next forward is let through.
-  const keeping = await devices.cli(laptop, ["forward", "-D", "studio", port, "-l", local, "-k", "-S", laptop.state]);
+  const keeping = await devices.cli(laptop, ["forward", "-D", "studio", port, "-l", local, "-B", "-S", laptop.state]);
   assert.equal(keeping.code, 0, keeping.output);
   assert.equal(await echoed(local, "hi"), "hi");
   const stopping = await devices.cli(laptop, ["forward", "--stop", "studio", port, "--state", laptop.state]);
