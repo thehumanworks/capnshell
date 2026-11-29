@@ -49,14 +49,14 @@ test("cns run wakes a device that does not answer through a paired device on its
   assert.doesNotMatch(skipped.stderr, /waking/);
   assert.equal(existsSync(woke), false);
 
-  // studio wakes once nas has been asked to send the packet.
-  let waking = true;
+  // studio wakes once nas has been asked to send the packet; a run that never asks stops the watch.
+  let running = true;
   const woken = (async () => {
-    while (waking && !existsSync(woke)) await new Promise((resolve) => setTimeout(resolve, 100));
-    if (waking) await devices.up(studio, ports.studio);
+    while (running && !existsSync(woke)) await new Promise((resolve) => setTimeout(resolve, 100));
+    if (existsSync(woke)) await devices.up(studio, ports.studio);
   })();
-  t.after(() => { waking = false; });
   const ran = await devices.cli(laptop, ["run", "studio", "--", "echo hi"]);
+  running = false;
   await woken;
   assert.equal(ran.code, 0, ran.output);
   // The command's output alone on stdout, as a script reads it.
