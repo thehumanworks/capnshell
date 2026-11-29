@@ -24,6 +24,8 @@ export interface CopyRequest {
   source: CopyEnd;
   destination: CopyEnd;
   recursive: boolean;
+  /** -T: copy to the destination itself, never into it (CopyOptions). */
+  noTargetDirectory?: boolean;
 }
 
 /** A size as people read it: 512 B, 1.5 KiB, 18.4 MiB. */
@@ -69,8 +71,8 @@ interface Writer {
   finish?(size: number): Promise<void>;
 }
 
-/** What a path is, following links. */
-export interface Described { kind: FileKind; mode: number; size: number; mtimeMs: number }
+/** What a path is, following links; `link` when the path itself is one. */
+export interface Described { kind: FileKind; mode: number; size: number; mtimeMs: number; link?: boolean }
 
 /** The file operations a copy uses on one device. */
 export interface Side {
@@ -136,7 +138,10 @@ const unmade = (file: string, error: unknown) => /^(EACCES|EPERM)\b/.test(errorM
 export function localSide(): Side {
   const windows = process.platform === "win32";
   const described = async (target: string) => {
-    try { return await stat(target); } catch (error) { if (missing(error)) return undefined; throw error; }
+    try {
+      const own = await lstat(target);
+      return own.isSymbolicLink() ? { found: await stat(target), link: true } : { found: own, link: false };
+    } catch (error) { if (missing(error)) return undefined; throw error; }
   };
   return {
     prefix: "",
@@ -145,8 +150,8 @@ export function localSide(): Side {
     resolve: (value) => path.resolve(value),
     directoryIntent: (value) => (windows ? /[\\/]$/ : /\/$/).test(value),
     async stat(target) {
-      const found = await described(target);
-      return found && { kind: kindOf(found), mode: found.mode & 0o7777, size: found.size, mtimeMs: found.mtimeMs };
+      const at = await described(target);
+      return at && { kind: kindOf(at.found), mode: at.found.mode & 0o7777, size: at.found.size, mtimeMs: at.found.mtimeMs, link: at.link };
     },
     async list(directory) {
       return (await readdir(directory, { withFileTypes: true })).map((entry) => ({ name: entry.name, kind: kindOf(entry) }));
@@ -273,7 +278,7 @@ export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellI
     async stat(target) {
       try {
         const described = await call(() => plain(files.stat(target)));
-        return { kind: described.kind, mode: described.mode, size: described.size, mtimeMs: described.mtimeMs };
+        return { kind: described.kind, mode: described.mode, size: described.size, mtimeMs: described.mtimeMs, link: described.symlink === true };
       } catch (error) { if (missing(error)) return undefined; throw error; }
     },
     list: (directory) => call(() => plain(files.readdir(directory))),
@@ -582,7 +587,11 @@ async function transfer(from: Side, source: string, to: Side, file: string, mode
  * confirmed if the source's size and modification time are unchanged and the destination still
  * holds that part; otherwise the file starts over.
  */
-async function copyFile(from: Side, source: string, described: Described, to: Side, target: string, { progress, parts, note, starting, copied }: CopyOptions) {
+async function copyFile(from: Side, source: string, described: Described, to: Side, target: string, { progress, parts, note, links, starting, copied }: CopyOptions, skip: (entry: string, reason: string) => void) {
+  if (links === "skip" && (await relinked(() => to.stat(target)))?.link) {
+    skip(source, `${to.prefix}${target} is a link, which this copy does not write through`);
+    return;
+  }
   starting?.(source, described.size);
   let part = to.partFor ? await relinked(() => to.partFor!(target)) : undefined;
   let into = part ?? target;
@@ -630,6 +639,9 @@ async function copyFile(from: Side, source: string, described: Described, to: Si
   copied?.(source, target, described.size);
 }
 
+/** Why a link is skipped where CopyOptions.links is "skip". */
+const LINK_SKIPPED = "a link, which this copy does not follow";
+
 /** Run at most `limit` tasks at once; `drain` waits for the rest and throws the first failure. */
 function pool(limit: number) {
   const running = new Set<Promise<void>>();
@@ -661,8 +673,18 @@ export interface CopyOptions {
   note?: (message: string) => void;
   /** Files of a directory copied at once; PARALLEL_FILES unless set. */
   parallel?: number;
-  /** Told where on `to` the source goes, once that is known and before anything is copied. */
-  into?: (target: string) => void;
+  /**
+   * Copy to the destination itself, never into it, as GNU cp -T does: a directory there receives
+   * a directory's entries, and a file there is replaced, whatever its name.
+   */
+  noTargetDirectory?: boolean;
+  /**
+   * Links: followed to the files they point to (the default), or with "skip" not copied, and each
+   * told to `skipped`: one in a directory, a source that is one, and a destination file that is one.
+   */
+  links?: "follow" | "skip";
+  /** Told where on `to` the source goes, once that is known and before anything is copied; what it throws ends the copy there. */
+  into?: (target: string) => void | Promise<void>;
   /** Told of each file and its size before any of its bytes are copied; what it throws ends the copy there, without that file. */
   starting?: (source: string, size: number) => void;
   /** Told of each file once it is whole and in place at `target`, with the size its source had. */
@@ -671,23 +693,32 @@ export interface CopyOptions {
 
 /**
  * Copy `sourceValue` on `from` to `targetValue` on `to`, with scp's rules: a destination that
- * is a directory, or ends with /, receives the source under its own name; a directory needs
- * `recursive`. Returns how many entries were skipped: links to directories, broken links and
- * special files, which a directory copy does not follow or recreate, and names that are not
- * one entry's, which a device could send.
+ * is a directory, or ends with /, receives the source under its own name, unless
+ * `noTargetDirectory`; a directory needs `recursive`. Returns how many entries were skipped:
+ * links to directories, broken links and special files, which a directory copy does not follow
+ * or recreate, links where `links` is "skip", and names that are not one entry's, which a device
+ * could send.
  */
 export async function copy(from: Side, sourceValue: string, to: Side, targetValue: string, options: CopyOptions = {}): Promise<number> {
   const source = from.resolve(sourceValue);
   const described = await relinked(() => from.stat(source));
   if (!described) throw new Error(`${from.prefix}${source}: No such file or directory.`);
+  let skips = 0;
+  const skip = (entry: string, reason: string) => { skips++; options.skipped?.(`${from.prefix}${entry}`, reason); };
+  if (described.link && options.links === "skip") {
+    skip(source, LINK_SKIPPED);
+    return skips;
+  }
   if (described.kind === "directory" && !options.recursive) throw new Error(`${from.prefix}${source} is a directory; copy it with cns cp -r.`);
   if (described.kind !== "file" && described.kind !== "directory") throw new Error(`${from.prefix}${source} is not a regular file.`);
   let target = to.resolve(targetValue);
   const existing = await relinked(() => to.stat(target));
-  if (to.directoryIntent(targetValue) || existing?.kind === "directory") {
+  if (!options.noTargetDirectory && (to.directoryIntent(targetValue) || existing?.kind === "directory")) {
     target = to.paths.join(target, from.paths.basename(source));
-  } else if (existing && described.kind === "directory") {
-    throw new Error(`${to.prefix}${target} exists and is not a directory.`);
+  } else if (existing && (existing.kind === "directory") !== (described.kind === "directory")) {
+    throw new Error(existing.kind === "directory"
+      ? `Cannot copy a file over the directory ${to.prefix}${target}; move it away or name another destination.`
+      : `${to.prefix}${target} exists and is not a directory.`);
   }
   if (from === to) {
     const relative = from.paths.relative(source, target);
@@ -696,14 +727,12 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
       throw new Error(`Cannot copy ${from.prefix}${source} into itself, ${to.prefix}${target}.`);
     }
   }
-  options.into?.(target);
+  await options.into?.(target);
   if (described.kind === "file") {
     options.progress?.total(described.size);
-    await copyFile(from, source, described, to, target, options);
-    return 0;
+    await copyFile(from, source, described, to, target, options, skip);
+    return skips;
   }
-  let skips = 0;
-  const skip = (entry: string, reason: string) => { skips++; options.skipped?.(`${from.prefix}${entry}`, reason); };
   // A name from a listing is one entry's, never a path: on either side's separators, nor on Windows a stream's name.
   const separators = from.paths.sep === "\\" || to.paths.sep === "\\" ? /[\\/:\0]/ : /[/\0]/;
   const files = pool(options.parallel ?? PARALLEL_FILES);
@@ -724,11 +753,12 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
       if (PART.test(entry.name)) { skip(child, "a partial copy that an earlier cns cp left"); continue; }
       const copyTo = to.paths.join(into, entry.name);
       if (entry.kind === "directory") { await walk(child, copyTo); continue; }
+      if (entry.kind === "symlink" && options.links === "skip") { skip(child, LINK_SKIPPED); continue; }
       if (entry.kind === "file" || entry.kind === "symlink") {
         await files.add(async () => {
           // A link to a file is copied as the file; the mode is the target's.
           const current = await relinked(() => from.stat(child));
-          if (current?.kind === "file") return copyFile(from, child, current, to, copyTo, options);
+          if (current?.kind === "file") return copyFile(from, child, current, to, copyTo, options, skip);
           if (!current) skip(child, entry.kind === "symlink" ? "a broken link" : "removed during the copy");
           else skip(child, current.kind === "directory" ? "a link to a directory, which is not followed" : "not a regular file");
         });

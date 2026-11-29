@@ -111,7 +111,7 @@ export const lasting = (error: unknown) => authExitCode(error) !== 1 || /was rem
  * the exit status: 1 when entries were skipped.
  */
 export async function runCopy(config: PeerConfig): Promise<number> {
-  const { source, destination, recursive } = config.copy!;
+  const { source, destination, recursive, noTargetDirectory } = config.copy!;
   await secureReady();
   const meter = meterFor(process.stderr);
   const say = (message: string) => meter ? meter.note(`cns: ${message}`) : process.stderr.write(`cns: ${message}\n`);
@@ -149,7 +149,7 @@ export async function runCopy(config: PeerConfig): Promise<number> {
     const from = await sideOf(source.device);
     const to = await sideOf(destination.device);
     const skipped = await copy(from, source.path, to, destination.path, {
-      recursive, progress: meter, parts,
+      recursive, noTargetDirectory, progress: meter, parts,
       skipped: (entry, reason) => say(`skipped ${strictlyPrintable(entry)}: ${reason}`),
       note: (message) => say(strictlyPrintable(message)),
     });

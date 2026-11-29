@@ -879,3 +879,53 @@ test("a directory listing's name that is not one entry's is skipped, so nothing 
   assert.deepEqual(await readdir(path.join(here, "copy")), ["ok.txt"]);
   assert.deepEqual(skipped, [`studio:${path.join(home, "tree")}${path.sep}..: not the name of one entry`, `studio:${path.join(home, "tree")}${path.sep}../escape: not the name of one entry`]);
 });
+
+test("with noTargetDirectory (cns cp -T) a directory fills one of another name, never nesting, and a file never replaces a directory", { skip: !posix }, async () => {
+  const here = await folder();
+  const side = localSide();
+  await mkdir(path.join(here, "site", "sub"), { recursive: true });
+  await writeFile(path.join(here, "site", "a"), "a");
+  await writeFile(path.join(here, "site", "sub", "b"), "b");
+  await mkdir(path.join(here, "www"));
+  await writeFile(path.join(here, "www", "old"), "old");
+  const T = { recursive: true, noTargetDirectory: true };
+  // Twice, as a copy run again: the second fills the same directory.
+  for (let run = 0; run < 2; run++) assert.equal(await copy(side, path.join(here, "site"), side, path.join(here, "www"), T), 0);
+  assert.deepEqual((await readdir(path.join(here, "www"))).sort(), ["a", "old", "sub"]);
+  assert.equal(await readFile(path.join(here, "www", "sub", "b"), "utf8"), "b");
+  // A trailing / asks for a directory to copy into, which -T does not do either.
+  assert.equal(await copy(side, path.join(here, "site"), side, `${path.join(here, "www")}/`, T), 0);
+  assert.deepEqual((await readdir(path.join(here, "www"))).sort(), ["a", "old", "sub"]);
+  await assert.rejects(copy(side, path.join(here, "site", "a"), side, path.join(here, "www", "sub"), T),
+    { message: `Cannot copy a file over the directory ${path.join(here, "www", "sub")}; move it away or name another destination.` });
+  await assert.rejects(copy(side, path.join(here, "site"), side, path.join(here, "www", "a"), T), { message: `${path.join(here, "www", "a")} exists and is not a directory.` });
+  // Without it, the same copy goes under www by its own name.
+  await copy(side, path.join(here, "site"), side, path.join(here, "www"), { recursive: true });
+  assert.deepEqual((await readdir(path.join(here, "www"))).sort(), ["a", "old", "site", "sub"]);
+});
+
+test("a copy that skips links names each one, in a directory, as its source and as a destination file, and follows none", { skip: !posix }, async () => {
+  const here = await folder();
+  const side = localSide();
+  await mkdir(path.join(here, "site"));
+  await writeFile(path.join(here, "site", "a"), "a");
+  await writeFile(path.join(here, "outside"), "outside");
+  await symlink(path.join(here, "outside"), path.join(here, "site", "link"));
+  const skipped: string[] = [];
+  const skipping = { recursive: true, links: "skip" as const, skipped: (entry: string, reason: string) => { skipped.push(`${entry}: ${reason}`); } };
+  assert.equal(await copy(side, path.join(here, "site"), side, path.join(here, "copy"), skipping), 1);
+  assert.deepEqual(await readdir(path.join(here, "copy")), ["a"]);
+  assert.equal(await copy(side, path.join(here, "site", "link"), side, path.join(here, "copy", "b"), skipping), 1);
+  await symlink(path.join(here, "outside"), path.join(here, "copy", "c"));
+  assert.equal(await copy(side, path.join(here, "site", "a"), side, path.join(here, "copy", "c"), skipping), 1);
+  assert.equal(await readFile(path.join(here, "outside"), "utf8"), "outside");
+  assert.deepEqual((await readdir(path.join(here, "copy"))).sort(), ["a", "c"]);
+  assert.deepEqual(skipped, [
+    `${path.join(here, "site", "link")}: a link, which this copy does not follow`,
+    `${path.join(here, "site", "link")}: a link, which this copy does not follow`,
+    `${path.join(here, "site", "a")}: ${path.join(here, "copy", "c")} is a link, which this copy does not write through`,
+  ]);
+  // By default, as cns cp copies, a link to a file is copied as the file.
+  assert.equal(await copy(side, path.join(here, "site"), side, path.join(here, "followed"), { recursive: true }), 0);
+  assert.equal(await readFile(path.join(here, "followed", "link"), "utf8"), "outside");
+});

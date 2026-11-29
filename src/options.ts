@@ -52,6 +52,8 @@ const peerOptionsSchema = z.strictObject({
   stdin: z.boolean().default(true),
   all: z.boolean().optional(),
   recursive: z.boolean().optional(),
+  /** cp -T, --no-target-directory: false when given. */
+  targetDirectory: z.boolean().optional(),
   whenOnline: z.boolean().optional(),
   at: z.string().optional(),
 });
@@ -348,8 +350,9 @@ export function addPeerCommands(
     }
     if (role === "sessions") command.option("-j, --json", "Print the sessions as JSON");
     if (role === "cp") {
-      command.option("-r, --recursive", "Copy directories and everything in them");
-      command.addHelpText("after", "\nEither path, or both, is on a paired device, written DEVICE:PATH. A relative or ~/ remote path\nstarts at the remote user's home. A destination that is a directory, or ends with /, receives\nthe source under its own name. New files keep the source's permission bits. -r copies a\ndirectory; links to files are copied as files, links to directories and special files are\nskipped, and the command then exits 1. Between two paired devices the data passes through\nthis one. Needs the files grant on each paired device.\nEach file is written as .NAME.cns-part beside NAME until it is whole, then replaces NAME,\nkeeping its permission bits. When a link drops, cp tries to reach the device again for up to\n2 minutes, then continues each file from the last part the other side confirmed. If it stops,\nrunning the same cns cp again continues from the .NAME.cns-part, here or on a device whose cns\nhashes and renames files. Two cns cp runs to one file at once are not supported: the file can\nend up holding zeros. Ctrl-C exits 130. Progress shows on a terminal.\nExamples: cns cp ./build.tar.gz studio:/tmp/    cns cp studio:~/notes.txt .\n          cns cp -r ./site studio:/srv/    cns cp -r studio:~/photos nas:~/backup/");
+      command.option("-r, --recursive", "Copy directories and everything in them")
+        .option("-T, --no-target-directory", "Copy to the destination itself, never into it: a directory there receives a directory's entries");
+      command.addHelpText("after", "\nEither path, or both, is on a paired device, written DEVICE:PATH. A relative or ~/ remote path\nstarts at the remote user's home. A destination that is a directory, or ends with /, receives\nthe source under its own name; with -T it is the copy itself, so cns cp -r -T ./site\nstudio:/srv/www fills an existing www. New files keep the source's permission bits. -r copies\na directory; links to files are copied as files, links to directories and special files are\nskipped, and the command then exits 1. Between two paired devices the data passes through\nthis one. Needs the files grant on each paired device.\nEach file is written as .NAME.cns-part beside NAME until it is whole, then replaces NAME,\nkeeping its permission bits. When a link drops, cp tries to reach the device again for up to\n2 minutes, then continues each file from the last part the other side confirmed. If it stops,\nrunning the same cns cp again continues from the .NAME.cns-part, here or on a device whose cns\nhashes and renames files. Two cns cp runs to one file at once are not supported: the file can\nend up holding zeros. Ctrl-C exits 130. Progress shows on a terminal.\nExamples: cns cp ./build.tar.gz studio:/tmp/    cns cp studio:~/notes.txt .\n          cns cp -r ./site studio:/srv/    cns cp -r studio:~/photos nas:~/backup/");
     }
     if (role === "keys") {
       command.option("-l, --literal", "Send every argument as literal text, without key names")
@@ -419,11 +422,12 @@ export function addPeerCommands(
         const to = splitRemote(destination);
         if (!from && !to) throw new Error("cp needs a path on a paired device, written DEVICE:PATH.");
         if ((!from && !source) || (!to && !destination)) throw new Error("cp needs a local path.");
-        const { recursive } = command.opts<{ recursive?: boolean }>();
+        const { recursive, targetDirectory } = command.opts<{ recursive?: boolean; targetDirectory?: boolean }>();
         const copy: CopyRequest = {
           source: from ? { device: from.target, path: from.path } : { path: source },
           destination: to ? { device: to.target, path: to.path } : { path: destination },
           recursive: recursive === true,
+          ...targetDirectory === false ? { noTargetDirectory: true } : {},
         };
         // The command connects to the source device when there is one, else to the destination.
         const config = resolveOptions(role, command, (from ?? to)!.target);
