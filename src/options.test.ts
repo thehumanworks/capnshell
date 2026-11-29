@@ -6,7 +6,8 @@ import { after, before, test } from "node:test";
 import { mock } from "bun:test";
 import * as config from "./config.js";
 import { generateIdentity } from "./identity.js";
-import { isLoopback, parseMcpOptions, parseOptions as parsePeerOptions, splitRemote, type DaemonConfig, type PeerConfig } from "./options.js";
+import { isLoopback, splitRemote, type DaemonConfig, type PeerConfig } from "./options.js";
+import { parseMcpOptions, parseOptions as parsePeerOptions } from "./peer-commands.js";
 import { expandGrants, savePairedPeer } from "./peers.js";
 
 const posix = process.platform !== "win32";
@@ -41,7 +42,7 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// Exercise Commander's real environment handling without inheriting user defaults
+// Exercise the commands' real environment handling without inheriting user defaults
 // or leaking an individual test's environment to other tests.
 function withEnvironment<T>(env: NodeJS.ProcessEnv, parse: () => T): T {
   const names = ["CNS_BIND", "CNS_PORT", "CNS_CWD", "CNS_KEY", "CNS_KITTY_KEYS", "CNS_MCP_ENV"];
@@ -135,6 +136,17 @@ test("loopback addresses are told from others", () => {
   assert.ok(isLoopback("::1"));
   assert.ok(!isLoopback("127.0.0.1.example.test"));
   assert.ok(!isLoopback("192.168.1.50"));
+});
+
+test("an option that is given or not never takes the next word, and an option's value is one word", { skip: !posix }, () => {
+  // Effect's own booleans read on, yes, 1 and the like after them as their value.
+  assert.deepEqual(parseOptions(["keys", "studio", "build", "-l", "1", "yes"]).keys, ["1", "yes"]);
+  assert.equal(parseOptions(["keys", "studio", "build", "-l", "1"]).literal, true);
+  assert.equal(parseOptions(["run", "-n", "studio", "--", "on"]).stdin, false);
+  assert.equal(parseOptions(["run", "studio", "--timeout=5", "--", "pwd"]).timeoutMs, 5);
+  // Each option once: a second --timeout is not taken over the first.
+  assert.throws(() => parseOptions(["run", "studio", "-t", "1", "--timeout", "2", "--", "pwd"]), /option '--timeout' is given more than once/);
+  assert.throws(() => parseOptions(["run", "studio", "--no-secret", "--", "pwd"]), /unknown option '--no-secret'/);
 });
 
 test("rejects unknown commands", () => {

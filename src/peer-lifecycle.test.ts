@@ -17,7 +17,7 @@ test("shutdown during daemon startup cleans up subsequently acquired control res
   // keeps this child alive, so checking only the returned promise would miss the bug.
   const script = `
     import { startPeer } from ${JSON.stringify(pathToFileURL(path.join(PROJECT_ROOT, "src/commands/peer.ts")).href)};
-    import { parseOptions } from ${JSON.stringify(pathToFileURL(path.join(PROJECT_ROOT, "src/options.ts")).href)};
+    import { parseOptions } from ${JSON.stringify(pathToFileURL(path.join(PROJECT_ROOT, "src/peer-commands.ts")).href)};
     const task = startPeer(parseOptions(${JSON.stringify(["daemon", "--bind", LOOPBACK, "--port", port, "--state", state])}));
     process.emit('SIGTERM');
     await task;

@@ -65,7 +65,7 @@ laptop $ cns shell studio
 | `stop` | Stop the local daemon and its sessions. |
 | `completion SHELL` | Print the tab completion script for `bash`, `zsh`, `fish` or `pwsh` (see [Tab completion](#tab-completion)). |
 
-Use `cns <command> --help` for options, and `cns --version` for the version of this cns. Every option has a one-letter form as well, such as `-s` for `--session` and `-D` for `--device`. A command that takes a device or a session name as an argument also takes it as an option, so `cns screen -D studio -s work` is `cns screen studio work`, and `cns ui -D studio -s work` is `cns ui studio/work`.
+Use `cns <command> --help` for options, and `cns --version` for the version of this cns. `cns --usage-spec` prints every command and option as a [usage](https://usage.jdx.dev) spec, generated from the commands themselves, for the tools that read one: `cns --usage-spec | usage generate md --file -` writes reference documentation, and `usage generate sdk` a typed client. Every option has a one-letter form as well, such as `-s` for `--session` and `-D` for `--device`. A command that takes a device or a session name as an argument also takes it as an option, so `cns screen -D studio -s work` is `cns screen studio work`, and `cns ui -D studio -s work` is `cns ui studio/work`.
 
 ### Tab completion
 

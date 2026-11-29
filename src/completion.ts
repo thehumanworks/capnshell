@@ -1,4 +1,4 @@
-import type { Command, Option } from "commander";
+import { choices, flagsOf, long, short, spec, takesValue, type AnyCommand, type FlagSpec, type Spec } from "./cli-kit.js";
 import { remotePath } from "./commands/copy.js";
 import { strictlyPrintable } from "./errors.js";
 import type { DirectoryEntry, FileKind } from "./files.js";
@@ -12,10 +12,11 @@ import { plain } from "./terminal.js";
 /**
  * Tab completion. `cns completion SHELL` prints a small script; on each Tab it runs
  * `cns __complete SHELL WORDS...` with the words after cns, the last one being typed, and
- * offers the lines it prints. Commands and options come from the commander program, so they
- * never go stale. Device names are the records here. Sessions and remote paths come through
- * the local daemon's standing link to the device, with calls its grants already allow, and
- * only within LOOKUP_MS: completion never dials a device, waits on the relay or starts a daemon.
+ * offers the lines it prints. Commands and options come from the cns commands themselves
+ * (cli-kit.ts), so they never go stale. Device names are the records here. Sessions and remote
+ * paths come through the local daemon's standing link to the device, with calls its grants
+ * already allow, and only within LOOKUP_MS: completion never dials a device, waits on the relay
+ * or starts a daemon.
  */
 
 export const SHELLS = ["bash", "zsh", "fish", "pwsh"] as const;
@@ -131,29 +132,29 @@ async function remotePaths(lookups: Lookups, name: string, typed: string): Promi
   }) ?? [];
 }
 
-const commandPath = (command: Command): string => command.parent?.parent ? `${commandPath(command.parent)} ${command.name()}` : command.name();
+/** A command's words after cns, as OPERANDS names it. */
+const commandPath = (command: Spec): string => command.path.slice(1).join(" ");
 
 /**
  * What to offer for the last of `words`, the words after cns as the shell gives them, unquoted.
  * Never throws for what the words say; a lookup that fails or takes too long offers nothing.
  */
-export async function complete(program: Command, words: readonly string[], lookups: Lookups): Promise<string[]> {
-  const help = program.createHelp();
+export async function complete(program: AnyCommand, words: readonly string[], lookups: Lookups): Promise<string[]> {
   const current = words.at(-1) ?? "";
-  let command = program;
+  let command = spec(program, [program.name])!;
   const operands: string[] = [];
   const values = new Map<string, string>();
-  let pending: Option | undefined;
+  let pending: FlagSpec | undefined;
   let delimited = false;
   for (const word of words.slice(0, -1)) {
-    if (pending) { values.set(pending.attributeName(), word); pending = undefined; }
+    if (pending) { values.set(pending.name, word); pending = undefined; }
     else if (delimited) operands.push(word);
     else if (word === "--") delimited = true;
     else if (/^-./.test(word)) {
-      const option = [...command.options, ...help.visibleOptions(command)].find((candidate) => candidate.long === word || candidate.short === word);
-      if (option?.required) pending = option;
+      const option = flagsOf(command, true).find((candidate) => long(candidate) === word || short(candidate) === word);
+      if (option && takesValue(option)) pending = option;
     } else {
-      const sub = operands.length ? undefined : command.commands.find((candidate) => candidate.name() === word || candidate.aliases().includes(word));
+      const sub = operands.length ? undefined : spec(program, [...command.path, word]);
       if (sub) command = sub;
       else operands.push(word);
     }
@@ -178,15 +179,16 @@ export async function complete(program: Command, words: readonly string[], looku
     return choices;
   };
   let found: readonly string[];
-  if (pending) found = await offer(OTHER_DEVICES.has(commandPath(command)) ? undefined : VALUES[pending.attributeName()], pending.argChoices);
+  if (pending) found = await offer(OTHER_DEVICES.has(commandPath(command)) ? undefined : VALUES[pending.name], choices(pending));
   else if (delimited) found = [];
-  else if (current.startsWith("-")) found = help.visibleOptions(command).flatMap((option) => option.long ?? option.short ?? []);
-  else if (!operands.length && command.commands.length) found = help.visibleCommands(command).map((sub) => sub.name());
+  else if (current.startsWith("-")) found = flagsOf(command).map(long);
+  else if (!operands.length && command.subcommands.length) found = command.subcommands.filter((sub) => !sub.unlisted).map((sub) => sub.name);
   else {
     // With --device, the DEVICE operand is left out.
     const shifted = values.has("device") && kinds[0] === "device" ? kinds.slice(1) : kinds;
     const kind = shifted[operands.length] ?? (shifted.at(-1)?.endsWith("...") ? shifted.at(-1) : undefined);
-    found = await offer(kind?.replace(/\.\.\.$/, ""), command.registeredArguments[operands.length]?.argChoices);
+    const argument = command.arguments[operands.length];
+    found = await offer(kind?.replace(/\.\.\.$/, ""), argument && choices(argument));
   }
   return [...new Set(found)].filter((candidate) => candidate.startsWith(current)).sort();
 }
@@ -317,7 +319,7 @@ Register-ArgumentCompleter -Native -CommandName cns, cns.exe -ScriptBlock {
 export const completionScript = (shell: Shell): string => SCRIPTS[shell];
 
 /** `cns __complete SHELL WORDS...`: print what to offer, one per line, and never anything on stderr. Returns the exit status, 0. */
-export async function completeCommand(program: Command, [shell, ...words]: readonly string[], lookups: Lookups = localLookups()): Promise<number> {
+export async function completeCommand(program: AnyCommand, [shell, ...words]: readonly string[], lookups: Lookups = localLookups()): Promise<number> {
   try {
     if (!(SHELLS as readonly string[]).includes(shell ?? "")) return 0;
     // Inside a quote the word leaves open, bash quotes a candidate again: such a word stays as typed.

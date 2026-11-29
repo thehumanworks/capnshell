@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import type { Command } from "commander";
+import { flagsOf, long, short, spec, type AnyCommand } from "./cli-kit.js";
 import { createCli } from "./cli-program.js";
 import { skillDescription } from "./skills.js";
 
@@ -36,25 +36,24 @@ function commandLines(text: string): string[] {
   return [...fenced, ...inline].flatMap((line) => [...line.matchAll(/(?:^|[|;&($])[ \t]*cns((?:[ \t]+[^\s|;&()<>]+)*)/g)].map((match) => match[1]!.trim()));
 }
 
-const commandPath = (command: Command): string => command.parent ? `${commandPath(command.parent)} ${command.name()}` : command.name();
-
 /** Why `cns WORDS` names a command or option cns does not have, or undefined. */
-function unknown(program: Command, words: string[]): string | undefined {
-  let command = program;
+function unknown(program: AnyCommand, words: string[]): string | undefined {
+  const root = spec(program, [program.name])!;
+  let command = root;
   let at = 0;
   for (; at < words.length; at++) {
-    const sub = command.commands.find((candidate) => candidate.name() === words[at] || candidate.aliases().includes(words[at]!));
+    const sub = spec(program, [...command.path, words[at]!]);
     if (!sub) break;
     command = sub;
   }
   const next = words[at];
-  if (command.commands.some((sub) => sub.name() !== "help") && next !== undefined && !next.startsWith("-")) return `${commandPath(command)} has no command ${next}`;
+  // A command with subcommands takes one of them, but for cns queue, which also takes an ID.
+  if (command.subcommands.some((sub) => sub.name !== "help") && !command.arguments.length && next !== undefined && !next.startsWith("-")) return `${command.path.join(" ")} has no command ${next}`;
   for (const word of words.slice(at)) {
     if (word === "--") break;
     if (!/^--?[A-Za-z]/.test(word)) continue;
     const flag = word.split("=")[0]!;
-    if (flag === "-h" || flag === "--help") continue;
-    if (![...command.options, ...program.options].some((option) => option.long === flag || option.short === flag)) return `${commandPath(command)} has no option ${flag}`;
+    if (![...flagsOf(command, true), ...flagsOf(root)].some((option) => long(option) === flag || short(option) === flag)) return `${command.path.join(" ")} has no option ${flag}`;
   }
   return undefined;
 }

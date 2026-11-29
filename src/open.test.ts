@@ -3,6 +3,7 @@ import { chmod, chown, lutimes, mkdir, mkdtemp, readdir, readFile, realpath, rm,
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { helpText } from "./cli-kit.js";
 import { createCli } from "./cli-program.js";
 import { remoteSide } from "./commands/copy.js";
 import { copyName, FOLDER_PREFIX, KEEP_MS, OPENS, openCopy, opener, openWithDefaultApp, sweep, type Here } from "./commands/open.js";
@@ -225,10 +226,7 @@ test("the opener runs as a program with the path as its one argument, and its fa
 });
 
 test("cns open --help and the README list the types it opens", async () => {
-  const command = createCli().commands.find((candidate) => candidate.name() === "open")!;
-  let help = "";
-  command.configureOutput({ writeOut: (text) => { help += text; } });
-  command.outputHelp();
+  const help = helpText(createCli(), ["cns", "open"]);
   const listed = (text: string) => [...text.matchAll(/(?<=[\s`])\.([a-z0-9]+)\b/g)].map((match) => match[1]);
   assert.deepEqual(listed(help), [...OPENS]);
   const readme = await readFile(path.join(import.meta.dir, "..", "README.md"), "utf8");
