@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -427,6 +427,34 @@ test("a partial copy is put in place only when it is the file this copy wrote, a
   await assert.rejects(copy(reading(async () => { await writeFile(`${part}.new`, Buffer.alloc(bytes.length)); await rename(`${part}.new`, part); }), other, localSide(), here),
     /is in the way of the partial copy/);
   assert.equal((await readdir(here)).includes("other.bin"), false);
+});
+
+test("a file in a folder where no partial copy can be made is written in place", async () => {
+  const here = await folder();
+  const there = await folder();
+  const source = path.join(there, "big.bin");
+  const bytes = randomBytes(5 * MiB);
+  await writeFile(source, bytes);
+  const local = localSide();
+  const refusing: Side = {
+    ...local,
+    openWrite: (file, mode, options) => options?.partOf
+      ? Promise.reject(Object.assign(new Error(`EACCES: permission denied, open '${file}'`), { code: "EACCES" }))
+      : local.openWrite(file, mode, options),
+  };
+  await writeFile(path.join(here, "big.bin"), "old");
+  await copy(localSide(), source, refusing, here);
+  assert.deepEqual(await readFile(path.join(here, "big.bin")), bytes);
+  assert.deepEqual(await readdir(here), ["big.bin"]);
+  // Where this user is not root, as a folder it may not write to holding a file it may.
+  if (posix && process.getuid?.() !== 0) {
+    const locked = path.join(here, "locked");
+    await mkdir(locked);
+    await writeFile(path.join(locked, "big.bin"), "old");
+    await chmod(locked, 0o555);
+    try { await copy(localSide(), source, localSide(), locked); } finally { await chmod(locked, 0o755); }
+    assert.deepEqual(await readFile(path.join(locked, "big.bin")), bytes);
+  }
 });
 
 test("a partial file that is a link, or not this user's, is never written through", { skip: !posix }, async () => {

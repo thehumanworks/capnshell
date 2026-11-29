@@ -506,15 +506,21 @@ async function transfer(from: Side, source: string, to: Side, file: string, mode
  * holds that part; otherwise the file starts over.
  */
 async function copyFile(from: Side, source: string, described: Described, to: Side, target: string, progress?: CopyProgress) {
-  const part = to.partFor ? await relinked(() => to.partFor!(target)) : undefined;
-  const into = part ?? target;
-  let done = part ? await relinked(() => continuable(from, source, described.size, to, part)) : 0;
+  let part = to.partFor ? await relinked(() => to.partFor!(target)) : undefined;
+  let into = part ?? target;
+  let done = part ? await relinked(() => continuable(from, source, described.size, to, part!)) : 0;
   progress?.kept(done);
   for (;;) {
     try {
       await transfer(from, source, to, into, described.mode, done, part && target, described.size, (end) => { progress?.moved(end - done); done = end; });
       break;
     } catch (error) {
+      // A file this user may write, in a folder where it may not create one: written in place, as before, and not continued.
+      if (part && !done && /^(EACCES|EPERM)\b/.test(errorMessage(error))) {
+        part = undefined;
+        into = target;
+        continue;
+      }
       if (!(error instanceof LinkLost)) throw error;
       await error.again();
       const [now, held] = await relinked(() => Promise.all([from.stat(source), to.stat(into)]));
