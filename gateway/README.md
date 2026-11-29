@@ -64,7 +64,8 @@ From this directory, in your Cloudflare account (the zone for the hostname must 
    ```
 
 5. On an owner device, check it: `cns gateway status` prints the gateway's fingerprint and
-   the cns version it was deployed from (`curl https://gateway.cns.nothuman.work/` prints
+   the cns version it was deployed from (`curl https://gateway.cns.nothuman.work/`, or
+   `Invoke-RestMethod https://gateway.cns.nothuman.work/` in Windows PowerShell 5.1, prints
    the version too). Set `CNS_GATEWAY=https://your-host` first if you changed the hostname.
 
 Deploy again after upgrading cns. A connector can only be approved for tools the gateway
