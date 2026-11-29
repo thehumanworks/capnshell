@@ -148,7 +148,7 @@ test("copy_files copies a tree, hashing each file on both peers, and lists at mo
     assert.equal(file.sha256, sha256(await readFile(file.path)), file.path);
     assert.equal(file.sourceSha256, file.sha256, file.path);
   }
-  assert.match(text(await client.callTool(copyArgs(path.join(tree, "blob.bin"), copied, { overwrite: true }))), /^Copied 1 file \(3\.0 MiB\) from alpha:.*\/blob\.bin to beta:.*\/tree\/blob\.bin in [\d.]+ s\. The SHA-256 of the file matches on both peers\.\n[0-9a-f]{64} {2}3\.0 MiB {2}/);
+  assert.match(text(await client.callTool(copyArgs(path.join(tree, "blob.bin"), copied, { overwrite: true }))), /^Copied 1 file \(3\.0 MiB\) from alpha:.*[\\/]blob\.bin to beta:.*[\\/]tree[\\/]blob\.bin in [\d.]+ s\. The SHA-256 of the file matches on both peers\.\n[0-9a-f]{64} {2}3\.0 MiB {2}/);
   // The bytes went from one peer to the other, and only hashes came back: the destination read nothing.
   assert.equal(beta.calls.get("readFile"), undefined);
   assert.ok(alpha.calls.get("hashFile")! >= MAX_HASHED_FILES && beta.calls.get("hashFile")! >= MAX_HASHED_FILES);
@@ -174,7 +174,7 @@ test("a size limit refuses a file before any of it is copied, and stops a tree t
   // tree is in place under its own name, so cns cp copies it into out again, which holds it.
   assert.equal(tree, `alpha:${path.join(root, "tree", "c")} is 400 B, which would take this copy past the 1000 B copy_files copies in one call here, as this test says. ` +
     `2 files (800 B) are in place at beta:${path.join(root, "out", "tree")}; the rest was not copied. ` +
-    `To copy it all, run cns cp -r 'alpha:${path.join(root, "tree")}' 'beta:${path.join(root, "out")}/' in a shell on a device paired with both.`);
+    `To copy it all, run cns cp -r 'alpha:${path.join(root, "tree")}' 'beta:${path.join(root, "out")}${path.sep}' in a shell on a device paired with both.`);
   assert.deepEqual((await readdir(path.join(root, "out", "tree"))).sort(), ["a", "b"]);
 });
 
@@ -278,7 +278,7 @@ test("a folder copied under a new name that stopped is finished where it went, b
   // To www, which is new: two files are in place there, and www is the copy itself from now on.
   const www = path.join(root, "www");
   const stopped = failed(await capped.callTool(copyArgs(site, www, { recursive: true })));
-  assert.match(stopped, /2 files \(800 B\) are in place at beta:.*\/www; the rest was not copied\. To copy it all, run cns cp -r -T 'alpha:.*\/site' 'beta:.*\/www' in a shell/);
+  assert.match(stopped, /2 files \(800 B\) are in place at beta:.*[\\/]www; the rest was not copied\. To copy it all, run cns cp -r -T 'alpha:.*[\\/]site' 'beta:.*[\\/]www' in a shell/);
   const cp = advisedCp(stopped);
   // Run as cns cp runs it, here on both ends.
   assert.equal(await copy(localSide(), cp.source, localSide(), cp.destination, cp), 0);
@@ -288,7 +288,7 @@ test("a folder copied under a new name that stopped is finished where it went, b
   const out = path.join(root, "out");
   await mkdir(out);
   const into = advisedCp(failed(await capped.callTool(copyArgs(site, out, { recursive: true }))));
-  assert.deepEqual([into.destination, into.noTargetDirectory], [`${out}/`, false]);
+  assert.deepEqual([into.destination, into.noTargetDirectory], [`${out}${path.sep}`, false]);
   await copy(localSide(), into.source, localSide(), into.destination, into);
   assert.deepEqual(await readdir(out), ["site"]);
   assert.deepEqual(await hashesUnder(path.join(out, "site")), await hashesUnder(site));
@@ -296,7 +296,7 @@ test("a folder copied under a new name that stopped is finished where it went, b
   // Stopped by its time limit, the copy_files call it names finishes it in place too.
   const mirror = path.join(root, "mirror");
   const timedOut = failed(await (await peersClient(t, [granted("alpha"), stalling(2)])).callTool(copyArgs(site, mirror, { recursive: true, timeoutMs: 1000 })));
-  assert.match(timedOut, / are in place at beta:.*\/mirror\. To finish it, call copy_files again with destination: ".*\/mirror", recursive: true, noTargetDirectory: true, overwrite: true and a larger timeoutMs, or, for a copy that takes this long, run cns cp -r -T /);
+  assert.match(timedOut, / are in place at beta:.*[\\/]mirror\. To finish it, call copy_files again with destination: ".*[\\/]mirror", recursive: true, noTargetDirectory: true, overwrite: true and a larger timeoutMs, or, for a copy that takes this long, run cns cp -r -T /);
   const next = advisedCall(timedOut);
   const finished = succeeded(await (await peersClient(t, [granted("alpha"), granted("beta")])).callTool(copyArgs(site, next.destination as string, next)));
   assert.deepEqual(finished.destination, { peer: "beta", path: mirror });
@@ -361,7 +361,7 @@ test("copy_files follows no link: one in a folder, a source that is one and a de
   await symlink(path.join(root, "secret.txt"), path.join(root, "www", "linked.html"));
   const through = await client.callTool(copyArgs(path.join(site, "index.html"), path.join(root, "www", "linked.html"), { overwrite: true }));
   assert.deepEqual(succeeded(through).skipped, [{ path: `alpha:${path.join(site, "index.html")}`, reason: `beta:${path.join(root, "www", "linked.html")} is a link, which this copy does not write through` }]);
-  assert.match(text(through), /^Copied 0 files \(0 B\) .*\n\[skipped alpha:.*\/index\.html: beta:.*\/linked\.html is a link, which this copy does not write through\]$/);
+  assert.match(text(through), /^Copied 0 files \(0 B\) .*\n\[skipped alpha:.*[\\/]index\.html: beta:.*[\\/]linked\.html is a link, which this copy does not write through\]$/);
   assert.equal(await readFile(path.join(root, "secret.txt"), "utf8"), "outside");
 });
 
