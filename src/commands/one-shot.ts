@@ -146,31 +146,6 @@ async function oneShot(config: PeerConfig, controller: ConnectionController, id:
       if (exit.timedOut) console.error("cns: command timed out");
       return commandExitCode(exit);
     }
-    case "cp": {
-      const { copy, localSide, remoteSide } = await import("./copy.js");
-      const { source, destination, recursive } = config.copy!;
-      const connected = remoteSide(config.expect.name, controller.files(id), await controller.info(id));
-      // Between two paired devices, the data passes through this one, as with scp -3.
-      let other: import("./connect-device.js").DeviceConnection | undefined;
-      try {
-        const sideOf = async (device: string | undefined) => {
-          if (device === undefined) return localSide();
-          if (device === config.expect.name) return connected;
-          const { connectDevice } = await import("./connect-device.js");
-          other = await connectDevice(config.copyTo!, signal);
-          return remoteSide(device, other.remote, other.info);
-        };
-        const from = await sideOf(source.device);
-        const to = await sideOf(destination.device);
-        const skipped = await copy(from, source.path, to, destination.path, {
-          recursive,
-          skipped: (entry, reason) => console.error(`cns: skipped ${entry}: ${reason}`),
-        });
-        return skipped ? 1 : 0;
-      } finally {
-        other?.close();
-      }
-    }
     case "open": {
       const [{ remoteSide }, { openCopy }] = await Promise.all([import("./copy.js"), import("./open.js")]);
       await openCopy(remoteSide(config.expect.name, controller.files(id), await controller.info(id)), config.open!);

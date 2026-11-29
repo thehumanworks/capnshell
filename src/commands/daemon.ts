@@ -29,6 +29,10 @@ export interface ListenerInfo {
   service?: boolean;
   /** Named sessions outlive the daemon, in holder processes of their own; absent from daemons before them (held-sessions.ts). */
   keepsSessions?: boolean;
+  /** The daemon runs the daily check of cns upgrade --auto; absent from daemons before it (auto-upgrade.ts). */
+  upgradesItself?: boolean;
+  /** mise is on the daemon's PATH, as that check needs: looked up at each status, so a mise installed since counts. */
+  findsMise?: boolean;
 }
 
 /** What the daemon and cns stop say about the named sessions that keep running once the daemon has stopped, by holder pid where known. */

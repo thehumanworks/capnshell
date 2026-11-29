@@ -6,12 +6,13 @@ import { errorMessage } from "./errors.js";
 
 /*
  * The audit log: one JSON line for each thing a paired device did on this device, which the
- * daemon appends to audit.log in the configuration directory (granted-shell.ts writes them).
+ * daemon appends to audit.log in the configuration directory (granted-shell.ts writes them), and
+ * for each check of cns upgrade --auto, which the daemon makes on its own (auto-upgrade.ts).
  * It keeps command lines, paths, session names and secret names, never file contents, typed
  * input, environment variables or secret values.
  */
 
-export type AuditAction = "run" | "terminal" | "session.start" | "session.attach" | "session.end" | "session.kill" | "file.read" | "file.write" | "file.mkdir" | "skill.read" | "port.forward" | "net.proxy";
+export type AuditAction = "run" | "terminal" | "session.start" | "session.attach" | "session.end" | "session.kill" | "file.read" | "file.write" | "file.mkdir" | "file.hash" | "file.rename" | "skill.read" | "port.forward" | "net.proxy" | "upgrade";
 
 export interface AuditEntry {
   /** When it started, as an ISO time. */
@@ -25,7 +26,7 @@ export interface AuditEntry {
   phase?: "start";
   /** Shared by a command's, terminal's or forward's start line and the line that ends it. */
   id?: string;
-  /** The device's name on this device, when it acted. */
+  /** The device's name on this device, when it acted; "this device" for what the daemon did on its own, such as an upgrade. */
   peer: string;
   /** The device's key fingerprint, which a rename does not change. */
   fingerprint: string | null;
@@ -52,6 +53,10 @@ export interface AuditEntry {
   destinations?: string[];
   /** Why it failed, such as a grant the device lacks. */
   error?: string;
+  /** How an upgrade's check ended: upgraded, current, skipped, left alone or failed. */
+  outcome?: string;
+  /** Why an upgrade's check skipped it or left it alone. */
+  reason?: string;
 }
 export type AuditLog = (entry: AuditEntry) => void;
 

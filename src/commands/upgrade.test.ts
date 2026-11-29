@@ -405,6 +405,23 @@ test("--dry-run reads what each device runs and plans, changing nothing", async 
     "box: needs a manual step: cns cannot tell how cns was installed there: its daemon runs /usr/local/bin/cns, and mise --version failed there (mise is not on its daemon's PATH). There, install cns 2.9.0, then restart its daemon on it (cns status there says how).");
 });
 
+test("--dry-run also says whether each device upgrades itself, and how its last check went, from its cns status --json", async () => {
+  const auto = { enabled: true, changedAt: "2026-11-20T14:02:00.000Z", last: { at: "2026-11-29T03:17:00.000Z", outcome: "skipped", from: "2.7.0", to: "2.9.0", reason: "restarting the daemon would end its named sessions build", next: "It tries again the next day." }, heldBack: null, upgrading: null };
+  const status = (version: string, more: object) => ({ code: 0, stdout: JSON.stringify({ version, daemon: { version, executable: "/home/a/.local/share/mise/installs/github-thehumanworks-capnshell/2.7.0/cns", sessions: [] }, service: null, ...more }) });
+  const behind = device({ answers: { "cns status --json": status("2.7.0", { autoUpgrade: auto }) } });
+  const plan = await upgradeDevice("studio", "2.9.0", behind.reach, { ...quick, dryRun: true });
+  assert.match(reportLine(plan), /, which ends any open shells\. Auto-upgrade: on, last check on 2026-11-29: skipped\.$/);
+  assert.equal(upgradeExitCode([plan]), 0);
+  // A device already current is not asked anything, for the plan neither; a cns too old to say says nothing.
+  const current = device({ version: "2.9.0", answers: { "cns status --json": status("2.9.0", { autoUpgrade: auto }) } });
+  assert.equal(reportLine(await upgradeDevice("nas", "2.9.0", current.reach, { ...quick, dryRun: true })), "nas: already current (2.9.0)");
+  assert.deepEqual(current.state.commands, []);
+  const old = device({ answers: { "cns status --json": status("2.7.0", {}) } });
+  assert.doesNotMatch(reportLine(await upgradeDevice("studio", "2.9.0", old.reach, { ...quick, dryRun: true })), /Auto-upgrade/);
+  const manual = device({ executable: "/nix/store/abc-capnweb-shell-2.7.0/bin/cns", answers: { "cns status --json": { code: 0, stdout: JSON.stringify({ version: "2.7.0", daemon: { executable: "/nix/store/abc-capnweb-shell-2.7.0/bin/cns", sessions: [] }, autoUpgrade: { ...auto, last: { ...auto.last, outcome: "left alone" } } }) } } });
+  assert.match(reportLine(await upgradeDevice("nixbox", "2.9.0", manual.reach, { ...quick, dryRun: true })), /then cns daemon restart\. Auto-upgrade: on, last check on 2026-11-29: left alone\.$/);
+});
+
 test("a daemon with named sessions, or too old to say, is left alone unless --end-sessions, and the plan names them", async () => {
   const busy = device({ sessions: ["build", "shell-1"] });
   const left = await upgradeDevice("studio", "2.9.0", busy.reach, quick);

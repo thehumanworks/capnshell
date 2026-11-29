@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { access, lstat, mkdir, open, readdir, stat, utimes, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, open, readdir, rename, stat, utimes, writeFile, type FileHandle } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 
@@ -27,6 +29,19 @@ const writeAtOptionsSchema = z.strictObject({
   truncate: z.boolean().default(false),
   /** Permission bits for a file this call creates, less the umask; an existing file keeps its own. */
   mode: z.int().min(0).max(0o777).optional(),
+  /**
+   * The file is a partial copy (cns cp): never written through a link, and only a regular file with
+   * no other name that this call creates or that is this user's (openRegular), which renameFile then
+   * puts in place.
+   */
+  part: z.boolean().default(false),
+});
+const lengthSchema = z.int().min(0).max(Number.MAX_SAFE_INTEGER).optional();
+const renameOptionsSchema = z.strictObject({
+  /** Refuse unless the partial copy holds exactly this many bytes once it is on disk. */
+  size: z.int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  /** When nothing is at `to` yet: the permission bits the copy may keep, its source's. */
+  mode: z.int().min(0).max(0o777).optional(),
 });
 const accessOptionsSchema = z.strictObject({ write: z.boolean().default(false) });
 const globOptionsSchema = z.strictObject({
@@ -42,6 +57,16 @@ const dataSchema = z.instanceof(Uint8Array, { message: "data must be a Uint8Arra
 
 export type ReadFileOptions = z.input<typeof readOptionsSchema>;
 export type WriteAtOptions = z.input<typeof writeAtOptionsSchema>;
+export type RenameOptions = z.input<typeof renameOptionsSchema>;
+/** A hash of the start of a file, or all of it. */
+export interface FileHash {
+  /** SHA-256, as lowercase hex. */
+  sha256: string;
+  /** How many bytes it covers: fewer than asked for when the file is shorter. */
+  bytes: number;
+}
+/** How long one hashFile call may take. */
+export const HASH_TIME_LIMIT_MS = 10 * 60 * 1000;
 export type AccessOptions = z.input<typeof accessOptionsSchema>;
 export type GlobOptions = z.input<typeof globOptionsSchema>;
 export type FileKind = "file" | "directory" | "symlink" | "other";
@@ -69,6 +94,119 @@ function kindOf(stats: { isFile(): boolean; isDirectory(): boolean; isSymbolicLi
   if (stats.isDirectory()) return "directory";
   if (stats.isSymbolicLink()) return "symlink";
   return "other";
+}
+
+const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
+
+/** The name a copy to a file named `name` has until it is whole (cns cp): hidden, and short enough for any file system. */
+export function partName(name: string): string {
+  return `.${Buffer.byteLength(name) <= 200 ? name : createHash("sha256").update(name).digest("hex").slice(0, 40)}.cns-part`;
+}
+
+/** Why a partial copy's name is not written to. cns cp then writes its file in place. */
+export const inTheWay = (file: string) => new Error(`${file} is in the way of the partial copy: it is not a file of this user's.`);
+
+export interface OpenRegularOptions {
+  /** Permission bits for a file `flags` creates, less the umask. */
+  mode?: number;
+  /**
+   * Only a file with no other name that this call creates, or that is this user's: so a file another
+   * user put in a folder both may write, as /tmp, is not written to, even by its folder's owner.
+   */
+  own?: boolean;
+  /** The error for a file that is not one to open. */
+  refused: () => Error;
+  /** O_NOFOLLOW, or 0 where there is none (Windows), for tests. */
+  noFollow?: number;
+  /** How what is at the path is looked at without O_NOFOLLOW, for tests. */
+  look?: typeof lstat;
+  /** This process's effective user, who creates files, for tests. */
+  uid?: number;
+}
+
+/**
+ * Open `file` itself, never through a link, and only when it is a regular file. Where there is no
+ * O_NOFOLLOW (Windows), what is at the path is looked at before and after it is opened, and the file
+ * opened must be that both times, so a link put there meanwhile is not written through.
+ * `flags` should not hold O_TRUNC, which would empty a file before it is checked.
+ */
+export async function openRegular(file: string, flags: number, { mode = 0o666, own = false, refused, noFollow = NO_FOLLOW, uid = process.geteuid?.(), look = lstat }: OpenRegularOptions): Promise<FileHandle> {
+  const before = noFollow ? undefined : await look(file).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
+  const code = (error: unknown) => error instanceof Error && "code" in error ? error.code : undefined;
+  // Without blocking, so that a pipe with no writer is refused rather than waited on.
+  const opening = (how: number) => open(file, how | noFollow | (constants.O_NONBLOCK ?? 0), mode)
+    .catch((error: unknown) => { throw code(error) === "ELOOP" || code(error) === "EMLINK" ? refused() : error; });
+  // A file this call creates is its own, whoever the file system says owns it. One already there
+  // is opened without O_CREAT, so nothing is created through a link that appears meanwhile.
+  const creates = (flags & constants.O_CREAT) !== 0;
+  let created = creates;
+  let handle: FileHandle;
+  try {
+    handle = await opening(creates ? flags | constants.O_EXCL : flags);
+  } catch (error) {
+    if (!creates || code(error) !== "EEXIST") throw error;
+    created = false;
+    handle = await opening(flags & ~constants.O_CREAT);
+  }
+  try {
+    const found = await handle.stat();
+    const after = noFollow ? undefined : await look(file);
+    const another = [before, after].some((seen) => seen !== undefined && (seen.dev !== found.dev || seen.ino !== found.ino));
+    const theirs = !created && uid !== undefined && found.uid !== uid;
+    if (!found.isFile() || another || (own && (found.nlink > 1 || theirs))) throw refused();
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+/**
+ * Refuse a file this user may not write, as writing it would be, by opening it to write without
+ * changing it. Replacing a file needs only its folder to be writable, so a partial copy is put in
+ * place only over a file it could have been written into. A program that is running cannot be
+ * opened to write (ETXTBSY) but may be replaced, as installers do: the rename gives the path a new
+ * file and leaves the running one as it is.
+ */
+export async function writable(file: string): Promise<void> {
+  try {
+    await (await openRegular(file, constants.O_WRONLY, { refused: () => new Error(`Cannot replace ${file}: it is not a regular file.`) })).close();
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ETXTBSY")) throw error;
+  }
+}
+
+/**
+ * Give a partial copy the permission bits it is to have, where its file system keeps them. FAT and
+ * exFAT refuse (EPERM or ENOTSUP), and the copy keeps the bits it was made with, as a file written
+ * in place does.
+ */
+export async function setPartMode(handle: Pick<FileHandle, "chmod">, mode: number): Promise<void> {
+  try { await handle.chmod(mode); }
+  catch (error) {
+    if (!(error instanceof Error && "code" in error && (error.code === "EPERM" || error.code === "ENOTSUP"))) throw error;
+  }
+}
+
+/** Whether renames are tried again when refused as busy: on Windows, and under WSL, whose Windows drives refuse them as Windows does. */
+export const retriesRenames = (platform: string = process.platform, release: string = os.release()) =>
+  platform === "win32" || (platform === "linux" && /microsoft/i.test(release));
+
+/**
+ * Rename `from` over `to`. On Windows, where a virus scanner or indexer briefly holds a file just
+ * written, a rename refused as busy or denied is tried a few more times over about a second and a
+ * half, and under WSL too (retriesRenames).
+ */
+export async function replaceFile(from: string, to: string, { windows = retriesRenames(), move = rename } = {}): Promise<void> {
+  for (let wait = 50; ; wait *= 2) {
+    try { return await move(from, to); }
+    catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (!windows || wait > 800 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
 }
 
 /** Describe a path, following a symbolic link to its target when it has one. */
@@ -191,9 +329,14 @@ export async function writeWholeFile(file: string, data: Uint8Array): Promise<vo
 export async function writeFileAt(file: string, data: Uint8Array, options: WriteAtOptions = {}): Promise<void> {
   const target = pathSchema.parse(file);
   const bytes = dataSchema.parse(data);
-  const { offset, truncate, mode } = writeAtOptionsSchema.parse(options);
-  const handle = await open(target, constants.O_WRONLY | constants.O_CREAT | (truncate ? constants.O_TRUNC : 0), mode ?? 0o666);
+  const { offset, truncate, mode, part } = writeAtOptionsSchema.parse(options);
+  // A partial copy is created only from its start, so one that went missing partway is not made again with a hole.
+  const handle = part
+    ? await openRegular(target, constants.O_WRONLY | (truncate ? constants.O_CREAT : 0), { mode: mode ?? 0o666, own: true, refused: () => inTheWay(target) })
+    : await open(target, constants.O_WRONLY | constants.O_CREAT | (truncate ? constants.O_TRUNC : 0), mode ?? 0o666);
   try {
+    // A partial copy is emptied only once it is known to be one.
+    if (part && truncate) await handle.truncate(0);
     for (let written = 0; written < bytes.byteLength;) {
       const { bytesWritten } = await handle.write(bytes, written, bytes.byteLength - written, offset + written);
       written += bytesWritten;
@@ -201,6 +344,71 @@ export async function writeFileAt(file: string, data: Uint8Array, options: Write
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * The SHA-256 of a regular file's first `length` bytes, or of all of it, read in parts so that a
+ * large file is not held at once. As with readFile, no more is read than the size the opened file
+ * reports, so a `length` beyond it hashes only up to it, and a file that reports none, such as
+ * /proc/PID/environ, hashes as empty. A link or anything but a regular file is refused, and a hash
+ * is stopped once `stopped` says nobody waits for it any more, or once it has taken longer than
+ * HASH_TIME_LIMIT_MS by `now`. cns cp asks for it to check that a partial copy holds what its source
+ * starts with, without either crossing the link.
+ */
+export async function hashFile(file: string, length?: number, { stopped = () => false, now = Date.now }: { stopped?: () => boolean; now?: () => number } = {}): Promise<FileHash> {
+  const target = pathSchema.parse(file);
+  const wanted = lengthSchema.parse(length);
+  const handle = await openRegular(target, constants.O_RDONLY, { refused: () => new Error(`Cannot hash ${target}: it is a link, or not a regular file.`) });
+  try {
+    const { size } = await handle.stat();
+    const end = Math.min(wanted ?? size, size);
+    const hasher = createHash("sha256");
+    const buffer = Buffer.alloc(MAX_FILE_CHUNK_BYTES);
+    const deadline = now() + HASH_TIME_LIMIT_MS;
+    let bytes = 0;
+    while (bytes < end) {
+      if (stopped()) throw new Error("This shell session is closed.");
+      if (now() > deadline) throw new Error(`Hashing ${target} took longer than ${HASH_TIME_LIMIT_MS / 60_000} minutes, so it was stopped.`);
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, end - bytes), bytes);
+      if (!bytesRead) break;
+      hasher.update(buffer.subarray(0, bytesRead));
+      bytes += bytesRead;
+    }
+    return { sha256: hasher.digest("hex"), bytes };
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Put a partial copy (cns cp) in place: rename `from`, which must be partName(`to`)'s name beside
+ * `to`, over `to`. `from` must be a regular file with no other name and this user's (openRegular),
+ * and `to` nothing yet or a regular file this user may write, never a link or a directory. The copy
+ * is synced to disk first, checked against `size`, and given `to`'s permission bits, or for a new
+ * file `from`'s within `mode`, where its file system keeps them (setPartMode).
+ */
+export async function renameFile(from: string, to: string, options: RenameOptions = {}): Promise<void> {
+  const part = path.resolve(pathSchema.parse(from));
+  const target = path.resolve(pathSchema.parse(to));
+  const { size, mode = 0o777 } = renameOptionsSchema.parse(options);
+  const expected = path.join(path.dirname(target), partName(path.basename(target)));
+  if (part !== expected) throw new Error(`renameFile puts a partial copy in place beside its file: for ${target} that is ${expected}, not ${part}.`);
+  const existing = await lstat(target).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
+  if (existing && !existing.isFile()) {
+    throw new Error(`Cannot replace ${target}: it is ${existing.isDirectory() ? "a directory" : existing.isSymbolicLink() ? "a link" : "not a regular file"}.`);
+  }
+  // Not another user's file, nor a read-only one, which writeFileAt would be refused.
+  if (existing) await writable(target);
+  const handle = await openRegular(part, constants.O_RDWR, { own: true, refused: () => inTheWay(part) });
+  try {
+    await handle.sync();
+    const found = await handle.stat();
+    if (size !== undefined && found.size !== size) throw new Error(`${part} holds ${found.size} bytes, not ${size}, so it was not put in place.`);
+    await setPartMode(handle, existing ? existing.mode & 0o777 : found.mode & mode);
+  } finally {
+    await handle.close();
+  }
+  await replaceFile(part, target);
 }
 
 /** Set a file's modification time, following links, so that a copy can keep its source's. */
