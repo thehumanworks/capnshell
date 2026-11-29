@@ -16,6 +16,9 @@ for cns compiles and calls cns correctly. Drop this patch once a usage release h
    `cns secret set` do, waited for input that the client has no way to give.
 5. The TypeScript client imports its types with `import type`, which a project with
    verbatimModuleSyntax requires.
+6. The TypeScript client's files import each other by file name, `./runtime.js`, which Node's ES
+   modules require: compiled as they are, they then load in Node. TypeScript and bundlers read
+   the same name as the `.ts` file.
 
 diff --git a/lib/src/sdk/mod.rs b/lib/src/sdk/mod.rs
 index aa8621a..a1fef31 100644
@@ -181,6 +184,22 @@ index 78a223c..b6f031b 100644
                  stdout=subprocess.PIPE,
                  stderr=subprocess.PIPE,
                  text=True,
+diff --git a/lib/src/sdk/typescript/mod.rs b/lib/src/sdk/typescript/mod.rs
+index e27eeeb..5d39d2a 100644
+--- a/lib/src/sdk/typescript/mod.rs
++++ b/lib/src/sdk/typescript/mod.rs
+@@ -38,8 +38,8 @@ pub fn generate(spec: &Spec, opts: &SdkOptions) -> SdkOutput {
+ fn render_index(package_name: &str) -> String {
+     let class_name = crate::case::AsPascalCase(package_name).to_string();
+     format!(
+-        "export {{ {class_name} }} from \"./client\";\n\
+-         export {{ CliResult, CliJsonResult, CliStream, CliError }} from \"./runtime\";\n\
+-         export * from \"./types\";\n"
++        "export {{ {class_name} }} from \"./client.js\";\n\
++         export {{ CliResult, CliJsonResult, CliStream, CliError }} from \"./runtime.js\";\n\
++         export * from \"./types.js\";\n"
+     )
+ }
 diff --git a/lib/src/sdk/typescript/runtime.rs b/lib/src/sdk/typescript/runtime.rs
 index 908b52a..07cd49f 100644
 --- a/lib/src/sdk/typescript/runtime.rs
@@ -204,7 +223,7 @@ index 908b52a..07cd49f 100644
      );
    }
 diff --git a/lib/src/sdk/typescript/wrappers.rs b/lib/src/sdk/typescript/wrappers.rs
-index e270ffe..f013d95 100644
+index e270ffe..33fb389 100644
 --- a/lib/src/sdk/typescript/wrappers.rs
 +++ b/lib/src/sdk/typescript/wrappers.rs
 @@ -1,8 +1,8 @@
@@ -218,18 +237,27 @@ index e270ffe..f013d95 100644
  };
  use crate::spec::arg::SpecDoubleDashChoices;
  use crate::spec::cmd::SpecCommand;
+@@ -22,7 +22,7 @@ pub fn render(spec: &Spec, package_name: &str, source_file: &Option<String>) ->
+         runtime_imports.push("CliStream");
+     }
+     w.line(&format!(
+-        "import {{ {} }} from \"./runtime\";",
++        "import {{ {} }} from \"./runtime.js\";",
+         runtime_imports.join(", ")
+     ));
+ 
 @@ -36,12 +36,12 @@ pub fn render(spec: &Spec, package_name: &str, source_file: &Option<String>) ->
          all_imports.sort();
          all_imports.dedup();
          w.line(&format!(
 -            "import {{ {} }} from \"./types\";",
-+            "import type {{ {} }} from \"./types\";",
++            "import type {{ {} }} from \"./types.js\";",
              all_imports.join(", ")
          ));
      } else if !type_imports.is_empty() {
          w.line(&format!(
 -            "import {{ {} }} from \"./types\";",
-+            "import type {{ {} }} from \"./types\";",
++            "import type {{ {} }} from \"./types.js\";",
              type_imports.join(", ")
          ));
      }

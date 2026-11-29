@@ -825,26 +825,30 @@ pi -e ./pi/index.ts               # or run the extension from this checkout, wit
 
 ## TypeScript client
 
-`sdk/typescript` is a typed client for cns, generated from cns's own commands. Each command is an object named by its path, with an `exec` method that takes the command's operands and then its options, runs the `cns` executable and resolves to its output and exit status:
+`sdk/typescript` is a typed client for cns, generated from cns's own commands. Each command is an object named by its path, with an `exec` method that takes the command's operands and then its options, runs the `cns` executable and resolves to its output and exit status. [sdk/README.md](sdk/README.md) documents its use; it is also the npm package's README.
+
+```sh
+npm install @nothumanwork/cns-sdk
+```
 
 ```ts
-import { Cns } from "./sdk/typescript";
+import { Cns } from "@nothumanwork/cns-sdk"; // in this checkout: "./sdk/typescript/index.js"
 
 const cns = new Cns(); // or new Cns("/path/to/cns")
 const status = await cns.run.exec({ device: "studio", command: ["git", "status", "--short"] }, { cwd: "/srv/app" });
 if (!status.ok) throw new Error(status.stderr);
 console.log(status.stdout);
-
-const peers = JSON.parse((await cns.peer.list.exec({ json: true })).stdout);
-await cns.shell.exec({ device: "studio", command: ["make", "watch"] }, { name: "build" });
 ```
 
-- **What it needs.** The four files in `sdk/typescript`, Node or Bun, and `cns` installed where the client runs. It runs `cns` on `PATH` unless given a path.
-- **Results.** A command that ran resolves to `{ stdout, stderr, exitCode, ok }`, also when it failed; only a `cns` that cannot be started throws.
-- **Operands and options.** The words of `command` go after `--` as they are, so the remote shell reads them, and the client writes the `--`. Options are passed before the operands. `tokenFile` is an option of every command.
-- **No input.** The command's stdin is closed. A command that would ask takes its answer as an option, such as `yes: true` for `cns pair`.
+- **The npm package.** The client compiled to ES modules for Node.js 20 or later and Bun, with its types, and no dependency. It does not contain cns: it runs the `cns` on `PATH`, or the one at the path it is given. Its version is that of the cns whose commands it was generated from.
 - **Generated, not written.** `cns --usage-spec` prints the commands as a usage spec, kept in `sdk/cns.usage.kdl`, and `usage generate sdk` writes the client from it. After changing a command, an option or an operand, run `nix develop -c bun run build:sdk`; a test fails while `sdk/` is out of date. The flake's `usage` is nixpkgs' with the fixes in `nix/usage-sdk.patch`, without which the client does not compile.
 - **Other languages.** In `nix develop`, `usage generate sdk --language python --file sdk/cns.usage.kdl --output DIR` writes a Python client from the same spec. It is not kept or tested here.
+
+```sh
+nix develop -c bun run build:sdk  # write sdk/ again from cns's commands
+bun run build:sdk-package         # dist/sdk-package
+cd dist/sdk-package && npm publish
+```
 
 ## Build and distribute
 
