@@ -1,7 +1,10 @@
+import dns from "node:dns";
 import net from "node:net";
+import os from "node:os";
 import { RpcTarget } from "capnweb";
 import { z } from "zod";
 import { errorMessage } from "./errors.js";
+import { destination, ipOf, leftFromCard, localNetworks, networkText, type Interfaces } from "./local-networks.js";
 
 /*
  * cns forward (docs/adr/0011-port-forwarding.md): each TCP connection to the forwarding device's
@@ -148,6 +151,13 @@ export class Tunnel {
   /** The other end sends nothing more: half-close the socket, once what it sent is written. */
   ended() { this.socket.end(); }
 
+  /** Write `last`, then close the socket, sending nothing it read: a refusal, for `reason`. */
+  closeWith(last: Uint8Array, reason: string) {
+    this.#error ??= reason;
+    this.#queue = [];
+    this.socket.end(last, () => this.socket.destroy());
+  }
+
   /** Close the socket at once, and stop sending, for `reason` when there is one. */
   close(reason?: string) {
     if (reason) this.#error ??= reason;
@@ -185,49 +195,42 @@ export interface ForwardStats { connections: number; bytesIn: number; bytesOut: 
 const held = new Map<string | null, number>();
 
 /**
- * A forward to `port` on localhost on this device, which a paired device holds: connect opens a
- * connection. Releasing it closes its connections, and `ended` then gives what it carried. It
- * counts toward the MAX_FORWARDS of `owner`, the device's fingerprint, until then.
+ * What the device holds for one forward or proxy: its connections, their windows and what they
+ * carried. It counts toward the MAX_FORWARDS of `owner`, the device's fingerprint, until closed.
  */
-export class PortForward extends RpcTarget {
-  #port: number;
+class Carrier {
   #owner: string | null;
   #flow = new Flow();
   #tunnels = new Set<Tunnel>();
   #connecting = 0;
-  #closed = false;
-  #onClose: (forward: PortForward) => void;
+  closed = false;
   #stats: ForwardStats = { connections: 0, bytesIn: 0, bytesOut: 0 };
   #ended = Promise.withResolvers<ForwardStats>();
-  /** What the forward carried, once it has ended and its connections have closed. */
   readonly ended = this.#ended.promise;
 
-  constructor(port: number, owner: string | null, onClose: (forward: PortForward) => void = () => {}) {
-    super();
+  constructor(owner: string | null) {
     const count = held.get(owner) ?? 0;
     if (count >= MAX_FORWARDS) throw new Error(`A device holds at most ${MAX_FORWARDS} forwards here at once; stop one of the others first.`);
     held.set(owner, count + 1);
-    this.#port = port;
     this.#owner = owner;
-    this.#onClose = onClose;
   }
 
-  /** Open a connection to the port: 127.0.0.1, else ::1. What the port sends goes to `sink`. */
-  async connect(sink: ForwardSink): Promise<PortConnection> {
+  /** Open a connection that `dial` makes. What it sends goes to `sink`. */
+  async open(sink: ForwardSink, dial: () => Promise<net.Socket>): Promise<PortConnection> {
     const given = sink as Partial<Record<keyof ForwardSink, unknown>> | null | undefined;
     if (!given || (typeof given !== "object" && typeof given !== "function") || typeof given.data !== "function" || typeof given.end !== "function" || typeof given.closed !== "function") {
       throw new Error("A forward sink has data, end and closed.");
     }
-    if (this.#closed) throw new Error("This forward has ended.");
+    if (this.closed) throw new Error("This forward has ended.");
     if (this.#tunnels.size + this.#connecting >= MAX_FORWARD_CONNECTIONS) throw new Error(`A forward carries at most ${MAX_FORWARD_CONNECTIONS} connections at once.`);
     // Parameters are released after the call returns; keep our own reference.
     const far = (sink as SinkStub).dup?.() ?? sink as SinkStub;
     this.#connecting++;
     let socket: net.Socket;
-    try { socket = await dialLocal(this.#port); }
+    try { socket = await dial(); }
     catch (error) { far[Symbol.dispose]?.(); throw error; }
     finally { this.#connecting--; }
-    if (this.#closed) { socket.destroy(); far[Symbol.dispose]?.(); throw new Error("This forward has ended."); }
+    if (this.closed) { socket.destroy(); far[Symbol.dispose]?.(); throw new Error("This forward has ended."); }
     const tunnel = new Tunnel(socket, this.#flow);
     this.#tunnels.add(tunnel);
     this.#stats.connections++;
@@ -241,15 +244,52 @@ export class PortForward extends RpcTarget {
     return new PortConnection(tunnel);
   }
 
-  [Symbol.dispose]() {
-    if (this.#closed) return;
-    this.#closed = true;
+  /** Close every connection, once: false when it was closed already. */
+  close(): boolean {
+    if (this.closed) return false;
+    this.closed = true;
     const count = held.get(this.#owner) ?? 1;
     if (count > 1) held.set(this.#owner, count - 1); else held.delete(this.#owner);
     const closing = [...this.#tunnels].map((tunnel) => { tunnel.close("The forward ended."); return tunnel.closed; });
-    this.#onClose(this);
     void Promise.all(closing).then(() => this.#ended.resolve({ ...this.#stats }));
+    return true;
   }
+}
+
+/**
+ * A forward to `port` on localhost on this device, which a paired device holds: connect opens a
+ * connection. Releasing it closes its connections, and `ended` then gives what it carried. It
+ * counts toward the MAX_FORWARDS of `owner`, the device's fingerprint, until then.
+ */
+export class PortForward extends RpcTarget {
+  #port: number;
+  #carrier: Carrier;
+  #onClose: (forward: PortForward) => void;
+  /** What the forward carried, once it has ended and its connections have closed. */
+  readonly ended: Promise<ForwardStats>;
+
+  constructor(port: number, owner: string | null, onClose: (forward: PortForward) => void = () => {}) {
+    super();
+    this.#carrier = new Carrier(owner);
+    this.ended = this.#carrier.ended;
+    this.#port = port;
+    this.#onClose = onClose;
+  }
+
+  /** Open a connection to the port: 127.0.0.1, else ::1. What the port sends goes to `sink`. */
+  connect(sink: ForwardSink): Promise<PortConnection> { return this.#carrier.open(sink, () => dialLocal(this.#port)); }
+
+  [Symbol.dispose]() { if (this.#carrier.close()) this.#onClose(this); }
+}
+
+/** A connection to `host`, an IP literal, on `port`, or why not by `deadline`: with the code ETIMEDOUT then. */
+function connectBy(host: string, port: number, deadline: number): Promise<net.Socket> {
+  const socket = net.connect({ host, port, allowHalfOpen: true });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { socket.destroy(); reject(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })); }, Math.max(0, deadline - Date.now()));
+    socket.once("connect", () => { clearTimeout(timer); resolve(socket); });
+    socket.once("error", (error) => { clearTimeout(timer); socket.destroy(); reject(error); });
+  });
 }
 
 /** A connection to `port` on localhost here, on 127.0.0.1 or else ::1, as many services listen on only one of them. */
@@ -257,22 +297,124 @@ async function dialLocal(port: number): Promise<net.Socket> {
   const deadline = Date.now() + CONNECT_MS;
   const codes: unknown[] = [];
   for (const host of ["127.0.0.1", "::1"]) {
-    const socket = net.connect({ host, port, allowHalfOpen: true });
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("timeout")), Math.max(0, deadline - Date.now()));
-        socket.once("connect", () => { clearTimeout(timer); resolve(); });
-        socket.once("error", (error) => { clearTimeout(timer); reject(error); });
-      });
-      return socket;
-    } catch (error) {
-      socket.destroy();
+    try { return await connectBy(host, port, deadline); }
+    catch (error) {
       if (Date.now() >= deadline) throw new Error(`port ${port} there did not answer within ${CONNECT_MS / 1000} seconds.`);
       codes.push((error as NodeJS.ErrnoException).code ?? errorMessage(error));
     }
   }
   if (codes[0] === "ECONNREFUSED") throw new Error(`nothing listens on port ${port} there. Start the service, then connect again.`);
   throw new Error(`port ${port} there cannot be reached (${codes.join(", ")}).`);
+}
+
+/** The longest name cns proxy resolves: letters, digits, -, _ and ., as DNS and hosts files write them. */
+const NAME = /^[A-Za-z0-9_.-]{1,253}$/;
+/** Allowed addresses of one name tried at most. */
+export const MAX_ADDRESSES = 8;
+/** Distinct destinations a proxy's audit entry names at most. */
+export const MAX_DESTINATIONS = 16;
+
+export interface ProxyStats extends ForwardStats { refused: number; destinations: string[] }
+/** How a proxy reaches the network here; tests pass their own. */
+export interface Reach {
+  interfaces(): Interfaces;
+  lookup(name: string): Promise<Array<{ address: string }>>;
+  connect(address: string, port: number, deadline: number): Promise<net.Socket>;
+}
+const here: Reach = {
+  interfaces: () => os.networkInterfaces(),
+  lookup: (name) => dns.promises.lookup(name, { all: true }),
+  connect: connectBy,
+};
+
+/** A refused destination, with the SOCKS reply cns proxy gives for it: 2 not allowed, 4 unreachable or not resolved, 5 refused. */
+const refusal = (message: string, reply: 2 | 4 | 5) => Object.assign(new Error(message), { reply });
+/** HOST:PORT, with an IPv6 literal in brackets. */
+export const hostPort = (host: string, port: number) => `${host.includes(":") ? `[${host}]` : host}:${port}`;
+
+/**
+ * cns proxy's handle on this device (docs/adr/0015-socks-proxy.md): connections to hosts on its
+ * private local networks, and to the device itself only on a port `itself` allows. A name is
+ * resolved here, every address it resolves to is checked, and the checked literal is dialed, so
+ * nothing resolves twice. A connection to a local network must leave from the card on it. It
+ * counts as one of the owner's forwards, with a forward's windows and limits.
+ */
+export class NetworkProxy extends RpcTarget {
+  #carrier: Carrier;
+  #itself: (port: number) => string | undefined;
+  #onClose: (proxy: NetworkProxy) => void;
+  #reach: Reach;
+  #refused = 0;
+  #destinations = new Set<string>();
+  /** What the proxy carried, once it has ended and its connections have closed. */
+  readonly ended: Promise<ProxyStats>;
+
+  constructor(owner: string | null, itself: (port: number) => string | undefined, onClose: (proxy: NetworkProxy) => void = () => {}, reach = here) {
+    super();
+    this.#carrier = new Carrier(owner);
+    this.ended = this.#carrier.ended.then((stats) => ({ ...stats, refused: this.#refused, destinations: [...this.#destinations] }));
+    this.#itself = itself;
+    this.#onClose = onClose;
+    this.#reach = reach;
+  }
+
+  /** The local networks here now, such as 192.168.1.0/24. */
+  networks(): string[] { return [...new Set(localNetworks(this.#reach.interfaces()).map(networkText))]; }
+
+  /** Open a connection to `host`, a name or an IP literal, on `port`. What it sends goes to `sink`. */
+  connect(host: string, port: number, sink: ForwardSink): Promise<PortConnection> {
+    return this.#carrier.open(sink, () => this.#dial(host, port)).catch((error: unknown) => {
+      if ((error as { reply?: unknown }).reply === 2) this.#refused++;
+      throw error;
+    });
+  }
+
+  async #dial(host: string, port: number): Promise<net.Socket> {
+    const deadline = Date.now() + CONNECT_MS;
+    if (!portSchema.safeParse(port).success || typeof host !== "string" || (!ipOf(host) && !NAME.test(host))) {
+      throw refusal("cns proxy takes a port from 1 to 65535, and an IP address or a name of at most 253 letters, digits, -, _ and .", 2);
+    }
+    const interfaces = this.#reach.interfaces();
+    const literal = ipOf(host) !== undefined;
+    let addresses = [host];
+    if (!literal) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(refusal(`${host} did not resolve within ${CONNECT_MS / 1000} seconds there`, 4)), CONNECT_MS); });
+      try { addresses = (await Promise.race([this.#reach.lookup(host), late])).map((found) => found.address); }
+      catch (error) { throw (error as { reply?: unknown }).reply ? error : refusal(`${host} does not resolve there`, 4); }
+      finally { clearTimeout(timer); }
+      if (!addresses.length) throw refusal(`${host} does not resolve there`, 4);
+    }
+    const checked = addresses.map((address) => ({ address, verdict: destination(address, port, interfaces, this.#itself) }));
+    const allowed = checked.flatMap(({ verdict }) => "dial" in verdict ? [verdict] : []).slice(0, MAX_ADDRESSES);
+    if (!allowed.length) {
+      const [first] = checked;
+      const why = first && "why" in first.verdict ? first.verdict.why : "";
+      throw refusal(literal ? `${host} is ${why}` : `it resolves to ${first!.address}${checked.length > 1 ? ` and ${checked.length - 1} more, none allowed` : ""}, ${why}`, 2);
+    }
+    let failure: Error | undefined;
+    for (const { dial, networks } of allowed) {
+      let socket: net.Socket;
+      try { socket = await this.#reach.connect(dial, port, deadline); }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        failure = code === "ECONNREFUSED" ? refusal(`nothing listens on ${hostPort(dial, port)} there`, 5)
+          : refusal(code === "ETIMEDOUT" ? `${hostPort(dial, port)} did not answer within ${CONNECT_MS / 1000} seconds there` : `${hostPort(dial, port)} cannot be reached there (${code ?? errorMessage(error)})`, 4);
+        if (Date.now() >= deadline) break;
+        continue;
+      }
+      if (networks.length && !leftFromCard(socket.localAddress, networks, interfaces)) {
+        socket.destroy();
+        failure = refusal(`the route to ${dial} there leaves from ${socket.localAddress ?? "another address"}, not from the card on ${networkText(networks[0]!)}, as a VPN's route that covers that network would`, 2);
+        continue;
+      }
+      if (this.#destinations.size < MAX_DESTINATIONS) this.#destinations.add(hostPort(host, port));
+      return socket;
+    }
+    throw failure!;
+  }
+
+  [Symbol.dispose]() { if (this.#carrier.close()) this.#onClose(this); }
 }
 
 /**
@@ -282,13 +424,16 @@ async function dialLocal(port: number): Promise<net.Socket> {
 class ForwardEnd extends RpcTarget implements ForwardSink {
   #tunnel: Tunnel;
   #closed: (reason: string | undefined) => void;
-  constructor(tunnel: Tunnel, closed: (reason: string | undefined) => void) {
+  /** Settles once the connection may be written to: for cns proxy, once its SOCKS reply is. */
+  #open: Promise<void>;
+  constructor(tunnel: Tunnel, closed: (reason: string | undefined) => void, open: Promise<void>) {
     super();
     this.#tunnel = tunnel;
     this.#closed = closed;
+    this.#open = open;
   }
-  data(data: Uint8Array) { return this.#tunnel.receive(data); }
-  end() { this.#tunnel.ended(); }
+  data(data: Uint8Array) { return this.#open.then(() => this.#tunnel.receive(data)); }
+  end() { return this.#open.then(() => this.#tunnel.ended()); }
   closed(reason?: string) { this.#closed(typeof reason === "string" ? reason : undefined); }
 }
 
@@ -299,20 +444,31 @@ interface HeldConnection { write(data: Uint8Array): PromiseLike<unknown>; end():
  * Carry `socket`, a connection to the forwarding device's port, through `forward`, the device's
  * forward: in `tunnels` until it closes. A connection that closed cleanly here waits for the
  * device to say its socket closed too; one that failed is dropped there at once. Rejects when
- * the device does not open the connection, which is then closed here.
+ * the device does not open the connection, which is then closed here. With `reply`, as for cns
+ * proxy, the socket first gets what it says: of the error, when the device did not open it, and
+ * then closes; else of undefined, before anything the device sends.
  */
-export async function carry(forward: { connect(sink: ForwardSink): PromiseLike<unknown> }, socket: net.Socket, flow: Flow, tunnels: Set<Tunnel>): Promise<void> {
+export async function carry(forward: { connect(sink: ForwardSink): PromiseLike<unknown> }, socket: net.Socket, flow: Flow, tunnels: Set<Tunnel>,
+  reply?: (error?: unknown) => Uint8Array): Promise<void> {
   const tunnel = new Tunnel(socket, flow);
+  const replied = Promise.withResolvers<void>();
+  if (!reply) replied.resolve();
   let held: HeldConnection | undefined;
   let done = false;
   const release = () => { done = true; held?.[Symbol.dispose](); held = undefined; };
-  const sink = new ForwardEnd(tunnel, (reason) => { if (reason !== undefined) tunnel.close(reason); release(); });
+  const sink = new ForwardEnd(tunnel, (reason) => { if (reason !== undefined) tunnel.close(reason); release(); }, replied.promise);
   tunnels.add(tunnel);
   void tunnel.closed.then((reason) => { tunnels.delete(tunnel); if (reason !== undefined) release(); });
   let opened: HeldConnection;
   try { opened = await forward.connect(sink) as HeldConnection; }
-  catch (error) { tunnel.close("The device did not open the connection."); throw error; }
+  catch (error) {
+    if (reply) tunnel.closeWith(reply(error), "The device did not open the connection.");
+    else tunnel.close("The device did not open the connection.");
+    throw error;
+  }
   if (done) { opened[Symbol.dispose](); return; }
   held = opened;
+  if (reply) socket.write(reply());
+  replied.resolve();
   tunnel.start({ send: (data) => opened.write(data), end: () => opened.end() });
 }

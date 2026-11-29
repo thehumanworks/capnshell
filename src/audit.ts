@@ -11,7 +11,7 @@ import { errorMessage } from "./errors.js";
  * input, environment variables or secret values.
  */
 
-export type AuditAction = "run" | "terminal" | "session.start" | "session.attach" | "session.end" | "session.kill" | "file.read" | "file.write" | "file.mkdir" | "skill.read" | "port.forward";
+export type AuditAction = "run" | "terminal" | "session.start" | "session.attach" | "session.end" | "session.kill" | "file.read" | "file.write" | "file.mkdir" | "skill.read" | "port.forward" | "net.proxy";
 
 export interface AuditEntry {
   /** When it started, as an ISO time. */
@@ -30,7 +30,7 @@ export interface AuditEntry {
   /** The device's key fingerprint, which a rename does not change. */
   fingerprint: string | null;
   action: AuditAction;
-  /** The command line, path, session name, skill/file, or localhost:PORT. */
+  /** The command line, path, session name, skill/file, localhost:PORT, or "local networks" for a proxy. */
   target: string;
   /** Where a program ran, when the device chose. */
   cwd?: string;
@@ -43,10 +43,13 @@ export interface AuditEntry {
   exitCode?: number | null;
   signal?: string;
   timedOut?: boolean;
-  /** On a forward's end line: the TCP connections it carried, the bytes the device sent to the port, and those the port sent back. */
+  /** On a forward's or a proxy's end line: the TCP connections it carried, the bytes the device sent on them, and those that came back. */
   connections?: number;
   bytesIn?: number;
   bytesOut?: number;
+  /** On a proxy's end line: how many destinations it refused, and the first 16 distinct HOST:PORT it reached. */
+  refused?: number;
+  destinations?: string[];
   /** Why it failed, such as a grant the device lacks. */
   error?: string;
 }

@@ -998,9 +998,9 @@ function notMeshMember(name: string, then: string): void {
 /** `cns peer grant NAME GRANTS`: let a paired device do more here, at once and without interrupting its links. */
 export async function grant(name: string, words: string[], options: { state?: string }): Promise<void> {
   notMeshMember(name, "");
-  const added = expandGrants(words.flatMap((word) => word.split(",")).map((word) => word.trim()).filter(Boolean), { ports: true });
-  if (!added.length) throw new Error(`Name what to grant: ${["shell", "files", "sessions", "all", ...PERMISSIONS, "port:N"].join(", ")}.`);
-  const updated = updatePairedPeer(name, (peer) => ({ ...peer, grants: { ...peer.grants, incoming: expandGrants([...peer.grants.incoming, ...added], { ports: true }) } }));
+  const added = expandGrants(words.flatMap((word) => word.split(",")).map((word) => word.trim()).filter(Boolean), { direct: true });
+  if (!added.length) throw new Error(`Name what to grant: ${["shell", "files", "sessions", "all", ...PERMISSIONS, "proxy", "port:N"].join(", ")}.`);
+  const updated = updatePairedPeer(name, (peer) => ({ ...peer, grants: { ...peer.grants, incoming: expandGrants([...peer.grants.incoming, ...added], { direct: true }) } }));
   await refresh(name, options.state);
   console.log(`${name} may use this device's: ${describeGrants(updated.grants.incoming)}.`);
 }
@@ -1009,7 +1009,7 @@ export async function grant(name: string, words: string[], options: { state?: st
 export async function revoke(name: string, words: string[], options: { state?: string }): Promise<void> {
   notMeshMember(name, "");
   // Without grants, everything goes, port words too.
-  const removed = words.length ? new Set<Grant>(expandGrants(words.flatMap((word) => word.split(",")).map((word) => word.trim()).filter(Boolean), { ports: true })) : undefined;
+  const removed = words.length ? new Set<Grant>(expandGrants(words.flatMap((word) => word.split(",")).map((word) => word.trim()).filter(Boolean), { direct: true })) : undefined;
   const updated = updatePairedPeer(name, (peer) => ({ ...peer, grants: { ...peer.grants, incoming: removed ? peer.grants.incoming.filter((grant) => !removed.has(grant)) : [] } }));
   await refresh(name, options.state);
   console.log(`${name} may use this device's: ${describeGrants(updated.grants.incoming)}.`);

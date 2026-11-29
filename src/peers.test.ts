@@ -39,12 +39,12 @@ test("a refusal says which grant is missing and the command that adds it on the 
 });
 
 test("port words: one port each, never part of all, shown as ports, and refused where they would be sent", () => {
-  expect(expandGrants(["port:8080", "shell", "port:5432", "port:5432"], { ports: true })).toEqual(["shell", "port:5432", "port:8080"]);
-  expect(expandGrants(["all"], { ports: true }).some((grant) => grant.startsWith("port"))).toBe(false);
+  expect(expandGrants(["port:8080", "shell", "port:5432", "port:5432"], { direct: true })).toEqual(["shell", "port:5432", "port:8080"]);
+  expect(expandGrants(["all"], { direct: true }).some((grant) => grant.startsWith("port"))).toBe(false);
   // Without ports, as for a pairing, a mesh, a bot token or the gateway, a port word is refused with where to give it.
   expect(() => expandGrants(["shell", "port:5432"])).toThrow("port:5432 is given only on the device that has the port, to a device paired with it directly: cns peer grant NAME port:5432. A pairing, a mesh or a bot token cannot hold it, as a cns from before cns forward would refuse it whole; a mesh's members reach every port with shell.");
   // One port per word: no range, no list in one word, no bare ports.
-  for (const bad of ["port:0", "port:65536", "port:05432", "port:", "port:22-80", "port:5432,8080", "ports", "ports:5432"]) expect(() => expandGrants([bad], { ports: true })).toThrow();
+  for (const bad of ["port:0", "port:65536", "port:05432", "port:", "port:22-80", "port:5432,8080", "ports", "ports:5432"]) expect(() => expandGrants([bad], { direct: true })).toThrow();
   expect(describeGrants(["shell", "port:5432", "port:8080"])).toBe("shell, ports 5432, 8080");
   expect(describeGrants(["port:22"])).toBe("port 22");
   expect(grantWords(["files", "port:5432", "port:8080"])).toBe("files,port:5432,port:8080");

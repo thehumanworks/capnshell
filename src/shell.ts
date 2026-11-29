@@ -8,7 +8,7 @@ import {
   type AccessOptions, type GlobOptions, type ReadFileOptions, type WriteAtOptions,
 } from "./files.js";
 import { listSkillFiles, listSkills, readSkillFile } from "./skills.js";
-import { PortForward, portSchema } from "./forward.js";
+import { NetworkProxy, PortForward, portSchema } from "./forward.js";
 import { bash, commandSchema, optionsSchema, powershell, powershellArgs, type RunOptions } from "./platform.js";
 import {
   HandleScope, MAX_PTYS, openUnnamedPty, ptyOptionsSchema, PtyRegistry,
@@ -107,7 +107,7 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
   #children = new Set<ChildProcess>();
   #ptys = new Set<PtySession>();
   #forks = new Set<ShellApi<H>>();
-  #forwards = new Set<PortForward>();
+  #forwards = new Set<PortForward | NetworkProxy>();
   /** The named-session handles and attachments this shell issued; closing it revokes them. */
   #handles = new HandleScope();
   #registry: H;
@@ -408,6 +408,19 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
     const forward = new PortForward(portSchema.parse(port), this.#owner, (ended) => this.#forwards.delete(ended));
     this.#forwards.add(forward);
     return forward;
+  }
+
+  /**
+   * Carry TCP connections to hosts on this device's private local networks, for cns proxy
+   * (docs/adr/0015-socks-proxy.md): the handle's connect(host, port, sink) opens one. The device
+   * itself is reached on the ports for which `itself` says nothing; this shell's own caller may
+   * reach every one. Releasing the handle, or closing this shell, closes them.
+   */
+  proxy(itself: (port: number) => string | undefined = () => undefined): NetworkProxy {
+    if (this.#closed) throw new Error("This shell session is closed.");
+    const proxy = new NetworkProxy(this.#owner, itself, (ended) => this.#forwards.delete(ended));
+    this.#forwards.add(proxy);
+    return proxy;
   }
 
   /**

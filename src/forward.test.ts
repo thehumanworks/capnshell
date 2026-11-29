@@ -6,7 +6,8 @@ import test, { type TestContext } from "node:test";
 import { MessageChannel } from "node:worker_threads";
 import { newMessagePortRpcSession, RpcTarget, type RpcStub } from "capnweb";
 import type { AuditEntry } from "./audit.js";
-import { Final, listen, openForward, say } from "./commands/forward.js";
+import { Final, openForward, say } from "./commands/forward.js";
+import { listen } from "./commands/link-loop.js";
 import { carry, CONNECTION_WINDOW, Flow, FORWARD_CHUNK_BYTES, FORWARD_WINDOW, MAX_FORWARD_CONNECTIONS, MAX_FORWARDS, PortForward, type ForwardSink, type Tunnel } from "./forward.js";
 import { GrantedShell } from "./granted-shell.js";
 import { explainDenial, expandGrants } from "./peers.js";
@@ -34,7 +35,7 @@ async function server(t: TestContext, handle: (socket: net.Socket) => void, host
 /** A device's shell over RPC, as `grants` let a paired device use it; `audit` gets its entries. */
 function remoteShell(t: TestContext, grants: string[], owner: string, audit: AuditEntry[] = []) {
   const { port1, port2 } = new MessageChannel();
-  const granted = new GrantedShell(new ShellApi(undefined, { owner }), { current: expandGrants(grants, { ports: true }) }, "laptop", owner, undefined, undefined, undefined, undefined, (entry) => audit.push(entry));
+  const granted = new GrantedShell(new ShellApi(undefined, { owner }), { current: expandGrants(grants, { direct: true }) }, "laptop", owner, undefined, undefined, undefined, undefined, (entry) => audit.push(entry));
   newMessagePortRpcSession(port1, granted);
   const remote = newMessagePortRpcSession<ShellApi>(port2);
   t.after(() => { remote[Symbol.dispose](); granted[Symbol.dispose](); port1.close(); port2.close(); });
@@ -260,7 +261,7 @@ test("forwarding needs shell, or the port's own word, and each connection checks
     `Permission denied: port:${unused} not granted to laptop. To allow it, run on studio: cns peer grant laptop port:${unused}`);
 
   // A grant taken away while the forward is open stops new connections at once.
-  const holder = { current: expandGrants([`port:${port}`], { ports: true }) };
+  const holder = { current: expandGrants([`port:${port}`], { direct: true }) };
   const granted = new GrantedShell(new ShellApi(undefined, { owner: "recheck" }), holder, "laptop");
   t.after(() => granted[Symbol.dispose]());
   const live = granted.forward(port);
@@ -342,12 +343,13 @@ test("closing a shell ends its forwards, and gives back their room", async (t) =
 });
 
 test("cns forward listens on 127.0.0.1 only, names another port when its own is taken, and says the device's words safely", async (t) => {
-  const listener = await listen(0, "studio", 5432);
+  const instead = (other: number) => `cns forward studio 5432 --local ${other}`;
+  const listener = await listen(0, instead);
   t.after(() => listener.close());
   const { address, family, port } = listener.address() as net.AddressInfo;
   assert.deepEqual([address, family], ["127.0.0.1", "IPv4"]);
-  const instead = port + 10000 <= 65535 ? port + 10000 : port - 10000;
-  await assert.rejects(listen(port, "studio", 5432), new RegExp(`^Error: Port ${port} is in use on this device\\. Pick another: cns forward studio 5432 --local ${instead}$`));
+  const other = port + 10000 <= 65535 ? port + 10000 : port - 10000;
+  await assert.rejects(listen(port, instead), new RegExp(`^Error: Port ${port} is in use on this device\\. Pick another: cns forward studio 5432 --local ${other}$`));
 
   const written: string[] = [];
   const write = process.stderr.write;
