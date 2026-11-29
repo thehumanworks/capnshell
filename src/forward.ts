@@ -372,18 +372,18 @@ export class NetworkProxy extends RpcTarget {
   async #dial(host: string, port: number): Promise<net.Socket> {
     const deadline = Date.now() + CONNECT_MS;
     if (!portSchema.safeParse(port).success || typeof host !== "string" || (!ipOf(host) && !NAME.test(host))) {
-      throw refusal("cns proxy takes a port from 1 to 65535, and an IP address or a name of at most 253 letters, digits, -, _ and .", 2);
+      throw refusal("cns proxy takes a port from 1 to 65535, and an IP address or a name of at most 253 characters: letters, digits, -, _ and dots.", 2);
     }
     const interfaces = this.#reach.interfaces();
     const literal = ipOf(host) !== undefined;
     let addresses = [host];
     if (!literal) {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(refusal(`${host} did not resolve within ${CONNECT_MS / 1000} seconds there`, 4)), CONNECT_MS); });
+      const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(refusal(`${host} did not resolve within ${CONNECT_MS / 1000} seconds there.`, 4)), CONNECT_MS); });
       try { addresses = (await Promise.race([this.#reach.lookup(host), late])).map((found) => found.address); }
-      catch (error) { throw (error as { reply?: unknown }).reply ? error : refusal(`${host} does not resolve there`, 4); }
+      catch (error) { throw (error as { reply?: unknown }).reply ? error : refusal(`${host} does not resolve there.`, 4); }
       finally { clearTimeout(timer); }
-      if (!addresses.length) throw refusal(`${host} does not resolve there`, 4);
+      if (!addresses.length) throw refusal(`${host} does not resolve there.`, 4);
     }
     const checked = addresses.map((address) => ({ address, verdict: destination(address, port, interfaces, this.#itself) }));
     const allowed = checked.flatMap(({ verdict }) => "dial" in verdict ? [verdict] : []).slice(0, MAX_ADDRESSES);
@@ -398,14 +398,14 @@ export class NetworkProxy extends RpcTarget {
       try { socket = await this.#reach.connect(dial, port, deadline); }
       catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        failure = code === "ECONNREFUSED" ? refusal(`nothing listens on ${hostPort(dial, port)} there`, 5)
-          : refusal(code === "ETIMEDOUT" ? `${hostPort(dial, port)} did not answer within ${CONNECT_MS / 1000} seconds there` : `${hostPort(dial, port)} cannot be reached there (${code ?? errorMessage(error)})`, 4);
+        failure = code === "ECONNREFUSED" ? refusal(`nothing listens on ${hostPort(dial, port)} there.`, 5)
+          : refusal(code === "ETIMEDOUT" ? `${hostPort(dial, port)} did not answer within ${CONNECT_MS / 1000} seconds there.` : `${hostPort(dial, port)} cannot be reached there (${code ?? errorMessage(error)}).`, 4);
         if (Date.now() >= deadline) break;
         continue;
       }
       if (networks.length && !leftFromCard(socket.localAddress, networks, interfaces)) {
         socket.destroy();
-        failure = refusal(`the route to ${dial} there leaves from ${socket.localAddress ?? "another address"}, not from the card on ${networkText(networks[0]!)}, as a VPN's route that covers that network would`, 2);
+        failure = refusal(`the route to ${dial} there leaves from ${socket.localAddress ?? "another address"}, not from the card on ${networkText(networks[0]!)}, as a VPN's route that covers that network would.`, 2);
         continue;
       }
       if (this.#destinations.size < MAX_DESTINATIONS) this.#destinations.add(hostPort(host, port));

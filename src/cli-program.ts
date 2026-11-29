@@ -152,7 +152,7 @@ export function createCli(): Command {
       process.exitCode = chosen && !options.everywhere && !options.meshes && !options.dryRun && !options.json
         ? await removePeer(chosen.device, options) : await removeCommand(chosen?.device, options);
     });
-  alias.command("grant").usage("[options] <name> <grants...>").argument("[name]", pairedDevice).argument("[grants...]").description("Let a paired device use more of this device: shell, files, skills, sessions, all or permissions")
+  alias.command("grant").usage("[options] <name> <grants...>").argument("[name]", pairedDevice).argument("[grants...]").description("Let a paired device use more of this device: shell, files, skills, sessions, all, proxy, port:N or permissions")
     .addOption(deviceOption("The paired device, in place of the NAME argument"))
     .option("-S, --state <path>", "Local daemon state file")
     .action(async (name: string | undefined, grants: string[], given: { device?: string; state?: string }) => {
@@ -601,6 +601,28 @@ export function createCli(): Command {
       if (after.length !== 1) throw new Error("forward takes a device and one port: cns forward DEVICE PORT [--local LOCALPORT].");
       const { forward } = await import("./commands/forward.js");
       process.exitCode = await forward(device, after[0]!, options);
+    });
+  program.command("proxy")
+    .description("Reach hosts on a paired device's local networks: a SOCKS5 proxy on 127.0.0.1 here whose connections leave from there")
+    .argument("[device]", "A paired device's name, or --device")
+    .addOption(deviceOption("The paired device, in place of the DEVICE argument"))
+    .option("-l, --local <port>", "The port to listen on here, on 127.0.0.1 only (default: 1080)")
+    .addHelpText("after", [
+      "",
+      "Each SOCKS5 CONNECT to 127.0.0.1:PORT here leaves from DEVICE, over the link cns holds to it, directly",
+      "or through the relay: to hosts on its private local networks (10/8, 172.16/12, 192.168/16, fc00::/7",
+      "on a card with a MAC address), never a public address, and to DEVICE itself only on a port cns forward",
+      "could reach. DEVICE resolves names, so set the client to send them (socks5h, or Firefox's \"Proxy DNS",
+      "when using SOCKS v5\"). DEVICE must grant this one proxy or shell: on DEVICE, run cns peer grant NAME",
+      "proxy. Exit 3 when DEVICE no longer accepts this device, 4 when it no longer lets it use its",
+      "networks, 130 after Ctrl-C.",
+      "Examples: cns proxy studio    cns proxy studio --local 1081    curl -x socks5h://127.0.0.1:1080 http://nas.local:5000/",
+    ].join("\n"))
+    .action(async (name: string | undefined, given: { device?: string; local?: string }) => {
+      const { device, after, options } = paired("proxy", "DEVICE", [name], given);
+      once("proxy", "[--local PORT]", after);
+      const { proxy } = await import("./commands/proxy.js");
+      process.exitCode = await proxy(device, options);
     });
   program.command("identity")
     .description("Show this device's identity for pairing, creating it on first use")

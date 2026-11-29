@@ -127,23 +127,24 @@ function ownAddresses(interfaces: Interfaces): Ip[] {
 /**
  * Whether cns proxy may reach `address` on `port`: as `dial`, the literal to connect to, with the
  * networks that hold it, whose card the connection must leave from (none for the device itself).
- * Else why not, to follow the address: "is ..." for a literal, "it resolves to ADDRESS, ..." for a
- * name. `itself` says why the device itself may not be reached on `port`, or undefined when it may.
+ * Else why not, a sentence to follow the address: "ADDRESS is ..." for a literal, "it resolves to
+ * ADDRESS, ..." for a name. `itself` says why the device itself may not be reached on `port`, or
+ * undefined when it may.
  */
 export function destination(address: string, port: number, interfaces: Interfaces, itself: (port: number) => string | undefined):
   { dial: string; networks: Network[] } | { why: string } {
   const ip = ipOf(address);
-  if (!ip) return { why: "not an IP address" };
+  if (!ip) return { why: "not an IP address." };
   if (ITSELF.some((range) => holds(range.base, range.prefix, ip)) || ownAddresses(interfaces).some((own) => sameIp(own, ip))) {
     const refused = itself(port);
     return refused === undefined ? { dial: formatIp(ip), networks: [] } : { why: `the device itself, which this device reaches only on a port cns forward could reach: ${refused}` };
   }
   const networks = localNetworks(interfaces).filter((network) => holds(network.base, network.prefix, ip));
-  if (!networks.length) return { why: "on none of the local networks there" };
+  if (!networks.length) return { why: "on none of the local networks there." };
   const network = networks[0]!;
-  if (sameIp(network.base, ip)) return { why: `the network address of ${networkText(network)}` };
+  if (sameIp(network.base, ip)) return { why: `the network address of ${networkText(network)}.` };
   const host = (1n << BigInt(32 - network.prefix)) - 1n;
-  if (!ip.v6 && (ip.value & host) === host) return { why: `the broadcast address of ${networkText(network)}` };
+  if (!ip.v6 && (ip.value & host) === host) return { why: `the broadcast address of ${networkText(network)}.` };
   return { dial: formatIp(ip), networks };
 }
 
