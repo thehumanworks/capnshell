@@ -8,7 +8,7 @@ import { MessageChannel } from "node:worker_threads";
 import { newMessagePortRpcSession, RpcTarget, type RpcStub } from "capnweb";
 import type { AuditEntry } from "./audit.js";
 import { handshake, proxyFailure, replyFor } from "./commands/proxy.js";
-import { MAX_ADDRESSES, MAX_DESTINATIONS, MAX_FORWARDS, NetworkProxy, PortForward, type ForwardSink, type Reach } from "./forward.js";
+import { dialFailure, MAX_ADDRESSES, MAX_DESTINATIONS, MAX_FORWARDS, NetworkProxy, PortForward, type ForwardSink, type Reach } from "./forward.js";
 import { GrantedShell, type GrantHolder } from "./granted-shell.js";
 import type { Interfaces } from "./local-networks.js";
 import { expandGrants } from "./peers.js";
@@ -143,6 +143,14 @@ test("names resolve on the device, every address is checked, and the checked lit
     destinations: [`nas.lan:${port}`, `10.0.0.9:${port}`, `[::ffff:10.0.0.8]:${port}`, `mixed.lan:${port}`, `${longest}:${port}`],
   });
   assert.deepEqual([stats.bytesIn, stats.bytesOut], [25, 25]);
+});
+
+test("a host that cannot be reached says why, and on macOS that the device may need Local Network access", () => {
+  const unreachable = Object.assign(new Error("connect EHOSTUNREACH"), { code: "EHOSTUNREACH" });
+  assert.deepEqual([dialFailure(unreachable, "192.168.1.9:80", "darwin").message, dialFailure(unreachable, "192.168.1.9:80", "darwin").reply],
+    ["192.168.1.9:80 cannot be reached there (EHOSTUNREACH). macOS may keep cns off the local network there: allow what runs it in System Settings > Privacy & Security > Local Network.", REPLY.hostUnreachable]);
+  assert.equal(dialFailure(unreachable, "192.168.1.9:80", "linux").message, "192.168.1.9:80 cannot be reached there (EHOSTUNREACH).");
+  assert.equal(dialFailure(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }), "[fd00::9]:80", "win32").message, "[fd00::9]:80 did not answer within 10 seconds there.");
 });
 
 test("a proxy names its first 16 destinations, and counts as one of a device's 8 forwards", async (t) => {

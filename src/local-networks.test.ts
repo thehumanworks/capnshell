@@ -144,5 +144,5 @@ test("a connection to a local network must leave from the card on it, not a VPN'
   assert.equal(leftFromCard("::ffff:10.0.0.12", verdict.networks, linux), true);
   // eth0's other address is on the card too.
   assert.equal(leftFromCard("fe80::5054:ff:fe12:3456", verdict.networks, linux), true);
-  for (const local of ["10.13.13.2", "100.101.102.103", "172.17.0.1", "10.0.0.13", undefined]) assert.equal(leftFromCard(local, verdict.networks, linux), false, local);
+  for (const local of ["10.13.13.2", "100.101.102.103", "172.17.0.1", "10.0.0.13", undefined]) assert.equal(leftFromCard(local, verdict.networks, linux), false, String(local));
 });

@@ -328,7 +328,17 @@ const here: Reach = {
 };
 
 /** A refused destination, with the SOCKS reply cns proxy gives for it: 2 not allowed, 4 unreachable or not resolved, 5 refused. */
-const refusal = (message: string, reply: 2 | 4 | 5) => Object.assign(new Error(message), { reply });
+const refusal = <R extends 2 | 4 | 5>(message: string, reply: R) => Object.assign(new Error(message), { reply });
+/** Why a connection to `target` failed on this device, with its SOCKS reply: 5 refused there, else 4. */
+export function dialFailure(error: unknown, target: string, platform = process.platform): Error & { reply: 4 | 5 } {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "ECONNREFUSED") return refusal(`nothing listens on ${target} there.`, 5);
+  if (code === "ETIMEDOUT") return refusal(`${target} did not answer within ${CONNECT_MS / 1000} seconds there.`, 4);
+  // macOS 15 and later may keep a program off the local network until it is allowed, as for cns wake.
+  const hint = platform === "darwin" && (code === "EHOSTUNREACH" || code === "EPERM")
+    ? " macOS may keep cns off the local network there: allow what runs it in System Settings > Privacy & Security > Local Network." : "";
+  return refusal(`${target} cannot be reached there (${code ?? errorMessage(error)}).${hint}`, 4);
+}
 /** HOST:PORT, with an IPv6 literal in brackets. */
 export const hostPort = (host: string, port: number) => `${host.includes(":") ? `[${host}]` : host}:${port}`;
 
@@ -397,9 +407,7 @@ export class NetworkProxy extends RpcTarget {
       let socket: net.Socket;
       try { socket = await this.#reach.connect(dial, port, deadline); }
       catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        failure = code === "ECONNREFUSED" ? refusal(`nothing listens on ${hostPort(dial, port)} there.`, 5)
-          : refusal(code === "ETIMEDOUT" ? `${hostPort(dial, port)} did not answer within ${CONNECT_MS / 1000} seconds there.` : `${hostPort(dial, port)} cannot be reached there (${code ?? errorMessage(error)}).`, 4);
+        failure = dialFailure(error, hostPort(dial, port));
         if (Date.now() >= deadline) break;
         continue;
       }

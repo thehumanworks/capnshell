@@ -1,6 +1,6 @@
 # ADR 0015: A SOCKS proxy to a device's local networks
 
-- Status: proposed. The owner picks the grant (A, B or C) on a card before the build.
+- Status: accepted. The owner chose option A: `proxy`, or `shell`.
 - Date: 2026-11-29
 
 ## Problem
@@ -119,7 +119,7 @@ the end line, and `offerTo` refuses the next link. With no such device, the repo
 
     laptop$ cns proxy studio
     cns: SOCKS5 proxy on 127.0.0.1:1080 to studio's local networks (192.168.1.0/24, fd3c:9a1::/64), via the relay (Ctrl-C stops)
-    cns: studio refused www.example.com:443: it resolves to 93.184.215.14, on none of studio's local networks.
+    cns: studio refused www.example.com:443: it resolves to 93.184.215.14, on none of the local networks there.
 
 Firefox, best in a profile kept for home pages (about:profiles), as public pages are refused:
 Settings > General > Network Settings > Settings... > Manual proxy configuration; SOCKS Host
@@ -137,6 +137,20 @@ request, replies; ~150), `src/local-networks.ts` (the rule and prefix math, inte
 their tests and `src/proxy-e2e.test.ts`. Changed: `forward.ts` (dial a checked address),
 `shell.ts` and `granted-shell.ts` (`proxy()`), `peers.ts` (the word, `needs`), `audit.ts` and its
 table, `cli-program.ts`, completion, the README and the skills.
+
+## Platforms
+
+- **Linux** is tested end to end with real daemons (`src/proxy-e2e.test.ts`): curl and a hand-made
+  SOCKS5 client reach a page by name, refusals of a public address, the device itself, a name that
+  lands on it and a VPN's route, 32 connections and a 33rd, a revoked grant ending with 4, and the
+  audit entry. A test machine has no second host on a private network, so the device's daemon
+  there runs with `src/test-fixtures/proxy-network.ts`, which gives it a card on 10.77.0.0/24, a
+  VPN's tunnel, the name `nas.lan`, and routes to that network that reach services on 127.0.0.1.
+  The relay carries a proxy's link as it does any other, and is not tested on its own.
+- **macOS, Windows and WSL** run the same code. Their cards' shapes, as `os.networkInterfaces()`
+  gives them there (utun, bridge100, awdl0; vEthernet, VirtualBox, a TAP adapter; WSL's NAT and
+  mirrored networking), are tested against the rule in `src/local-networks.test.ts`, not on those
+  systems. The end-to-end tests skip Windows, as every daemon end-to-end test here does.
 
 ## Known limits
 
