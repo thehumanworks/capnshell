@@ -754,11 +754,14 @@ export async function status(options: StatusOptions): Promise<void> {
     } finally { control.close(); }
   }
   const paired = listPeers();
+  // Whether the daemon upgrades cns itself, and how its last check went: cns upgrade --all --dry-run reads it on other devices.
+  const [{ autoJson }, { autoSummary }] = await Promise.all([import("../auto-upgrade.js"), import("./upgrade.js")]);
+  const autoUpgrade = autoJson();
   if (options.json) {
     // The service cns up --install or Home Manager installed, and whether it runs this cns: cns upgrade reads it on other devices.
     const installed = installedService(daemonStatePath(options.state));
     const service = installed ? { kind: installed.kind, path: installed.path, ...installedServiceRuns(installed, selfPath()) } : null;
-    console.log(JSON.stringify({ version: CNS_VERSION, identity: identity ? { publicKey: identity.publicKey, fingerprint: identity.fingerprint } : null, daemon, service, links, paired: paired.length }, null, 2));
+    console.log(JSON.stringify({ version: CNS_VERSION, identity: identity ? { publicKey: identity.publicKey, fingerprint: identity.fingerprint } : null, daemon, service, links, paired: paired.length, autoUpgrade }, null, 2));
     return;
   }
   console.log(`This device: ${identity ? identity.fingerprint : "no identity yet (cns identity or cns up creates one)"}`);
@@ -771,6 +774,8 @@ export async function status(options: StatusOptions): Promise<void> {
   }
   console.log(`Paired:      ${paired.length} device${paired.length === 1 ? "" : "s"}${paired.length ? `: ${paired.map((peer) => peer.name).join(", ")}` : ""}`);
   console.log(links.length ? `Links:       ${links.map((link) => `${link.name} (${link.address}, ${link.hostname}, ${link.version ? `cns ${link.version}` : "older cns"})`).join(", ")}` : "Links:       none");
+  const upgrades = typeof autoUpgrade.error === "string" ? `cannot read its setting: ${strictlyPrintable(autoUpgrade.error)}` : autoSummary(autoUpgrade)?.replace(/^Auto-upgrade: /, "");
+  if (upgrades) console.log(`Auto-upgrade: ${upgrades} cns upgrade --auto status says more.`);
 }
 
 /**

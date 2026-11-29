@@ -236,12 +236,13 @@ export async function findMise(search: MiseSearch = miseSearch()): Promise<Found
 
 /**
  * This device, for the steps cns upgrade takes: its commands run in the shell its paired devices'
- * commands get (ShellApi), with mise's directory added to PATH when the daemon's PATH lacks it; its
- * daemon's own cns runs them, with the daemon's state file when that is not the default one.
+ * commands get (ShellApi), with mise's directory first on PATH when the daemon's PATH lacks it, as
+ * a login shell would have it, so that `mise` is the one found; its daemon's own cns runs them, with
+ * the daemon's state file when that is not the default one.
  */
 export function localDevice(mise: FoundMise, state: string, env: NodeJS.ProcessEnv = process.env): Device {
   const key = pathKey(env);
-  const extra = mise.via === "PATH" ? undefined : { [key]: [env[key], path.dirname(mise.path)].filter(Boolean).join(path.delimiter) };
+  const extra = mise.via === "PATH" ? undefined : { [key]: [path.dirname(mise.path), env[key]].filter(Boolean).join(path.delimiter) };
   const shell = new ShellApi();
   const { file, args } = selfInvocation([]);
   return {
@@ -435,7 +436,8 @@ export class AutoUpgrader {
       return;
     }
     this.#host.say(`Auto-upgrade: cns ${target} is out; upgrading cns ${from} to it with mise (${mise.path}, from the ${mise.via === "usual place" ? "place its installer uses" : mise.via}).`);
-    const device = this.#parts.device(mise, this.#host.state);
+    // Its daemon's version is this one's: the daemon runs this check.
+    const device: Device = { ...this.#parts.device(mise, this.#host.state), version: from };
     try {
       const ready = await prepareUpgrade(THIS_DEVICE, device, target, {}, HERE);
       if (ready.result !== "ready") { this.#finish(started, recordOf(ready, from, target)); return; }
@@ -532,7 +534,7 @@ export function describeAuto(settings: AutoSettings | undefined, daemon: DaemonF
   }
   lines.push(`Last check:   ${settings.last ? `${localTime(settings.last.at)}, ${describeRecord(settings.last)}` : "none yet."}`);
   lines.push(`Last upgrade: ${settings.lastUpgrade ? `${localTime(settings.lastUpgrade.at)}, from cns ${settings.lastUpgrade.from} to ${settings.lastUpgrade.to}.` : "none yet."}`);
-  lines.push("Each check and how it went is in cns audit, as the action upgrade.");
+  lines.push("cns audit lists each check and how it went, as the action upgrade.");
   // What a check kept can hold what mise printed: each character shows as itself.
   return lines.map(strictlyPrintable);
 }

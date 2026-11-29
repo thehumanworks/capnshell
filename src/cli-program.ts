@@ -532,12 +532,14 @@ export function createCli(): Command {
     ].join("\n"))
     .action(async (name: string | undefined, { device, ...options }) => { const { doctor } = await import("./commands/pairing-cli.js"); await doctor(oneDevice("doctor", name, device), options); });
   program.command("upgrade")
-    .description("Upgrade cns on a paired device, or on every one, to the latest release, and restart its daemon on it")
+    .description("Upgrade cns on a paired device, or on every one, to the latest release, and restart its daemon on it; or let this device's daemon upgrade itself daily (--auto)")
     .argument("[device]", "A paired device's name; without one, --all")
     .addOption(deviceOption("The paired device, in place of the DEVICE argument"))
     .option("-a, --all", "Every paired device")
-    .option("-n, --dry-run", "Show what each device runs and what would run there, changing nothing")
+    .option("-n, --dry-run", "Show what each device runs and what would run there, and whether it upgrades itself, changing nothing")
     .option("-E, --end-sessions", "Upgrade a device even though restarting its daemon ends its named sessions")
+    .addOption(new Option("--auto <mode>", "This device only: on lets its daemon upgrade cns itself once a day, off stops it (the default), status shows the setting and the last check").choices(["on", "off", "status"]))
+    .option("-S, --state <path>", "With --auto: the local daemon's state file")
     .addHelpText("after", [
       "",
       "Each device is upgraded through the shell grant it gives this one, with the commands cns run would",
@@ -552,8 +554,23 @@ export function createCli(): Command {
       "The report has one line per device: upgraded, already current, needs a manual step, or unreachable,",
       "with what to run later. Exit 1 when a device did not answer or a step failed there, else 4 when a",
       "device needs a manual step, else 0, also for a --dry-run whose plans would all go ahead.",
+      "",
+      "--auto on: once a day, at a minute picked between 03:00 and 05:00 here (or, for a device asleep",
+      "then, within an hour of waking once a day has passed), this device's daemon learns the latest",
+      "release and, when it is newer, takes these same steps on itself. It never restarts while named",
+      "sessions are open that the restart would end, and tries again the next day; Nix and other",
+      "installs are left alone. Off by default, per device; another one: cns run DEVICE -- cns upgrade",
+      "--auto on. Each check goes to cns audit; --auto status, cns status and --dry-run say how it went.",
     ].join("\n"))
-    .action(async (name: string | undefined, { device, ...options }: { device?: string; all?: boolean; dryRun?: boolean; endSessions?: boolean }) => {
+    .action(async (name: string | undefined, { device, auto, state, ...options }: { device?: string; all?: boolean; dryRun?: boolean; endSessions?: boolean; auto?: "on" | "off" | "status"; state?: string }) => {
+      if (auto !== undefined) {
+        if (name !== undefined || device !== undefined || options.all) throw new Error(`cns upgrade --auto is for this device alone. On another one, run it there: cns run ${name ?? device ?? "DEVICE"} -- cns upgrade --auto ${auto}`);
+        if (options.dryRun || options.endSessions) throw new Error(`--auto takes neither --dry-run nor --end-sessions: run cns upgrade --auto ${auto} alone.`);
+        const { autoUpgrade } = await import("./commands/auto-upgrade-cli.js");
+        process.exitCode = await autoUpgrade(auto, { state });
+        return;
+      }
+      if (state !== undefined) throw new Error("--state goes with --auto, for this device's daemon: cns upgrade --auto status --state FILE.");
       const { upgrade } = await import("./commands/upgrade.js");
       process.exitCode = await upgrade(oneDevice("upgrade", name, device), options);
     });
