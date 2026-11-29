@@ -54,6 +54,7 @@ const peerOptionsSchema = z.strictObject({
   recursive: z.boolean().optional(),
   whenOnline: z.boolean().optional(),
   at: z.string().optional(),
+  wake: z.boolean().optional(),
 });
 
 /**
@@ -128,6 +129,8 @@ export interface PeerConfig {
   fleet?: ExpectedPeer[];
   /** For run --when-online or --at: queue the command on this device's daemon, to run once the device is online, not before `at`. */
   queue?: { at?: number };
+  /** For run, shell and cp, unless --no-wake: wake the device as cns wake would when it does not answer (commands/wake.ts openOrWake). */
+  wake?: boolean;
   /** For cp: what to copy, from where to where. */
   copy?: CopyRequest;
   /** For cp between two paired devices: the destination, which `expect`, the source, is not. */
@@ -155,6 +158,8 @@ const naming = (option: string, what: string) => (value: string) => {
   if (value === "--") throw new Error(`--${option} needs ${what}: --${option} NAME.`);
   return value;
 };
+/** --no-wake, for cns run, shell, cp and forward. */
+export const noWakeOption = ["-z, --no-wake", "When the device does not answer, do not wake it as cns wake would and wait up to 30 s for it"] as const;
 /** -D, --device: the device a command reaches, given as an option in place of its DEVICE argument. */
 export const deviceOption = (description = "The paired device, in place of the DEVICE argument") =>
   new Option("-D, --device <name>", description).argParser(naming("device", "a paired device's name"));
@@ -189,7 +194,7 @@ function rejectRepeatedOptions(command: Command) {
 }
 
 function resolveOptions(role: PeerRole, command: Command, device: string): PeerConfig {
-  const { cwd, timeout, cols, rows, term, screen, history, name, attach, detached, session, secret, key, kittyKeys, literal, until, json, stdin, whenOnline, at } = peerOptionsSchema.parse({ ...command.opts() });
+  const { cwd, timeout, cols, rows, term, screen, history, name, attach, detached, session, secret, key, kittyKeys, literal, until, json, stdin, whenOnline, at, wake } = peerOptionsSchema.parse({ ...command.opts() });
   const queued = whenOnline || at !== undefined;
   // A queued command waits on this device's disk, where no secret's value goes. Refused before
   // anything else, so that nothing about the device changes the answer.
@@ -221,6 +226,7 @@ function resolveOptions(role: PeerRole, command: Command, device: string): PeerC
     ...queued ? { queue: at === undefined ? {} : { at: parseAt(at) } } : {},
     ...detached ? { detached: true, startOnly: given(["cwd", "timeout", "term", "cols", "rows", "secret"]) } : {},
     ...secret?.length ? { secrets: secret } : {},
+    ...wake ? { wake } : {},
     ...detach === undefined ? {} : { detachKey: /^none$/i.test(detach.trim()) ? null : parseSwitchKey(detach) },
     ...role === "shell" && (kittyKeys ?? /^(1|true|yes|on)$/i.test(process.env.CNS_KITTY_KEYS?.trim() ?? "")) ? { kittyKeys: true } : {},
   };
@@ -340,6 +346,7 @@ export function addPeerCommands(
     if (role === "run" || role === "shell") {
       command.option("-e, --secret <names>", "Set mesh secrets this device reads as the program's environment variables: NAME or MESH:NAME, separated by commas or given again", collect);
     }
+    if (role === "run" || role === "shell" || role === "cp") command.option(...noWakeOption);
     if (role === "run") {
       command.option("-n, --no-stdin", "Do not forward this process's stdin to the command")
         .option("-a, --all", "Run on every paired device at once, in place of DEVICE")

@@ -1,7 +1,10 @@
-import { AuthError } from "../auth.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { AuthError, authExitCode } from "../auth.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { explainDenial, getPeer, IPV4_PATTERN, MAC_PATTERN, reachablePeers, resolvePeer, type LanCard, type PeerEntry } from "../peers.js";
+import { RETRY_MIN_MS } from "../shell-recovery.js";
 import { cardAddress, holds, lanCards, macAddress, sendMagicPacket, usable, WAKE_PORT, wakeable, wakeHere, type SendPacket } from "../wake.js";
+import { hintedError } from "../worker-versions.js";
 import { connectDevice } from "./connect-device.js";
 import { commandLine, reachDevice, shellWord, why, type Device, type Reach } from "./upgrade.js";
 
@@ -101,7 +104,8 @@ const RUN_MS = 15_000;
  */
 const CONNECT_MS = 5_000;
 const VIA_CONNECT_MS = 20_000;
-const reachWithin = (ms: number): Reach => (name) => reachDevice(name, (device) => connectDevice(resolvePeer(device), AbortSignal.timeout(ms)));
+const reachWithin = (ms: number, signal?: AbortSignal): Reach => (name) =>
+  reachDevice(name, (device) => connectDevice(resolvePeer(device), signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)));
 
 /** Send from this device, for each card. */
 async function fromHere(cards: readonly LanCard[], here: readonly LanCard[], send: SendPacket): Promise<Outcome> {
@@ -128,9 +132,13 @@ function fault(name: string, error: unknown): Outcome {
  * Have paired device `name` send the packet, for each card, by its own cns wake --mac. `hasWake`:
  * its daemon has told this one its cards, so the daemon has cns wake, whatever cns its PATH finds.
  */
-async function fromDevice(name: string, sleeper: string, cards: readonly LanCard[], hasWake: boolean, reach: Reach): Promise<Outcome> {
+async function fromDevice(name: string, sleeper: string, cards: readonly LanCard[], hasWake: boolean, reach: Reach, signal?: AbortSignal): Promise<Outcome> {
   let device: Device;
   try { device = await reach(name); } catch (error) { return fault(name, error); }
+  // A command stopped meanwhile, as with Ctrl-C, ends the link, and so the run on it, at once.
+  let open = true;
+  const close = () => { if (open) { open = false; device.close(); } };
+  signal?.addEventListener("abort", close, { once: true });
   try {
     const macs: string[] = [];
     let failure: Outcome | undefined;
@@ -147,7 +155,7 @@ async function fromDevice(name: string, sleeper: string, cards: readonly LanCard
     }
     return macs.length ? { from: name, result: "sent", macs } : failure!;
   } catch (error) { return fault(name, error); }
-  finally { device.close(); }
+  finally { signal?.removeEventListener("abort", close); close(); }
 }
 
 export interface WakeOptions { via?: string; mac?: string; address?: string }
@@ -180,14 +188,114 @@ export async function wake(name: string | undefined, options: WakeOptions, reach
   const sleeper = named(name);
   if (options.via !== undefined && named(options.via).publicKey === sleeper.publicKey) throw new Error(`${name} cannot wake itself. Name a device on its network: cns wake ${name} --via DEVICE.`);
   const cards = here();
-  const senders = planWake(sleeper, cards, reachablePeers(), options.via);
-  const outcomes = await Promise.all(senders.map(async (sender) => {
-    const outcome = sender.device === null ? await fromHere(sender.cards, cards, send)
-      : await fromDevice(sender.device, name, sender.cards, getPeer(sender.device)?.lan !== undefined, reach);
-    // As soon as it is known: a device that is slow to answer holds up only its own line.
-    console.log(reportLine(name, outcome));
-    return outcome;
-  }));
+  // As soon as each is known: a device that is slow to answer holds up only its own line.
+  const outcomes = await sendFrom(planWake(sleeper, cards, reachablePeers(), options.via), name, cards, reach, send, (outcome) => console.log(reportLine(name, outcome)));
   if (outcomes.some((outcome) => outcome.result === "sent")) console.error(`If Wake-on-LAN is on there, ${name} wakes within a minute or so; cns peers shows it online once its daemon has linked again.`);
   return wakeExitCode(outcomes);
+}
+
+/** Have each sender send the packet for its cards; `told` hears each outcome once it is known. */
+function sendFrom(senders: readonly Sender[], sleeper: string, here: readonly LanCard[], reach: Reach, send: SendPacket, told: (outcome: Outcome) => void = () => {}, signal?: AbortSignal): Promise<Outcome[]> {
+  return Promise.all(senders.map(async (sender) => {
+    const outcome = sender.device === null ? await fromHere(sender.cards, here, send)
+      : await fromDevice(sender.device, sleeper, sender.cards, getPeer(sender.device)?.lan !== undefined, reach, signal);
+    told(outcome);
+    return outcome;
+  }));
+}
+
+/** How long cns run, cp, shell and forward wait for a device they woke, before their own limits apply. */
+export const WAKE_WAIT_MS = 30_000;
+
+/** The longest pause between tries at a woken device: cns shell's backoff, kept short so that the tries go on until the wait ends. */
+export const WAKE_RETRY_MAX_MS = 2_000;
+
+/**
+ * Where openOrWake says what it does, what it calls once a wake packet went out (cns cp, which
+ * wakes one device of two at most, counts so), and for tests, how it reaches senders, how long it
+ * waits and its clock.
+ */
+export interface WakeOnUse {
+  say?: (message: string) => void;
+  sent?: () => void;
+  waitMs?: number;
+  reach?: Reach;
+  here?: () => LanCard[];
+  send?: SendPacket;
+  now?: () => number;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<unknown>;
+}
+
+/** Whether opening a link failed as nothing answered, or a relay closed it so: not a refusal by the device, such as a changed identity, nor a cancel. */
+const unanswered = (error: unknown, signal: AbortSignal) => !signal.aborted && (error instanceof AuthError ? error.code === "closed" : authExitCode(error) === 1);
+
+/**
+ * `open` a link to paired device `name` for cns run, cp, shell or forward, borrowing the daemon's.
+ * With `wake` (not --no-wake), when nothing answers, wake it as cns wake would, but only from this
+ * device or through a paired device that lets this one run commands, once, and open a connection
+ * of the command's own, with cns shell's backoff capped at WAKE_RETRY_MAX_MS, until one opens or
+ * WAKE_WAIT_MS ends, the last try as it ends, saying so on stderr. Its own, as the daemons' link to
+ * a device just woken may still be replaced, which would end it under the command. Only when that
+ * last try is unanswered too does it borrow the daemon's link, for a device only its own daemon's
+ * link reaches. Without anyone to send, or for any other failure, as for a device removed here, it
+ * fails as `open` did.
+ */
+export async function openOrWake<T>(name: string, open: (signal: AbortSignal, lend: boolean) => Promise<T>, signal: AbortSignal, wake: boolean, options: WakeOnUse = {}): Promise<T> {
+  try { return await open(signal, true); }
+  catch (error) {
+    if (!wake || !unanswered(error, signal)) throw error;
+    const {
+      say = (line: string) => { process.stderr.write(`cns: ${strictlyPrintable(line)}\n`); },
+      waitMs = WAKE_WAIT_MS, reach = reachWithin(CONNECT_MS, signal), here = lanCards, send = sendMagicPacket,
+      now = Date.now, sleep = (ms: number, at: AbortSignal) => delay(ms, undefined, { signal: at }).catch(() => {}),
+    } = options;
+    const cards = here();
+    const peers = reachablePeers(() => {});
+    let senders: Sender[] = [];
+    // Those cns wake would ask, but for one asked only so that its refusal says what to grant there.
+    try { senders = planWake(named(name), cards, peers).filter(({ device }) => device === null || peers.some((peer) => peer.name === device && peer.grants.outgoing.includes("shell"))); }
+    catch {}
+    if (!senders.length) throw error;
+    const seconds = (ms: number) => `${Math.max(1, Math.round(ms / 1000))} s`;
+    say(`${name} is not answering; waking it through ${senders.map(({ device }) => device ?? "this device").join(", ")} and waiting up to ${seconds(waitMs)} (--no-wake skips this)`);
+    const outcomes = await sendFrom(senders, name, cards, reach, send, undefined, signal);
+    signal.throwIfAborted();
+    if (!outcomes.some((outcome) => outcome.result === "sent")) {
+      for (const outcome of outcomes) say(reportLine(name, outcome));
+      throw error;
+    }
+    options.sent?.();
+    const started = now();
+    const deadline = started + waitMs;
+    let last = error;
+    /** Open the link `lend` says, saying so; undefined when nothing answered. */
+    const reached = async (lend: boolean): Promise<{ opened: T } | undefined> => {
+      try {
+        const opened = await open(signal, lend);
+        say(`${name} is awake: it answered ${seconds(now() - started)} after the wake packet`);
+        return { opened };
+      } catch (failed) {
+        signal.throwIfAborted();
+        if (!unanswered(failed, signal)) throw failed;
+        last = failed;
+        return undefined;
+      }
+    };
+    // Each try runs as long as a dial does, never cut short by the wait's end, and the last starts as it ends.
+    for (let wait = RETRY_MIN_MS; ; wait = Math.min(WAKE_RETRY_MAX_MS, wait * 2)) {
+      const ending = now() + wait >= deadline;
+      await sleep(Math.max(0, ending ? deadline - now() : wait), signal);
+      signal.throwIfAborted();
+      const own = await reached(false);
+      if (own) return own.opened;
+      if (ending) break;
+    }
+    // Not even as the wait ended: then the daemon's link, which a device that only its daemon's own link
+    // reaches, as one in WSL's mirrored networking with the relay off, has made to this one's by now. A link
+    // that new may still be replaced, as a dial in flight opens, and the command then ends as on a dropped
+    // link; a device the command can dial itself is reached over its own connection, and never gets here.
+    const lent = await reached(true);
+    if (lent) return lent.opened;
+    throw hintedError(last, `${name} had not answered ${seconds(now() - started)} after the wake packet. It may need longer, have Wake-on-LAN off, or not run cns (cns up there): cns peers shows it online once its daemon has linked again, then run this again; cns doctor ${name} shows how it is reached.`);
+  }
 }

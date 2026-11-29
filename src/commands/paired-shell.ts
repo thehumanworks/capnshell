@@ -10,6 +10,7 @@ import { findControlKey } from "../kitty-keyboard.js";
 import { attachTerminal, ConnectionLost, DETACH_KEY, plain, terminalKeyboard, type RemoteNamedPty } from "../terminal.js";
 import { afterOpenFailure, RETRY_MIN_MS, sessionReplaced } from "../shell-recovery.js";
 import { commandExitCode, describeExit, beforeSecrets } from "./one-shot.js";
+import { openOrWake } from "./wake.js";
 
 /** `cns shell DEVICE` starts a session of its own, named shell-1, shell-2 and so on: the first name free on the device. */
 export const SESSION_PREFIX = "shell-";
@@ -256,7 +257,7 @@ export async function attachPaired(config: PeerConfig): Promise<number | typeof 
   async function open() {
     // The local daemon's standing link when it has one, else a connection of its own; after
     // an outage too, so the daemon's link, once it is back, serves the reattach.
-    const link = await openDeviceLink(expect, identity, interrupted.signal);
+    const link = await openOrWake(expect.name, (signal, lend) => openDeviceLink(expect, identity, signal, undefined, { lend }), interrupted.signal, first && config.wake === true, { say });
     const { remote } = link;
     const close = () => { remote[Symbol.dispose](); link.close("Attachment ended"); };
     let started = false;

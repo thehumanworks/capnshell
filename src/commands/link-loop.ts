@@ -9,6 +9,7 @@ import { resolvePeer } from "../peers.js";
 import { secureReady } from "../secure.js";
 import { RETRY_MAX_MS, RETRY_MIN_MS } from "../shell-recovery.js";
 import type { ShellApi } from "../shell.js";
+import { openOrWake } from "./wake.js";
 
 /*
  * The loop cns forward and cns proxy share (docs/adr/0011-port-forwarding.md): a listener on
@@ -57,6 +58,8 @@ export interface Accepted<H extends Handle> {
 export interface Carrying<H extends Handle> {
   /** "forward" or "proxy", for what the command says. */
   what: string;
+  /** Whether its first link may wake a device that does not answer, as cns wake would: cns forward, unless --no-wake. */
+  wake?: boolean;
   /** The command again with another local port, to suggest when this one cannot be used. */
   instead: (local: number) => string;
   /** The command's handle on `remote`, and the line that says it is linked, `via` some path. */
@@ -174,7 +177,8 @@ export async function overLink<H extends Handle>(name: string, local: number, ho
   async function reach(first: boolean): Promise<Linked<H> & { line: string }> {
     const device = saved();
     let link: DeviceLink;
-    try { link = await openDeviceLink(device, identity, stopping.signal); }
+    // Only before anything was carried: a device that sleeps later is reconnected to, as one that moved.
+    try { link = await openOrWake(name, (signal, lend) => openDeviceLink(device, identity, signal, undefined, { lend }), stopping.signal, first && how.wake === true); }
     catch (error) { throw error instanceof AuthError ? error : new Error(`Cannot connect to ${name}: ${errorMessage(error)}`, { cause: error }); }
     try {
       const { handle, line } = await how.open(link.remote, first);
