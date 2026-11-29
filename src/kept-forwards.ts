@@ -121,7 +121,7 @@ export class KeptForwards {
     }
     let dropped = false;
     for (const kept of saved) {
-      if (!this.#host.paired(kept.publicKey)) { this.#host.say(`${label(kept)}: ${goneText(kept)}`); dropped = true; continue; }
+      if (this.#gone(kept)) { this.#host.say(`${label(kept)}: ${goneText(kept)}`); dropped = true; continue; }
       if (this.#running.has(kept.local) || [...this.#running.values()].some((running) => running.kept.publicKey === kept.publicKey && running.kept.port === kept.port)) {
         this.#host.say(`${label(kept)}: left out, as another kept forward in ${this.#host.file} has its port here or there.`);
         dropped = true;
@@ -151,10 +151,15 @@ export class KeptForwards {
    */
   changed(): void {
     for (const running of [...this.#running.values()]) {
-      if (this.#host.paired(running.kept.publicKey)) continue;
+      if (!this.#gone(running.kept)) continue;
       this.#host.say(`${label(running.kept)}: ${goneText(running.kept)}`);
       this.#forget(running);
     }
+  }
+
+  /** Whether the forward's device is no longer paired here as its key; not when the records cannot be read now, which the forward finds again for its next link or connection. */
+  #gone(kept: Kept): boolean {
+    try { return this.#host.paired(kept.publicKey) === undefined; } catch { return false; }
   }
 
   /** cns forward --keep: listen now, and keep the forward unless the device refuses it at once. */
@@ -224,7 +229,9 @@ export class KeptForwards {
     const name = typeof device === "string" ? device : "";
     const number = portSchema.safeParse(port);
     if (!peerNamePattern.test(name) || !number.success) throw new TypeError("forwardStop takes a device's name and a port.");
-    const running = [...this.#running.values()].find((each) => each.saved && each.kept.port === number.data && (each.kept.device === name || this.#host.paired(each.kept.publicKey)?.name === name));
+    // By the name it was kept under, or the device's name here now.
+    const named = (kept: Kept) => { try { return this.#host.paired(kept.publicKey)?.name === name; } catch { return false; } };
+    const running = [...this.#running.values()].find((each) => each.saved && each.kept.port === number.data && (each.kept.device === name || named(each.kept)));
     if (!running) throw new Error(`No forward to port ${number.data} on ${printable(name)} is kept here. cns forward --list shows those that are.`);
     // Out of the file first: one that cannot be taken out stays kept, and running.
     this.#running.delete(running.kept.local);
