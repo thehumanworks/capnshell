@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { AuthError } from "./auth.js";
 import { clock, lasting, Meter, meterFor, REDRAW_MS, size } from "./commands/copy-cli.js";
-import { copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions } from "./commands/copy.js";
+import { copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions, type Side } from "./commands/copy.js";
 import type { RemoteFiles } from "./console.js";
 import { makeDirectory, readDirectory, readFileChunk, statPath, writeFileAt, type WriteAtOptions } from "./files.js";
 
@@ -327,6 +327,57 @@ test("a pipe is written in place, never replaced, and a directory is refused bef
     from.close();
   }
   assert.deepEqual((await readdir(here)).sort(), ["into", "pipe"]);
+});
+
+test("a tree that holds a partial copy beside its file copies the file, and not the partial copy over this one's", async () => {
+  const here = await folder();
+  const home = await folder();
+  const tree = path.join(home, "tree");
+  await mkdir(tree);
+  const bytes = randomBytes(3 * MiB);
+  // What a cns cp that gave up leaves: the file, and part of a newer one under the hidden name.
+  await writeFile(path.join(tree, "x"), bytes);
+  await writeFile(path.join(tree, partName("x")), randomBytes(MiB));
+  const device = studio(home);
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  const skipped: string[] = [];
+  try {
+    assert.equal(await copy(from, "tree", localSide(), path.join(here, "copy"), { recursive: true, skipped: (entry, reason) => skipped.push(`${entry}: ${reason}`) }), 1);
+  } finally { from.close(); }
+  assert.deepEqual(await readFile(path.join(here, "copy", "x")), bytes);
+  assert.deepEqual(await readdir(path.join(here, "copy")), ["x"]);
+  assert.deepEqual(skipped, [`studio:${path.join(tree, partName("x"))}: a partial copy that an earlier cns cp left`]);
+});
+
+/** This device's files, with `during` run as the second part of each file is read. */
+function reading(during: (file: string) => Promise<void>): Side {
+  const local = localSide();
+  return {
+    ...local,
+    async openRead(file) {
+      const reader = await local.openRead(file);
+      return { read: async (offset) => { if (offset) await during(file); return await reader.read(offset); }, close: () => reader.close() };
+    },
+  };
+}
+
+test("a partial copy is put in place only when it is the file this copy wrote, at the size its source had", async () => {
+  const here = await folder();
+  const there = await folder();
+  const source = path.join(there, "grows.log");
+  const bytes = randomBytes(5 * MiB);
+  await writeFile(source, bytes);
+  // The source grows as it is copied: what arrived is not what was described, so it is not kept as the copy.
+  await assert.rejects(copy(reading((file) => appendFile(file, "more")), source, localSide(), here),
+    { message: `The copy to ${path.join(here, "grows.log")} came to ${bytes.length + 4} bytes, not the ${bytes.length} its source had: the source changed while it was copied, or something else wrote to ${path.join(here, partName("grows.log"))}. Run the same cns cp again.` });
+  assert.deepEqual(await readdir(here), [partName("grows.log")]);
+  // Another file put under the partial copy's name as the copy is made, even one of the right size, is not put in place.
+  const other = path.join(there, "other.bin");
+  await writeFile(other, bytes);
+  const part = path.join(here, partName("other.bin"));
+  await assert.rejects(copy(reading(async () => { await writeFile(`${part}.new`, Buffer.alloc(bytes.length)); await rename(`${part}.new`, part); }), other, localSide(), here),
+    /is in the way of the partial copy/);
+  assert.equal((await readdir(here)).includes("other.bin"), false);
 });
 
 test("a partial file that is a link, or not this user's, is never written through", { skip: !posix }, async () => {

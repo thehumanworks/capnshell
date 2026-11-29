@@ -83,7 +83,7 @@ export async function openCopy(from: Side, value: string, options: OpenOptions =
   try {
     const local = localSide();
     // Never executable, whatever the source's mode: a desktop that would run the file shows it instead.
-    await copy(from, value, { ...local, openWrite: (target, _mode, options) => local.openWrite(target, 0o600, options), finish: (part, target) => local.finish!(part, target, 0o600) }, file);
+    await copy(from, value, { ...local, openWrite: (target, _mode, options) => local.openWrite(target, 0o600, options) }, file);
   } catch (error) {
     await rm(folder, { recursive: true, force: true });
     throw error;

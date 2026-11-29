@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, rename, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import type { RemoteFiles } from "../console.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
@@ -51,6 +51,12 @@ interface Reader {
 interface Writer {
   write(data: Uint8Array, offset: number): Promise<void>;
   close(): Promise<void>;
+  /**
+   * A partial copy (openWrite's `partOf`) is whole at `size` bytes: make it durable, check that it
+   * holds that many, give it the permission bits of the file it replaces (or for a new file the
+   * source's), rename it over that file, and close it.
+   */
+  finish?(size: number): Promise<void>;
 }
 
 /** What a path is, following links. */
@@ -76,17 +82,16 @@ export interface Side {
   openRead(file: string): Promise<Reader>;
   /**
    * Write `file` from `at`. From 0 it is created or emptied, and a new file gets `mode`, less the
-   * umask; from further on it must exist. `part`: a partial copy from partFor.
+   * umask; from further on it must exist. `partOf`: `file` is the partial copy partFor gave for
+   * that file, which the writer's `finish` replaces.
    */
-  openWrite(file: string, mode: number, options?: { at?: number; part?: boolean }): Promise<Writer>;
+  openWrite(file: string, mode: number, options?: { at?: number; partOf?: string }): Promise<Writer>;
   /**
-   * Where a copy to `file` is written until it is whole, a hidden name beside it that `finish`
-   * renames over it; undefined to write `file` in place. A paired device is written in place
-   * until it can rename and hash a file itself (docs/adr/0013-resumable-copies.md).
+   * Where a copy to `file` is written until it is whole, a hidden name beside it that the
+   * writer's `finish` renames over it; undefined to write `file` in place. A paired device is
+   * written in place until it can rename and hash a file itself (docs/adr/0013-resumable-copies.md).
    */
   partFor?(file: string): Promise<string | undefined>;
-  /** Make the whole `part` durable, give it the permission bits `file` has, or for a new file `mode`'s, and rename it over `file`. */
-  finish?(part: string, file: string, mode: number): Promise<void>;
   /** The SHA-256 of `file`'s first `length` bytes, worked out where it is; undefined when it is shorter. Without it, the bytes are read and hashed here. */
   hash?(file: string, length: number): Promise<string | undefined>;
 }
@@ -99,6 +104,8 @@ export function partName(name: string): string {
   return `.${Buffer.byteLength(name) <= 200 ? name : createHash("sha256").update(name).digest("hex").slice(0, 40)}.cns-part`;
 }
 
+/** A name partName gives. */
+const PART = /^\..+\.cns-part$/;
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const inTheWay = (file: string) => new Error(`${file} is in the way of the partial copy: it is not a file of this user's. Remove it and run the same cns cp again.`);
 
@@ -155,12 +162,12 @@ export function localSide(): Side {
         close: () => handle.close(),
       };
     },
-    async openWrite(file, mode, { at = 0, part = false } = {}) {
+    async openWrite(file, mode, { at = 0, partOf } = {}) {
       // An existing file written in place keeps its own permission bits, as with scp.
-      const handle = part ? await openPart(file, mode) : await open(file, at ? "r+" : "w", mode);
-      if (part && !at) await handle.truncate(0).catch(async (error: unknown) => { await handle.close(); throw error; });
+      const handle = partOf ? await openPart(file, mode) : await open(file, at ? "r+" : "w", mode);
+      if (partOf && !at) await handle.truncate(0).catch(async (error: unknown) => { await handle.close(); throw error; });
       // A pipe, such as /dev/stdout into another program, takes its bytes in order, without seeking.
-      const seeks = part || (await handle.stat()).isFile();
+      const seeks = partOf || (await handle.stat()).isFile();
       return {
         async write(data, offset) {
           for (let written = 0; written < data.byteLength;) {
@@ -169,6 +176,29 @@ export function localSide(): Side {
           }
         },
         close: () => handle.close(),
+        ...partOf && {
+          async finish(size: number) {
+            try {
+              // Through the handle this copy wrote, so what is checked and kept is that file, whatever has its name now.
+              await handle.sync();
+              const written = await handle.stat();
+              if (written.size !== size) {
+                throw new Error(`The copy to ${partOf} came to ${written.size} bytes, not the ${size} its source had: the source changed while it was copied, or something else wrote to ${file}. Run the same cns cp again.`);
+              }
+              // The file it replaces keeps its permission bits; a new one gets the source's, less the umask.
+              const existing = await lstat(partOf).catch((error: unknown) => { if (missing(error)) return undefined; throw error; });
+              await handle.chmod(existing?.isFile() ? existing.mode & 0o777 : written.mode & mode & 0o777);
+              const named = await lstat(file);
+              if (named.dev !== written.dev || named.ino !== written.ino) throw inTheWay(file);
+            } finally {
+              await handle.close();
+            }
+            try { await rename(file, partOf); }
+            catch (error) {
+              throw new Error(`Cannot put the copy in place at ${partOf} (${errorMessage(error)}); it is whole in ${file}. Run the same cns cp again once ${partOf} can be replaced${windows ? ", such as after closing the program that has it open" : ""}.`, { cause: error });
+            }
+          },
+        },
       };
     },
     async partFor(file) {
@@ -177,18 +207,6 @@ export function localSide(): Side {
       // Only a regular file is replaced. A link, a pipe or a device is written in place, as before:
       // renaming over a link would replace the link, not its file, and over a device the device.
       return !found || found.isFile() ? path.join(path.dirname(file), partName(path.basename(file))) : undefined;
-    },
-    async finish(part, file, mode) {
-      const handle = await open(part, "r+");
-      try { await handle.sync(); } finally { await handle.close(); }
-      // The file it replaces keeps its permission bits; a new one gets the source's, less the umask.
-      const existing = await described(file);
-      if (existing?.isFile()) await chmod(part, existing.mode & 0o777);
-      else if (!(mode & 0o200)) await chmod(part, (await stat(part)).mode & 0o777 & ~0o200);
-      try { await rename(part, file); }
-      catch (error) {
-        throw new Error(`Cannot put the copy in place at ${file} (${errorMessage(error)}); it is whole in ${part}. Run the same cns cp again once ${file} can be replaced${windows ? ", such as after closing the program that has it open" : ""}.`, { cause: error });
-      }
     },
   };
 }
@@ -228,16 +246,15 @@ export function remoteSide(device: string, files: RemoteFiles, info: Pick<ShellI
       };
     },
     async openWrite(file, mode, { at = 0 } = {}) {
-      // From 0, the first write creates or empties the file; an empty file is created on close.
+      // From 0, the first write creates or empties the file.
       let started = false;
-      const write = (data: Uint8Array, offset: number) => {
-        const first = !started && !at;
-        started = true;
-        return call(async () => { await files.writeFileAt(file, data, first ? { offset: 0, truncate: true, mode } : { offset }); });
-      };
       return {
-        write,
-        async close() { if (!started && !at) await write(new Uint8Array(0), 0); },
+        write(data, offset) {
+          const first = !started && !at;
+          started = true;
+          return call(async () => { await files.writeFileAt(file, data, first ? { offset: 0, truncate: true, mode } : { offset }); });
+        },
+        async close() {},
       };
     },
   };
@@ -417,11 +434,15 @@ async function continuable(from: Side, source: string, size: number, to: Side, p
   return kept !== undefined && kept === original ? held.size : 0;
 }
 
-/** Copy a file's bytes from `at` on, asking for the next part while the last one is written; `confirmed` hears where each write the destination confirmed ends. */
-async function transfer(from: Side, source: string, to: Side, file: string, mode: number, at: number, part: boolean, confirmed: (end: number) => void) {
+/**
+ * Copy a file's bytes from `at` on, asking for the next part while the last one is written;
+ * `confirmed` hears where each write the destination confirmed ends. A partial copy for
+ * `partOf` is put in its place once whole, at `size` bytes.
+ */
+async function transfer(from: Side, source: string, to: Side, file: string, mode: number, at: number, partOf: string | undefined, size: number, confirmed: (end: number) => void) {
   const reader = await from.openRead(source);
   try {
-    const writer = await to.openWrite(file, mode & 0o777, { at, part });
+    const writer = await to.openWrite(file, mode & 0o777, { at, partOf });
     try {
       let offset = at;
       let next = reader.read(offset);
@@ -439,9 +460,14 @@ async function transfer(from: Side, source: string, to: Side, file: string, mode
         offset += data.byteLength;
         if (eof || !data.byteLength) break;
       }
-    } finally {
-      await writer.close();
+      // An empty source still makes a file, which a paired device creates on its first write.
+      if (!offset) await writer.write(new Uint8Array(0), 0);
+    } catch (error) {
+      await writer.close().catch(() => {});
+      throw error;
     }
+    if (writer.finish) await writer.finish(size);
+    else await writer.close();
   } finally {
     await reader.close();
   }
@@ -462,7 +488,7 @@ async function copyFile(from: Side, source: string, described: Described, to: Si
   progress?.kept(done);
   for (;;) {
     try {
-      await transfer(from, source, to, into, described.mode, done, part !== undefined, (end) => { progress?.moved(end - done); done = end; });
+      await transfer(from, source, to, into, described.mode, done, part && target, described.size, (end) => { progress?.moved(end - done); done = end; });
       break;
     } catch (error) {
       if (!(error instanceof LinkLost)) throw error;
@@ -474,7 +500,6 @@ async function copyFile(from: Side, source: string, described: Described, to: Si
       }
     }
   }
-  if (part) await relinked(() => to.finish!(part, target, described.mode));
 }
 
 /** Run at most `limit` tasks at once; `drain` waits for the rest and throws the first failure. */
@@ -554,6 +579,8 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
         skip(`${directory}${from.paths.sep}${entry.name}`, "not the name of one entry");
         continue;
       }
+      // An earlier copy's partial file is not copied: there it would be taken for one of this copy's own.
+      if (PART.test(entry.name)) { skip(child, "a partial copy that an earlier cns cp left"); continue; }
       const copyTo = to.paths.join(into, entry.name);
       if (entry.kind === "directory") { await walk(child, copyTo); continue; }
       if (entry.kind === "file" || entry.kind === "symlink") {
