@@ -4,7 +4,7 @@ import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { errorMessage } from "../errors.js";
 import type { FileStat } from "../files.js";
 import { ensureIdentity } from "../identity.js";
-import { mountStore, type MountFiles, type Use } from "../mount.js";
+import { finderAgent, mountStore, type MountFiles, type Use } from "../mount.js";
 import { splitRemote } from "../options.js";
 import { resolvePeer } from "../peers.js";
 import { secureReady } from "../secure.js";
@@ -57,7 +57,7 @@ export async function mount(folder: string, options: { local?: string }): Promis
   const { identity } = ensureIdentity();
   await secureReady();
   const password = randomBytes(16).toString("base64url");
-  const failure = (error: unknown, first: boolean) => error instanceof Final ? error : linkFailure(error, name, first, "use its files", "mount");
+  const failure = (error: unknown, first: boolean) => error instanceof Final ? error : linkFailure(error, name, first, "use its files");
 
   let code: number | undefined;
   const finished = Promise.withResolvers<undefined>();
@@ -111,18 +111,7 @@ export async function mount(folder: string, options: { local?: string }): Promis
     // Loopback only: a file manager here reaches it, nothing on the network does.
     server = Bun.serve({
       hostname: "127.0.0.1", port: local, reusePort: false, idleTimeout: 255, maxRequestBodySize: Number.MAX_SAFE_INTEGER,
-      fetch: async (request) => {
-        // A device removed here, or another saved under its name, is not reached: looked at once a second.
-        if (Date.now() - looked > 1000) {
-          try { saved(); looked = Date.now(); }
-          catch (error) {
-            const final = error as Final;
-            setTimeout(() => finish(final.code, final.message), 100);
-            return new Response(`${final.message}\n`, { status: 403 });
-          }
-        }
-        return (await ready.promise)(request);
-      },
+      fetch: async (request) => (await ready.promise)(request),
     });
   } catch (error) {
     for (const [signal, handler] of handlers) process.off(signal, handler);
@@ -183,7 +172,18 @@ export async function mount(folder: string, options: { local?: string }): Promis
       wait = RETRY_MIN_MS;
       if (first) {
         const url = `http://127.0.0.1:${local}/`;
-        ready.resolve(davHandler({ store: mountStore({ device: name, root: root!, platform: next.info.platform, use, say }), password, port: local, say }));
+        const store = mountStore({ device: name, root: root!, platform: next.info.platform, use, say });
+        // A device removed here, or another saved under its name, is not reached: looked at once a second, once a request is let in.
+        const admit = () => {
+          if (Date.now() - looked <= 1000) return;
+          try { saved(); looked = Date.now(); }
+          catch (error) {
+            const final = error as Final;
+            setTimeout(() => finish(final.code, final.message), 100);
+            throw new DavError(403, final.message);
+          }
+        };
+        ready.resolve(davHandler({ store: (request) => store(finderAgent(request.headers.get("User-Agent"))), password, port: local, say, admit }));
         process.stdout.write([
           `Drive:    ${url}  (user: cns, password: ${password})`,
           "macOS:    Finder > Go > Connect to Server, then the drive's URL",

@@ -22,7 +22,7 @@ export function portOf(value: string, what: string): number {
  * when nothing was carried yet, `denied` what the device does not let this one do, and `feature`
  * the command a device from before it lacks. The device's own words go through strictlyPrintable.
  */
-export function linkFailure(error: unknown, device: string, first: boolean, denied: string, feature: string): Final | undefined {
+export function linkFailure(error: unknown, device: string, first: boolean, denied: string, feature?: string): Final | undefined {
   if (error instanceof Final) return error;
   const message = errorMessage(error);
   if (error instanceof AuthError && (error.code === "not-paired" || error.code === "identity-changed" || error.code === "invalid-proof")) {
@@ -31,7 +31,7 @@ export function linkFailure(error: unknown, device: string, first: boolean, deni
   if (/^Permission denied/.test(message)) {
     return new Final(`${device} ${first ? "does not let" : "no longer lets"} this device ${denied}. ${allowHint(message, device) ?? message}`, 4);
   }
-  if (new RegExp(`^'${feature}' is not a function`).test(message)) return new Final(`${device} runs a cns from before cns ${feature}; update it: cns upgrade ${device}`, 1);
+  if (feature && new RegExp(`^'${feature}' is not a function`).test(message)) return new Final(`${device} runs a cns from before cns ${feature}; update it: cns upgrade ${device}`, 1);
   return undefined;
 }
 

@@ -13,12 +13,15 @@ export interface Resource { name: string; folder: boolean; size: number; mtimeMs
 
 /** What the drive holds, by the names below its root. Each method throws DavError for an answer other than success. */
 export interface Store {
-  /** What is at `path`; undefined when nothing is. */
-  stat(path: string[]): Promise<Resource | undefined>;
+  /** What is at `path`; undefined when nothing is. `fresh`: asked for now, never kept from before, as for a read. */
+  stat(path: string[], fresh?: boolean): Promise<Resource | undefined>;
   /** What the folder at `path` holds. */
   list(path: string[]): Promise<Resource[]>;
-  /** The file's bytes from `start` to before `end`. */
-  read(path: string[], start: number, end: number): Promise<ReadableStream<Uint8Array>>;
+  /**
+   * The file's bytes from `start` to before `end`, of the file `expected` describes, as its headers
+   * say: a stream that errors, never one that ends early, when the file is found changed.
+   */
+  read(path: string[], start: number, end: number, expected: Resource): Promise<ReadableStream<Uint8Array>>;
   /** Save `body` as the file at `path`, whole or not at all; `check` sees what is there just before it is replaced. True when the file is new. */
   write(path: string[], body: ReadableStream<Uint8Array> | null, check?: (found: Resource | undefined) => void): Promise<boolean>;
   mkdir(path: string[]): Promise<void>;
@@ -34,13 +37,16 @@ export class DavError extends Error {
 }
 
 export interface DavOptions {
-  store: Store;
+  /** The files, or the files as the client that sent a request sees them. */
+  store: Store | ((request: Request) => Store);
   /** The mount's password, which any user name goes with. */
   password: string;
   /** The port it listens on at 127.0.0.1, which requests must name. */
   port: number;
   /** Say a line on stderr. */
   say(message: string): void;
+  /** Called for each request once it is authenticated, before it is served: a DavError it throws is the answer. */
+  admit?(): void;
 }
 
 const REALM = "cns";
@@ -48,6 +54,10 @@ const REALM = "cns";
 const NONCE_MS = 10 * 60 * 1000;
 /** Requests served at once; more wait their turn. */
 const PARALLEL = 8;
+/** The most a LOCK, PROPPATCH or MKCOL body may hold: each is a few hundred bytes of XML, or none. */
+const BODY_BYTES = 64 * 1024;
+/** The requests one Digest nonce may answer before the client is asked to take another. */
+const NONCE_USES = 10_000;
 /** What Windows' WebClient refuses until an administrator raises its limits. */
 const WINDOWS_FILE_BYTES = 50_000_000;
 const WINDOWS_LISTING_BYTES = 1_000_000;
@@ -99,6 +109,8 @@ export function rangeOf(header: string | null, size: number): [number, number] |
  */
 function authenticator(password: string): (request: Request) => Response | undefined {
   const key = randomBytes(32);
+  // Each nonce's counts already answered, while it is good: a request seen on the way is not taken twice.
+  const used = new Map<string, { until: number; counts: Set<string> }>();
   const sign = (time: string) => createHmac("sha256", key).update(time).digest("base64url").slice(0, 22);
   const challenge = (stale: boolean) => {
     const time = Date.now().toString(36);
@@ -127,7 +139,17 @@ function authenticator(password: string): (request: Request) => Response | undef
     const ha1 = md5(`${username}:${REALM}:${password}`);
     const ha2 = md5(`${request.method}:${uri}`);
     if (!same(response.toLowerCase(), md5(qop ? `${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}` : `${ha1}:${nonce}:${ha2}`))) return challenge(false);
-    return Date.now() - parseInt(time, 36) > NONCE_MS ? challenge(true) : undefined;
+    const now = Date.now();
+    const since = parseInt(time, 36);
+    if (!(now - since <= NONCE_MS)) return challenge(true);
+    for (const [each, entry] of used) if (entry.until < now) used.delete(each);
+    const uses = used.get(nonce) ?? { until: since + NONCE_MS, counts: new Set<string>() };
+    used.set(nonce, uses);
+    // Once taken, or once the nonce answered many, the client is asked to take a new nonce, without the password.
+    const count = qop ? `${nc}:${cnonce}` : response.toLowerCase();
+    if (uses.counts.has(count) || uses.counts.size >= NONCE_USES) return challenge(true);
+    uses.counts.add(count);
+    return undefined;
   };
 }
 
@@ -157,6 +179,19 @@ function preconditions(request: Request): ((found: Resource | undefined) => void
   };
 }
 
+/** A request's small body, LOCK's, PROPPATCH's or MKCOL's: at most BODY_BYTES. */
+async function small(request: Request): Promise<string> {
+  const refused = () => new DavError(413, `cns mount takes at most ${BODY_BYTES / 1024} KiB with ${request.method}.`);
+  if (Number(request.headers.get("Content-Length") ?? 0) > BODY_BYTES) throw refused();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (request.body) for await (const chunk of request.body) {
+    if ((size += chunk.byteLength) > BODY_BYTES) throw refused();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 /** PROPPATCH's properties, by namespace and name, with their text. */
 function properties(body: string): Array<{ space: string; name: string; value: string }> {
   const spaces = new Map([...body.matchAll(/xmlns(?::([\w.-]+))?\s*=\s*"([^"]*)"/g)].map((match) => [match[1] ?? "", match[2]!]));
@@ -166,7 +201,7 @@ function properties(body: string): Array<{ space: string; name: string; value: s
 }
 
 /** The fetch handler of cns mount's server: each request checked, then answered from `store`. */
-export function davHandler({ store, password, port, say }: DavOptions): (request: Request) => Promise<Response> {
+export function davHandler({ store: files, password, port, say, admit }: DavOptions): (request: Request) => Promise<Response> {
   // Only programs on this device that name it so: a page in a browser, or a name another site
   // points at 127.0.0.1 (DNS rebinding), sends another Host or an Origin.
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, ...port === 80 ? ["127.0.0.1", "localhost"] : []]);
@@ -181,8 +216,8 @@ export function davHandler({ store, password, port, say }: DavOptions): (request
     `<D:resourcetype>${found.folder ? "<D:collection/>" : ""}</D:resourcetype>${found.folder ? "" : `<D:getcontentlength>${found.size}</D:getcontentlength>`}` +
     `<D:getlastmodified>${new Date(found.mtimeMs).toUTCString()}</D:getlastmodified><D:getetag>${escape(etag(found))}</D:getetag>${LOCKS}` +
     "</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>";
-  const existing = async (names: string[]) => {
-    const found = await store.stat(names);
+  const existing = async (store: Store, names: string[], fresh = false) => {
+    const found = await store.stat(names, fresh);
     if (!found) throw new DavError(404, "Nothing is there.");
     return found;
   };
@@ -194,14 +229,14 @@ export function davHandler({ store, password, port, say }: DavOptions): (request
     return namesOf(url);
   };
 
-  async function serve(request: Request, names: string[]): Promise<Response> {
+  async function serve(request: Request, names: string[], store: Store): Promise<Response> {
     const windows = /Microsoft-WebDAV-MiniRedir/i.test(request.headers.get("User-Agent") ?? "");
     switch (request.method) {
       case "OPTIONS": return new Response(null, { headers: { DAV: "1, 2", "MS-Author-Via": "DAV", Allow: ALLOW } });
       case "PROPFIND": {
         const depth = request.headers.get("Depth") ?? "infinity";
         if (depth !== "0" && depth !== "1") return xml(403, `<D:error xmlns:D="DAV:"><D:propfind-finite-depth/></D:error>`);
-        const found = await existing(names);
+        const found = await existing(store, names);
         const listed = depth === "1" && found.folder ? await store.list(names) : [];
         const body = multistatus([entry(names, found), ...listed.map((each) => entry([...names, each.name], each))].join(""));
         if (windows && Buffer.byteLength(body) > WINDOWS_LISTING_BYTES) windowsLimit("folder listings", "FileAttributesLimitInBytes", "1,000,000 bytes (about 2,500 entries)");
@@ -209,7 +244,8 @@ export function davHandler({ store, password, port, say }: DavOptions): (request
         return xml(207, body);
       }
       case "GET": case "HEAD": {
-        const found = await existing(names);
+        // Asked for now: a length kept from a listing would cut off, or pad, a file changed since.
+        const found = await existing(store, names, true);
         const headers: Record<string, string> = { ETag: etag(found), "Last-Modified": new Date(found.mtimeMs).toUTCString(), "Accept-Ranges": "bytes" };
         if (found.folder) return new Response(null, { headers });
         if (windows && found.size > WINDOWS_FILE_BYTES) windowsLimit("files", "FileSizeLimitInBytes", "50,000,000 bytes");
@@ -218,7 +254,7 @@ export function davHandler({ store, password, port, say }: DavOptions): (request
         const [start, end] = range ?? [0, found.size];
         Object.assign(headers, { "Content-Length": String(end - start), "Content-Type": "application/octet-stream" },
           range ? { "Content-Range": `bytes ${start}-${end - 1}/${found.size}` } : {});
-        const body = request.method === "HEAD" || end === start ? null : await store.read(names, start, end);
+        const body = request.method === "HEAD" || end === start ? null : await store.read(names, start, end, found);
         return new Response(body, { status: range ? 206 : 200, headers });
       }
       case "PUT":
@@ -226,7 +262,7 @@ export function davHandler({ store, password, port, say }: DavOptions): (request
         if (request.headers.has("Content-Range")) throw new DavError(400, "cns mount takes a file whole: a PUT with Content-Range is refused.");
         return created(await store.write(names, request.body, preconditions(request)));
       case "MKCOL":
-        if ((await request.arrayBuffer()).byteLength) throw new DavError(415, "MKCOL takes no body.");
+        if ((await small(request)).length) throw new DavError(415, "MKCOL takes no body.");
         await store.mkdir(names);
         return new Response(null, { status: 201 });
       case "DELETE":
@@ -237,16 +273,21 @@ export function davHandler({ store, password, port, say }: DavOptions): (request
         const overwrite = (request.headers.get("Overwrite") ?? "T").trim().toUpperCase() !== "F";
         if (to.join("/") === names.join("/")) throw new DavError(403, "The Destination is the source.");
         if (request.method === "MOVE") return created(!await store.move(names, to, overwrite));
-        const found = await existing(names);
+        const found = await existing(store, names, true);
         if (found.folder) throw new DavError(403, "cns mount copies a file, not a folder: copy the files in it.");
         const there = await store.stat(to);
         if (there && !overwrite) throw new DavError(412, "The Destination exists, and Overwrite is F.");
         if (there?.folder) throw new DavError(403, "The Destination is a folder, which a copy does not replace.");
-        return created(await store.write(to, await store.read(names, 0, found.size)));
+        try { return created(await store.write(to, await store.read(names, 0, found.size, found))); }
+        catch (error) {
+          // The read was cut off: the copy was never put in place.
+          if (error instanceof DavError) throw error;
+          throw new DavError(503, "The file changed, or the link to the device dropped, while it was copied, so the copy was not made: copy it again.", { "Retry-After": "1" });
+        }
       }
       case "LOCK": {
         // Granted, never enforced: Finder mounts a drive without locks read-only, and Office asks for them.
-        const body = await request.text();
+        const body = await small(request);
         const seconds = Math.max(1, Math.min(3600, Number(/Second-(\d+)/i.exec(request.headers.get("Timeout") ?? "")?.[1] ?? 3600)));
         const refresh = !body.trim();
         const token = (refresh ? /<(opaquelocktoken:[^>]+)>/.exec(request.headers.get("If") ?? "")?.[1] : undefined) ?? `opaquelocktoken:${randomUUID()}`;
@@ -261,9 +302,9 @@ export function davHandler({ store, password, port, say }: DavOptions): (request
       case "UNLOCK": return new Response(null, { status: 204 });
       case "PROPPATCH": {
         // Every property is taken and none kept, but Explorer's modification time, which the device sets.
-        const set = properties(await request.text());
+        const set = properties(await small(request));
         const time = Date.parse(set.find((each) => each.name === "Win32LastModifiedTime")?.value ?? "");
-        if (Number.isNaN(time)) await existing(names);
+        if (Number.isNaN(time)) await existing(store, names);
         else await store.touch(names, Math.max(0, time));
         const props = set.map(({ space, name }) => space ? `<x:${name} xmlns:x="${escape(space)}"/>` : `<${name} xmlns=""/>`).join("");
         return xml(207, multistatus(`<D:response><D:href>${escape(href(names, false))}</D:href><D:propstat><D:prop>${props}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`));
@@ -273,13 +314,18 @@ export function davHandler({ store, password, port, say }: DavOptions): (request
   }
 
   return async (request) => {
-    if (request.headers.has("Origin") || !hosts.has((request.headers.get("Host") ?? "").toLowerCase())) {
+    // A browser marks what a page sends: one that names another site, or none, is a page's.
+    const site = request.headers.get("Sec-Fetch-Site");
+    if (request.headers.has("Origin") || (site !== null && site !== "none" && site !== "same-origin") || !hosts.has((request.headers.get("Host") ?? "").toLowerCase())) {
       return text(403, `cns mount answers programs on this device that ask for 127.0.0.1:${port}, and no web page.`);
     }
     const challenge = authorized(request);
     if (challenge) return challenge;
     const done = await turn();
-    try { return await serve(request, namesOf(new URL(request.url))); }
+    try {
+      admit?.();
+      return await serve(request, namesOf(new URL(request.url)), typeof files === "function" ? files(request) : files);
+    }
     catch (error) {
       if (error instanceof DavError) {
         if (error.status >= 500 && error.status !== 503 && error.status !== 507) say(`${request.method} ${new URL(request.url).pathname}: ${error.message}`);

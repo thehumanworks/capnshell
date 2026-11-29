@@ -5,7 +5,9 @@ import { mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/prom
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
-import { cnsAt, holdsCommit, launchCli, testDevices, unusedPort, type TestDevice } from "./test-support.js";
+import { connectControl } from "./commands/daemon.js";
+import { runLine } from "./mount.js";
+import { cliEnvironment, cliInvocation, cnsAt, holdsCommit, launchCli, settledLink, testDevices, unusedPort, type TestDevice } from "./test-support.js";
 
 /*
  * cns mount with real daemons, driven by a small WebDAV client over fetch that answers Digest as
@@ -18,6 +20,10 @@ const curl = Bun.which("curl");
 const OLDER = "v2.20.0";
 const olderHeld = holdsCommit(OLDER);
 const md5 = (text: string) => createHash("md5").update(text).digest("hex");
+/** What Finder sends, whose ._ and .DS_Store files the drive keeps in memory. */
+const FINDER = { "User-Agent": "WebDAVFS/3.0.0 (03008000) Darwin/23.6.0 (arm64)" };
+/** The line cns mount prints for what it refuses, for a device like this one. */
+const hint = (command: (quote: (value: string) => string) => string) => runLine("studio", process.platform, command)!;
 
 /** A WebDAV client of the drive at `port` with `password`: Digest, as file managers answer it. */
 function davClient(port: string, password: string) {
@@ -44,8 +50,8 @@ function davClient(port: string, password: string) {
 type Dav = ReturnType<typeof davClient>;
 
 /** The hrefs a PROPFIND lists, decoded. */
-async function listing(dav: Dav, uri: string, depth = "1"): Promise<string[]> {
-  const response = await dav("PROPFIND", uri, { headers: { Depth: depth } });
+async function listing(dav: Dav, uri: string, depth = "1", headers: Record<string, string> = {}): Promise<string[]> {
+  const response = await dav("PROPFIND", uri, { headers: { Depth: depth, ...headers } });
   assert.equal(response.status, 207, `${uri}: ${response.status}`);
   return [...(await response.text()).matchAll(/<D:href>([^<]*)<\/D:href>/g)].map((match) => decodeURIComponent(match[1]!)).sort();
 }
@@ -120,8 +126,9 @@ test("a folder as a drive: list, read, save, rename and move, new folders; links
   assert.equal(options.status, 200);
   assert.equal(options.headers.get("DAV"), "1, 2");
 
-  // Listings leave out links, partial copies and studio's own ._ files; infinity is refused.
-  assert.deepEqual(await listing(dav, "/"), ["/", "/a.txt", "/sub/"]);
+  // Listings leave out links and partial copies, and for Finder studio's own ._ files; infinity is refused.
+  assert.deepEqual(await listing(dav, "/"), ["/", "/._a.txt", "/a.txt", "/sub/"]);
+  assert.deepEqual(await listing(dav, "/", "1", FINDER), ["/", "/a.txt", "/sub/"]);
   assert.deepEqual(await listing(dav, "/sub/"), ["/sub/", "/sub/b.txt"]);
   assert.equal((await dav("PROPFIND", "/", { headers: { Depth: "infinity" } })).status, 403);
   assert.match(await (await dav("PROPFIND", "/a.txt", { headers: { Depth: "0" } })).text(), /<D:getcontentlength>10<\/D:getcontentlength>/);
@@ -175,7 +182,7 @@ test("a folder as a drive: list, read, save, rename and move, new folders; links
   assert.equal(await readFile(path.join(proj, "sub", "b.txt"), "utf8"), "smaller");
   const before = child.stderr.length;
   assert.equal((await move("/sub", "/sub2")).status, 403);
-  await child.waitFor(`cns run studio -- mv -- '${path.join(proj, "sub")}' '${path.join(proj, "sub2")}'`, before);
+  await child.waitFor(`To move it, run: ${hint((quote) => `mv -- ${quote(path.join(proj, "sub"))} ${quote(path.join(proj, "sub2"))}`)}\n`, before);
   assert.equal((await move("/link.txt", "/plain.txt")).status, 403);
   assert.equal((await move("/sub/b.txt", "/out/b.txt")).status, 403);
   assert.deepEqual((await readdir(proj)).sort(), ["._a.txt", ".a.txt.cns-part", "Made Renamed", "link.txt", "out", "sub"]);
@@ -184,18 +191,20 @@ test("a folder as a drive: list, read, save, rename and move, new folders; links
   const deleted = await dav("DELETE", "/sub/a%20moved.txt");
   assert.equal(deleted.status, 403);
   assert.match(await deleted.text(), /cns mount does not delete files yet/);
-  await child.waitFor(`To delete it, run: cns run studio -- rm -- '${path.join(proj, "sub", "a moved.txt")}'`, before);
+  await child.waitFor(`To delete it, run: ${hint((quote) => `rm -- ${quote(path.join(proj, "sub", "a moved.txt"))}`)}\n`, before);
   assert.equal(await readFile(path.join(proj, "sub", "a moved.txt"), "utf8"), "0123456789");
 
-  // Finder's own files stay in the mount's memory and never reach studio.
-  assert.equal((await dav("PUT", "/sub/._b.txt", { body: "attributes" })).status, 201);
-  assert.equal((await dav("PUT", "/.DS_Store", { body: "view" })).status, 201);
-  assert.deepEqual(await listing(dav, "/sub/"), ["/sub/", "/sub/._b.txt", "/sub/a moved.txt", "/sub/b.txt"]);
-  assert.equal(await (await dav("GET", "/sub/._b.txt")).text(), "attributes");
-  assert.equal(await (await dav("GET", "/._a.txt")).status, 404);
+  // Finder's own files stay in the mount's memory and never reach studio; another client's are studio's files.
+  assert.equal((await dav("PUT", "/sub/._b.txt", { body: "attributes", headers: FINDER })).status, 201);
+  assert.equal((await dav("PUT", "/.DS_Store", { body: "view", headers: FINDER })).status, 201);
+  assert.deepEqual(await listing(dav, "/sub/", "1", FINDER), ["/sub/", "/sub/._b.txt", "/sub/a moved.txt", "/sub/b.txt"]);
+  assert.deepEqual(await listing(dav, "/sub/"), ["/sub/", "/sub/a moved.txt", "/sub/b.txt"]);
+  assert.equal(await (await dav("GET", "/sub/._b.txt", { headers: FINDER })).text(), "attributes");
+  assert.equal((await dav("GET", "/._a.txt", { headers: FINDER })).status, 404);
+  assert.equal(await (await dav("GET", "/._a.txt")).text(), "studio's own");
   assert.deepEqual((await readdir(path.join(proj, "sub"))).sort(), ["a moved.txt", "b.txt"]);
-  assert.equal((await dav("DELETE", "/sub/._b.txt")).status, 204);
-  assert.equal((await dav("PUT", "/.DS_Store", { body: randomBytes(1024 * 1024 + 1) })).status, 507);
+  assert.equal((await dav("DELETE", "/sub/._b.txt", { headers: FINDER })).status, 204);
+  assert.equal((await dav("PUT", "/.DS_Store", { body: randomBytes(1024 * 1024 + 1), headers: FINDER })).status, 507);
 
   // A lock is granted and enforces nothing; a lock on a missing name makes an empty file.
   const locked = await dav("LOCK", "/locked.txt", { headers: { Timeout: "Second-7200" }, body: `<?xml version="1.0"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner>me</D:owner></D:lockinfo>` });
@@ -273,6 +282,63 @@ test("a dropped link: a request waits for it and the mount goes on; a device tha
   assert.equal(removed.code, 0, removed.output);
   assert.equal(await within(child.exited, "the mount ending once studio removed this device", () => child.output), 3, child.output);
   assert.match(child.stderr, /cns: studio no longer accepts this device \(.+\)\.\n$/);
+});
+
+test("over this device's daemon's link, as when it runs: the drive works, and the lines it prints for what it refuses, pasted into a shell, do just that on studio",
+  { skip: !posix, timeout: 180000 }, async (t) => {
+  const devices = await testDevices(t, "cns-mount-lent-");
+  const studio = await devices.device("studio");
+  const laptop = await devices.device("laptop");
+  // At the default path, where cns mount and cns run find the daemon that lends them its link.
+  laptop.state = path.join(laptop.dir, ".cns", "daemon.json");
+  await devices.up(studio);
+  await devices.pair(studio, laptop, { hostGrants: "files,shell" });
+  await devices.up(laptop);
+  const control = await connectControl(laptop.state);
+  t.after(() => control.close());
+  await settledLink(control, "studio");
+  const proj = path.join(studio.dir, "proj");
+  const odd = "it's $(touch PWNED) `touch PWNED`";
+  await mkdir(path.join(proj, odd), { recursive: true });
+  await writeFile(path.join(proj, odd, "inside.txt"), "inside");
+  // A delete of "My Folder" that split its name would take these.
+  for (const folder of ["My", "Folder", "My Folder"]) await mkdir(path.join(proj, folder));
+  await writeFile(path.join(proj, "My Folder", "held.txt"), "held");
+
+  const { child, port, dav } = await mounting(t, laptop, "studio:proj");
+  assert.match(child.stderr, /via this device's daemon \(directly\)/);
+  assert.equal((await dav("PUT", "/notes.txt", { body: "notes" })).status, 201);
+  assert.equal(await (await dav("GET", "/notes.txt")).text(), "notes");
+  assert.equal((await dav("MOVE", "/notes.txt", { headers: { Destination: `http://127.0.0.1:${port}/My/notes.txt` } })).status, 201);
+  assert.deepEqual(await listing(dav, "/My/"), ["/My/", "/My/notes.txt"]);
+
+  // Each refusal's line, pasted into a shell here, with cns on its PATH.
+  const bin = path.join(laptop.dir, "bin");
+  await mkdir(bin);
+  const cns = cliInvocation([]);
+  await writeFile(path.join(bin, "cns"), `#!/bin/sh\nexec ${[cns.file, ...cns.args].map((word) => `'${word}'`).join(" ")} "$@"\n`, { mode: 0o755 });
+  const paste = async (needle: string, before: number) => {
+    await child.waitFor(needle, before);
+    const line = new RegExp(`${needle}(.+)\\n`).exec(child.stderr.slice(before))![1]!;
+    const env = cliEnvironment({ ...laptop.env, PATH: `${bin}:${process.env.PATH ?? ""}` });
+    const pasted = await promisify(execFile)("sh", ["-c", line], { cwd: laptop.dir, env }).catch((error: unknown) => error as { stdout: string; stderr: string; code: number });
+    assert.ok(!("code" in pasted) || !pasted.code, `${line}\n${JSON.stringify(pasted)}`);
+  };
+  let before = child.stderr.length;
+  assert.equal((await dav("MOVE", `/${encodeURIComponent(odd)}`, { headers: { Destination: `http://127.0.0.1:${port}/moved%20odd` } })).status, 403);
+  await paste("To move it, run: ", before);
+  assert.equal(await readFile(path.join(proj, "moved odd", "inside.txt"), "utf8"), "inside");
+  before = child.stderr.length;
+  assert.equal((await dav("DELETE", "/My%20Folder")).status, 403);
+  await paste("To delete it, run: ", before);
+  assert.deepEqual((await readdir(proj)).sort(), ["Folder", "My", "moved odd"]);
+  assert.deepEqual(await readdir(path.join(proj, "My")), ["notes.txt"]);
+  // Nothing in a name ran as a command, here or on studio.
+  const everything = await readdir(devices.root, { recursive: true });
+  assert.deepEqual(everything.filter((name) => name.includes("PWNED")), []);
+
+  child.child.kill("SIGINT");
+  assert.equal(await child.exited, 130, child.output);
 });
 
 test("a device on a cns without moveFile or renameFile: saves are written in place, said once, and moves are refused with cns upgrade", {
