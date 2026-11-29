@@ -154,10 +154,12 @@ and Dolphin by hand. Also CLI, completion, README, `skills/cns-remote`. B is ~60
 - **The hints are pasted into a shell here**, which strips one level of quotes, and `cns run` joins
   its words with spaces: so the device's command is one word for this device's shell, and each
   path in it a word for the device's, quoted only where a character needs it: `cns run studio --
-  'rm -r -- '\''/home/me/My Folder'\'''`. This device's shell is PowerShell on Windows, unless
-  `MSYSTEM` is set or `SHELL` names a POSIX shell (Git Bash, MSYS2, Cygwin), and bash or zsh
-  elsewhere. fish, where `SHELL` names it, quotes as bash does but reads `\'` and `\\` inside
-  single quotes, so it gets no line that holds a backslash. On a Windows device the commands are `Remove-Item -LiteralPath
+  'rm -r -- '\''/home/me/My Folder'\'''`. The line is quoted for the shell `SHELL` or `MSYSTEM`
+  names, or PowerShell on Windows when neither does: PowerShell on Windows unless `MSYSTEM` is set
+  or `SHELL` names a POSIX shell (Git Bash, MSYS2, Cygwin), bash or zsh elsewhere, so another shell
+  started inside that one may need the line quoted its own way. fish, where `SHELL` names it, quotes
+  as bash does but reads `\'` and `\\` inside single quotes, so it gets no line that holds a
+  backslash. On a Windows device the commands are `Remove-Item -LiteralPath
   PATH [-Recurse]` and `[System.IO.Directory]::Move('FROM', 'TO')`, which reads no wildcards and
   whose arguments are always quoted, as .NET strings. No line is printed for a name with control
   or format characters, which stderr would not show as they are, nor, for PowerShell here, for one
@@ -170,8 +172,9 @@ and Dolphin by hand. Also CLI, completion, README, `skills/cns-remote`. B is ~60
 - **Finder's files** stay in memory only for Finder's own requests (a `User-Agent` of `WebDAVFS` or
   `WebDAVLib`); any other client reads and writes the device's `._` and `.DS_Store` files as files.
 - **Case.** On a Mac's or Windows' device, partial copies are hidden and Finder's names found in any
-  case, stats and listings are kept by name in any case, and saves to names that differ only in
-  case take turns, as they share one partial copy.
+  case, and saves to names that differ only in case take turns, as they share one partial copy.
+  Stats and listings are kept by the exact name, as such a volume may tell cases apart and hold a
+  folder `docs` beside a link `Docs`; a change drops what was kept for its name in any case.
 - **moveFile** takes `/`-separated names relative to root, each checked on the device as the
   mount checks names (`partOfPath`), so a peer's call cannot climb out with `..` or a drive letter.
   Its refusals start with their code (`ENOTEMPTY:`, `EXDEV:`), which the mount maps to 403 and 412.
