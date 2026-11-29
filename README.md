@@ -859,6 +859,8 @@ nix develop
 nix flake check
 ```
 
+`nix develop` opens a shell with the pinned Bun and the [usage](https://usage.jdx.dev) CLI, which reads what `cns --usage-spec` prints.
+
 To install it from GitHub without a checkout:
 
 ```sh

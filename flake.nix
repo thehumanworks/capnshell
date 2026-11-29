@@ -52,6 +52,8 @@
               pkgs.bash
               pkgs.git
               pkgs.dotenvx
+              # Reads what `cns --usage-spec` prints: `usage generate md`, `completion` and `sdk`.
+              pkgs.usage
             ];
             shellHook = ''
               echo "capnweb-shell: bun install --frozen-lockfile --ignore-scripts; bun run build"
