@@ -31,7 +31,11 @@ service manager (launchd, systemd, Task Scheduler, Home Manager).
   local time when none ran since that night's 03:00, or once 24 hours have passed since the
   last check (or since it was turned on), as for a device asleep through the window, which then
   comes back to the window the next night. The start delay and the hourly looks spread devices
-  out; there is no seed, minute or minimum gap. A check recorded at a time still to come (a
+  out; there is no seed or minute. The one gap: a setting that can be read but not saved would
+  say a check is due at each hourly look, each asking GitHub and running mise, so a daemon whose
+  save failed makes no check for 20 hours. It counts from the failed save, not from every check,
+  as a gap after each would keep a catch-up at 19:00 from leaving the next 03:00 check to run,
+  night after night. A check recorded at a time still to come (a
   clock that was once ahead) makes the next one due at once, and a restart handed off at such a
   time is over, so neither stops the checks until the clock catches up. One check at a time;
   one daemon per configuration directory (ADR 0012) means no lock between daemons.

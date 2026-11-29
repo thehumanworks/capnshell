@@ -11,6 +11,7 @@ import {
 } from "./auto-upgrade.js";
 import { autoSummary, commandLine, MISE_TOOL, type Device } from "./commands/upgrade.js";
 import { formatAudit } from "./commands/audit-cli.js";
+import { settingFiles } from "./peer-files.js";
 import { findMise } from "./runtime.js";
 
 const MINUTE = 60_000;
@@ -455,6 +456,40 @@ test("a cns that Nix manages is left alone, without asking for mise, and status 
   assert.doesNotMatch(lines.join("\n"), /No mise/);
   assert.match(lines[2]!, /^Nix manages cns here, so each check leaves it alone\. In its flake directory, run nix flake update capnshell .*sudo nixos-rebuild switch --flake \./);
   assert.match(autoSummary(autoJson())!, /^Auto-upgrade: on, last check on \d{4}-\d\d-\d\d: left alone\.$/);
+});
+
+test("a setting that can be read but not saved: one check, then none from this daemon for 20 hours, where the file says one is due each hour", async (t) => {
+  await configured(t);
+  updateAuto(() => enabled(local(2026, 11, 29, 14)));
+  const { rewrite, create } = settingFiles;
+  t.after(() => Object.assign(settingFiles, { rewrite, create }));
+  const refuse = () => { throw new Error("EROFS: read-only file system"); };
+  Object.assign(settingFiles, { rewrite: refuse, create: refuse });
+  const night = local(2026, 11, 30, 3, 30);
+  const { checker, said, asked, set } = upgrader({ at: night, release: "2.19.0" });
+  await checker.check();
+  assert.equal(asked(), 1);
+  assert.match(said.at(-2)!, /^Auto-upgrade: cannot save how the check went \(EROFS: read-only file system\); this daemon checks again in 20 hours\.$/);
+  for (const hours of [1, 12, 19.9]) {
+    set(night + hours * HOUR);
+    assert.ok(isDue(readAuto()!, night + hours * HOUR));
+    await checker.check();
+  }
+  assert.equal(asked(), 1);
+  set(night + 20 * HOUR);
+  await checker.check();
+  assert.equal(asked(), 2);
+});
+
+test("with saves working, a catch-up in the evening still leaves the next night's check to run", async (t) => {
+  await configured(t);
+  updateAuto(() => enabled(local(2026, 11, 28, 14)));
+  const { checker, asked, set } = upgrader({ at: local(2026, 11, 29, 19), release: "2.19.0" });
+  await checker.check();
+  set(local(2026, 11, 30, 3, 30));
+  await checker.check();
+  assert.equal(asked(), 2);
+  assert.equal(readAuto()!.last!.at, local(2026, 11, 30, 3, 30));
 });
 
 test("mise not on the daemon's PATH is recorded with what to run, never thrown", async (t) => {

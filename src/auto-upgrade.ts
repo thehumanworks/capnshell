@@ -29,6 +29,8 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /** How long the restart has to bring up a daemon on the new cns before the old one, still running, says it did not. */
 export const RESTART_MS = 10 * MINUTE;
+/** After a check's end could not be saved, the file still says one is due: this daemon waits this long before the next. */
+const UNSAVED_WAIT = 20 * HOUR;
 /** How the audit log names this device, which acts on its own: no paired device's name has a space. */
 export const THIS_DEVICE = "this device";
 
@@ -222,6 +224,8 @@ export class AutoUpgrader {
   #busy: Promise<void> | undefined;
   #stopped = false;
   #unreadable: string | undefined;
+  /** When saving how a check went last failed, in this daemon. */
+  #unsavedAt: number | undefined;
 
   constructor(host: AutoHost, parts: Partial<AutoParts> = {}) {
     this.#host = host;
@@ -271,8 +275,8 @@ export class AutoUpgrader {
   /** Look at the clock: run the check when one is due and none is under way; resolves when it ends. */
   async check(): Promise<void> {
     if (this.#busy) return await this.#busy;
-    if (this.#stopped) return;
     const now = this.#parts.now();
+    if (this.#stopped || this.#waits(now)) return;
     let settings = this.#read();
     // A restart that never came: this daemon, or one before it, is still the one that runs. One
     // that began at a time to come, by a clock since set back, is over too.
@@ -287,9 +291,19 @@ export class AutoUpgrader {
       settings = this.#read();
     }
     // A restart under way has its time before another check starts.
-    if (!settings || !isDue(settings, now) || (settings.pending && now < settings.pending.at + RESTART_MS)) return;
+    if (!settings || this.#waits(now) || !isDue(settings, now) || (settings.pending && now < settings.pending.at + RESTART_MS)) return;
     this.#busy = this.#attempt(now, settings).finally(() => { this.#busy = undefined; });
     await this.#busy;
+  }
+
+  /**
+   * A setting that can be read but not saved would have each hourly look ask GitHub and run mise
+   * again: after a failed save, this daemon makes no check for UNSAVED_WAIT, whatever the file says.
+   * Keyed on the failed save, not on every check, so that a catch-up in the evening still leaves
+   * the next night's check to run.
+   */
+  #waits(now: number): boolean {
+    return this.#unsavedAt !== undefined && now >= this.#unsavedAt && now - this.#unsavedAt < UNSAVED_WAIT;
   }
 
   /** Once the daemon is up: the restart a check handed off has brought up this daemon, on the release or not. */
@@ -378,7 +392,11 @@ export class AutoUpgrader {
         ...current, last, pending: undefined,
         ...held ? { heldBack: held } : record.outcome === "upgraded" ? { heldBack: undefined } : {},
       });
-    } catch (error) { this.#host.say(`Auto-upgrade: cannot save how the check went (${errorMessage(error)}).`); }
+      this.#unsavedAt = undefined;
+    } catch (error) {
+      this.#unsavedAt = this.#parts.now();
+      this.#host.say(`Auto-upgrade: cannot save how the check went (${errorMessage(error)}); this daemon checks again in ${UNSAVED_WAIT / HOUR} hours.`);
+    }
     const moved = record.to !== undefined && record.outcome !== "current";
     this.#host.audit({
       start: iso(started), end: iso(this.#parts.now()), ...id ? { id } : {}, peer: THIS_DEVICE, fingerprint: null, action: "upgrade",
