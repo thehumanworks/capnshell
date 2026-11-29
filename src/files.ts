@@ -366,9 +366,10 @@ export async function hashFile(file: string, length?: number, { stopped = () => 
 
 /**
  * Put a partial copy (cns cp) in place: rename `from`, which must be partName(`to`)'s name beside
- * `to`, over `to`. `from` must be a regular file this user owns with no other name, and `to`
- * nothing yet or a regular file this user may write, never a link or a directory. The copy is synced to disk first,
- * checked against `size`, and given `to`'s permission bits, or for a new file `from`'s within `mode`.
+ * `to`, over `to`. `from` must be a regular file with no other name, this user's or its folder
+ * owner's (openRegular), and `to` nothing yet or a regular file this user may write, never a link or
+ * a directory. The copy is synced to disk first, checked against `size`, and given `to`'s permission
+ * bits, or for a new file `from`'s within `mode`.
  */
 export async function renameFile(from: string, to: string, options: RenameOptions = {}): Promise<void> {
   const part = path.resolve(pathSchema.parse(from));

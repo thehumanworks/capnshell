@@ -194,7 +194,7 @@ export function localSide(): Side {
             }
             try { await replaceFile(file, partOf); }
             catch (error) {
-              throw new Error(`Cannot put the copy in place at ${partOf} (${errorMessage(error)}); it is whole in ${file}. Run the same cns cp again once ${partOf} can be replaced${windows ? ": once it is not read-only, and no program has it open" : ""}.`, { cause: error });
+              throw new Error(`Cannot put the copy in place at ${partOf} (${errorMessage(error)}); it is whole in ${file}. Run the same cns cp again once ${partOf} can be replaced${windows ? " (it must not be read-only, nor open in another program)" : ""}.`, { cause: error });
             }
           },
         },
