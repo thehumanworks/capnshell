@@ -66,6 +66,19 @@ test("one reusable token starts any number of sandboxes under their own names, w
   // What laptop allows members, within the token's limit; nothing on the admin, as for a bot.
   assert.deepEqual((await peersOf(laptop)).find((peer) => peer.name === "sb-1")?.grants, ["shell"]);
   assert.deepEqual((await peersOf(hub)).find((peer) => peer.name === "sb-1")?.grants, []);
+  // The admin lets sandboxes in only when it says so, with cns mesh allow there, within the token's limit; --grant is a one-bot token's.
+  const granted = await mesh(hub, ["token", "home", "other", "--reusable", "--grant", "all"]);
+  assert.equal(granted.code, 1);
+  assert.match(granted.stderr, /--grant is for a one-bot token\. Sandboxes get on this device what cns mesh allow home GRANTS sets here/);
+  const opened = await mesh(hub, ["allow", "home", "all"]);
+  assert.equal(opened.code, 0, opened.output);
+  assert.match(opened.stdout, /^Sandboxes of the mesh home may use here: shell, files, sessions, within each token's limit\. Members and bots reach this device through their pairings/);
+  await eventually("hub lets sb-1 use its shell", async () => (await peersOf(hub)).find((peer) => peer.name === "sb-1")?.grants.join() === "shell");
+  const adminHere = (await peersOf(one)).find((peer) => peer.name !== "laptop")!.name;
+  const onHub = await devices.cli(one, ["run", adminHere, "--", "echo", "on hub"]);
+  assert.equal(onHub.code, 0, onHub.output);
+  assert.equal(onHub.stdout, "on hub\n");
+  assert.match((await mesh(hub, ["list", "home"])).stdout, /^home: run by this device, version 3; sandboxes may use here: shell, files, sessions\n/);
 
   // The admin can be off: the second sandbox joins through laptop alone.
   assert.equal((await devices.cli(hub, ["stop", "--state", hub.state])).code, 0);

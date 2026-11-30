@@ -3,7 +3,7 @@ import { errorMessage } from "../errors.js";
 import { paint } from "../color.js";
 import { ensureIdentity, fingerprint, loadIdentity, newKeyPair, type PublicKey } from "../identity.js";
 import { mintBotToken, mintReusableToken, startAsBot } from "../mesh-token.js";
-import { applyMeshes, endMesh, firstList, FORGET_AFTER_MINUTES, lastVersion, listMeshes, listsFor, MAX_FORGET_AFTER_MINUTES, MAX_MESHES, MAX_TOKENS, nextList, TOKENS_SINCE, openLists, readMesh, removeMesh, signList, tokenOf, writeMesh, type Member, type MeshState, type TokenEntry } from "../mesh.js";
+import { applyMeshes, endMesh, firstList, FORGET_AFTER_MINUTES, lastVersion, listMeshes, listsFor, MAX_FORGET_AFTER_MINUTES, memberGrants, MAX_MESHES, MAX_TOKENS, nextList, TOKENS_SINCE, openLists, readMesh, removeMesh, signList, tokenOf, writeMesh, type Member, type MeshState, type TokenEntry } from "../mesh.js";
 import { meshFiles, peerNamePattern } from "../peer-files.js";
 import { DEFAULT_INVITE_MS, MAX_INVITE_MS, suggestedName } from "../pairing.js";
 import { botTokenForCode, hostCode, MAX_WRONG_CODES, PairingCodeError, parseCode } from "../pairing-code.js";
@@ -140,12 +140,14 @@ function checkBotName(state: MeshState, bot: string): void {
  * (pairing-code.ts). Nothing is saved here until a machine proves it knows the code, so a
  * code that expires or is typed wrong three times leaves the mesh as it was.
  */
-export async function botToken(name: string, bot: string, options: StateOption & { allow?: string; limit?: string; code?: boolean; expires?: string; reusable?: boolean; forgetAfter?: string }): Promise<void> {
+export async function botToken(name: string, bot: string, options: StateOption & { allow?: string; grant?: string; limit?: string; code?: boolean; expires?: string; reusable?: boolean; forgetAfter?: string }): Promise<void> {
   if (options.reusable) { await reusableToken(name, bot, options); return; }
   if (options.forgetAfter !== undefined) throw new Error("--forget-after goes with --reusable: a bot made by a one-bot token is a member until it is removed.");
   const { identity } = ensureIdentity();
   const state = adminOf(name, identity.publicKey);
   const allow = grantsFrom(options.allow ?? "all");
+  // What the bot may use on this device, the admin, through its pairing here: nothing unless --grant says so.
+  const granted = grantsFrom(options.grant);
   const limit = options.limit === undefined ? undefined : grantsFrom(options.limit);
   checkBotName(state, bot);
   // Check what can fail before a code is shown.
@@ -168,12 +170,14 @@ export async function botToken(name: string, bot: string, options: StateOption &
   const signed = signList(list, identity);
   const token = mintBotToken(keys.privateKey, signed, addresses.slice(0, 16), allow);
   const save = () => {
-    savePairedPeer(bot, { publicKey: keys.publicKey, addresses: [], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: [] } });
+    savePairedPeer(bot, { publicKey: keys.publicKey, addresses: [], pairedAt: new Date().toISOString(), grants: { incoming: granted, outgoing: [] } });
     writeMesh({ ...state, signed });
   };
   const about = `${bot} (fingerprint ${fingerprint(keys.publicKey)}), a member of ${name} (version ${list.version}). Members may use there: ${describeGrants(allow)}${limit ? `; it may use at most ${describeGrants(limit)} on them` : ""}.`;
   const after = [
-    `It may use nothing on this device; cns peer grant ${bot} GRANTS changes that. To revoke it and free the name: cns mesh remove ${name} ${bot} --unpair.`,
+    granted.length
+      ? `It may use this device's ${describeGrants(granted)} (--grant); cns peer revoke ${bot} takes that back. To revoke it and free the name: cns mesh remove ${name} ${bot} --unpair.`
+      : `It may use nothing on this device; cns peer grant ${bot} GRANTS, or --grant when minting, changes that. To revoke it and free the name: cns mesh remove ${name} ${bot} --unpair.`,
   ];
   if (!byCode) {
     save();
@@ -248,8 +252,9 @@ async function advertisedHere(options: StateOption): Promise<string[]> {
  * own name, as sandboxes the members admit when they dial them; nothing is saved here but the
  * list, and the admin need not be online when they start.
  */
-async function reusableToken(name: string, label: string, options: StateOption & { allow?: string; limit?: string; code?: boolean; expires?: string; forgetAfter?: string }): Promise<void> {
+async function reusableToken(name: string, label: string, options: StateOption & { allow?: string; grant?: string; limit?: string; code?: boolean; expires?: string; forgetAfter?: string }): Promise<void> {
   if (options.code || options.expires !== undefined) throw new Error("A reusable token is for scripts that start machines, so it is printed, not typed: run cns mesh token without --code, and keep the token as a secret.");
+  if (options.grant !== undefined) throw new Error(`--grant is for a one-bot token. Sandboxes get on this device what cns mesh allow ${name} GRANTS sets here, for every token of the mesh, as on any member: nothing until you set it.`);
   const { identity } = ensureIdentity();
   const state = adminOf(name, identity.publicKey);
   const allow = grantsFrom(options.allow ?? "all");
@@ -268,6 +273,7 @@ async function reusableToken(name: string, label: string, options: StateOption &
   console.log(token);
   console.error([
     `Reusable token ${label} for the mesh ${name} (version ${list.version}). Members may use on each sandbox: ${describeGrants(allow)}${limit ? `; each may use at most ${describeGrants(limit)} on them` : ""}.`,
+    `On this device, sandboxes may use: ${describeGrants(memberGrants(state.allow, limit))}; cns mesh allow ${name} GRANTS here changes that.`,
     `Members forget a sandbox ${forget ?? FORGET_AFTER_MINUTES} minutes after its last link ends; it comes back when it dials again.`,
     `Token length: ${token.length} characters. Anyone who has it can add machines to the mesh until you revoke it. This device keeps no copy: store it as a secret now.`,
     `In each sandbox, with the token in CNS_TOKEN and only the name changing:`,
@@ -396,9 +402,13 @@ export async function allowMembers(name: string, words: string[], options: State
   const allow = grantsFrom(words);
   const { identity } = ensureIdentity();
   const state = requireMesh(name);
-  if (state.admin === identity.publicKey) throw new Error(`This device runs the mesh ${name}, so members reach it through their pairings with it: cns peer grant DEVICE GRANTS changes what each may use.`);
   writeMesh({ ...state, allow });
   await settle(options, identity.publicKey);
+  // Members and bots reach the admin through their pairings with it, so here it sets only what sandboxes may use.
+  if (state.admin === identity.publicKey) {
+    console.log(`Sandboxes of the mesh ${name} may use here: ${describeGrants(allow)}, within each token's limit. Members and bots reach this device through their pairings with it: cns peer grant NAME GRANTS changes what each may use.`);
+    return;
+  }
   console.log(`Members of the mesh ${name} may use here: ${describeGrants(allow)}.`);
   // Allowed all the same: the person may have checked the list already.
   if (allow.length && revokedDevices().has(fingerprint(state.admin))) {
@@ -466,7 +476,8 @@ export function listMeshesCommand(name: string | undefined, options: { json?: bo
     admin: state.admin === identity.publicKey ? "this device" : adminName(state),
     version: state.list.version,
     issuedAt: state.list.issuedAt,
-    allow: state.admin === identity.publicKey ? null : state.allow,
+    // On the admin, what the mesh's sandboxes may use here: members and bots use their pairings with it.
+    allow: state.allow,
     members: state.list.members.map((member) => ({
       name: member.key === identity.publicKey ? "this device" : here.get(member.key) ?? member.name,
       fingerprint: fingerprint(member.key),
@@ -487,7 +498,8 @@ export function listMeshesCommand(name: string | undefined, options: { json?: bo
   if (options.json) { console.log(JSON.stringify(rows, null, 2)); return; }
   if (!rows.length) { console.error("This device is in no mesh. Start one with cns mesh create NAME, or join one with cns mesh join NAME --via DEVICE."); return; }
   for (const row of rows) {
-    console.log(`${row.name}: run by ${row.admin}, version ${row.version}${row.allow ? `; members may use here: ${describeGrants(row.allow)}` : ""}`);
+    const allowed = row.admin !== "this device" ? `; members may use here: ${describeGrants(row.allow)}` : row.tokens.length || row.allow.length ? `; sandboxes may use here: ${describeGrants(row.allow)}` : "";
+    console.log(`${row.name}: run by ${row.admin}, version ${row.version}${allowed}`);
     for (const member of row.members) {
       console.log(`  ${member.name}${member.admin ? " (admin)" : member.gateway ? " (gateway)" : ""}${member.revoked ? " (revoked)" : ""}\t${member.fingerprint}${member.limit ? `\tlimited to ${describeGrants(member.limit)}` : ""}`);
     }
