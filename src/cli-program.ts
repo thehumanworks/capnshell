@@ -283,6 +283,7 @@ export function createCli(): AnyCommand {
       name: meshName, bot: operand("bot"),
       options: {
         allow: text("allow", "a", "grants", "What other members may use on the bot: all, none, shell, files, sessions, or permissions (default: all)"),
+        grant: text("grant", "g", "grants", "What the bot may use on this device, the admin: none, shell, files, sessions, all, or permissions (default: none). Not with --reusable: cns mesh allow NAME GRANTS here sets what sandboxes may use"),
         limit: text("limit", "l", "grants", "The most the bot may use on other members, whatever they allow"),
         code: toggle("code", "c", "Show a short code to type on the bot's machine, with cns mesh join --code, instead of printing the token"),
         expires: text("expires", "e", "minutes", "With --code: how long the code stays valid (default: 5)"),
@@ -313,7 +314,7 @@ export function createCli(): AnyCommand {
     })).pipe(describe("Take part in a mesh run by a paired device that added this one, or join as a bot with a code", undefined, "[options] [name]")),
     Command.make("allow", { name: meshName, grants: operands("grants", undefined, 1), options: { state: stateFlag() } },
       act(async ({ name, grants, options }) => { await (await meshCommands()).allowMembers(name, grants, options); })).pipe(
-      describe("Set what every member of the mesh may use on this device; none takes it all away")),
+      describe("Set what every member of the mesh may use on this device; none takes it all away", "On the device that runs the mesh, it sets what the mesh's sandboxes (cns mesh token --reusable) may\nuse there, within each token's --limit; nothing until it is set. Members and bots reach that device\nthrough their pairings with it, which cns peer grant changes.")),
     Command.make("leave", { name: meshName, options: { state: stateFlag() } },
       act(async ({ name, options }) => { await (await meshCommands()).leaveMesh(name, options); })).pipe(
       describe("Forget the mesh and its members here; the device that runs it deletes it instead")),
@@ -322,7 +323,7 @@ export function createCli(): AnyCommand {
       describe("Delete a mesh this device runs, once every other member has been removed from it", "Only the device that runs a mesh deletes it, and only when it is the last member: take the others\nout first with cns mesh remove NAME DEVICE..., which names them when any are left. Deleting\nforgets the mesh and its secrets here. Pairings made by hand stay.")),
     Command.make("list", {
       name: optionalOperand("name"),
-      options: { json: toggle("json", "j", "Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit }] } per mesh") },
+      options: { json: toggle("json", "j", "Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit }] } per mesh; on the admin, allow is what the mesh's sandboxes may use there") },
     }, act(async ({ name, options }) => { (await meshCommands()).listMeshesCommand(name, options); })).pipe(describe("List this device's meshes and their members")),
     helpCommand(["cns", "mesh"]),
   ]));

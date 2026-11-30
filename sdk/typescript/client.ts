@@ -809,6 +809,7 @@ export class MeshToken {
     if (!flags) return result;
     if (flags.tokenFile !== undefined) { result.push("--token-file", String(flags.tokenFile)); }
     if (flags.allow !== undefined) { result.push("--allow", String(flags.allow)); }
+    if (flags.grant !== undefined) { result.push("--grant", String(flags.grant)); }
     if (flags.limit !== undefined) { result.push("--limit", String(flags.limit)); }
     if (flags.code) { result.push("--code"); }
     if (flags.expires !== undefined) { result.push("--expires", String(flags.expires)); }

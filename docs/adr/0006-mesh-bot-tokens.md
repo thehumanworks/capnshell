@@ -21,7 +21,8 @@ of its own, every device sees which bot did what, and removing one bot leaves th
   The admin saves BOT as a paired device with no grants, as for a device that joined, and
   keeps no copy of the private key. `--allow` was required, because the bot has no person
   to choose what members may use on it; since 2026-11-30 it defaults to `all`, as pairing and
-  `cns mesh join` do.
+  `cns mesh join` do. Also since 2026-11-30, `--grant GRANTS` gives the bot's pairing on the
+  admin grants at once; without it there are none, and `cns peer grant BOT` adds some later.
 - **The token.** `cnsbot1:` followed by base64url JSON: the bot's private key, the signed
   member list with the bot in it, the admin's advertised addresses, and the bot's allow.
   The list in it is checked like any other, and a token whose list does not hold the bot,

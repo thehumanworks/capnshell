@@ -47,7 +47,11 @@ the handshake; they read the mesh's secrets, and members forget them after a tim
   device, or by a listed member or token, is refused with what to do. Each device keeps at most
   64 sandboxes per token. An admitted sandbox is saved as a mesh record with `sandbox: {token,
   seen}`, granted what this device allows members, within the token's limit. The admin need
-  not be online, and the list does not change.
+  not be online, and the list does not change. On the admin, members and bots use their
+  pairings, so its `cns mesh allow` (refused there before 2026-11-30) sets only what sandboxes
+  may use there: nothing until the owner sets it. `cns mesh token --reusable` refuses `--grant`,
+  which gives a one-bot token's bot grants on the admin, because the admin's allow covers every
+  token of the mesh.
 - **Who dials whom.** Members never dial sandboxes; sandboxes dial members. Sandboxes do not
   link to each other.
 - **Forgetting.** `seen` is updated when a link to the sandbox begins and when it ends. A member
