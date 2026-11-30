@@ -84,7 +84,7 @@ a release raises when it changes gateway code that cns relies on.
 Pair a device with the gateway. On the device:
 
 ```sh
-cns pair --grant shell,files,sessions:create
+cns pair
 ```
 
 It shows a code, such as `42-orbit-canyon-velvet`, and waits. On an owner device:
@@ -97,8 +97,10 @@ The owner device swaps the code for the device's invite through the relay and se
 gateway. `cns pair --long` prints a `cns1:` invite instead, which `cns gateway pair` also takes.
 
 The device shows the gateway's fingerprint (compare it with `cns gateway status`) and asks
-before saving. `--grant files`, for example, grants less; `--request` on `cns gateway pair`
-asks for less. The device's daemon (`cns up`) must be running for the gateway to reach it.
+before saving. The gateway asks for `all` by default, and Enter (or `--yes`) grants it: that
+includes `sessions`, so connectors may list, watch, type into and end every session there, not
+only their own. `--grant shell,files,sessions:create` there grants what the gateway asked for
+before `all` became the default; `--request` on `cns gateway pair` asks for less. The device's daemon (`cns up`) must be running for the gateway to reach it.
 
 Add the connector in Claude: Settings, Connectors, Add custom connector, with the URL
 `https://gateway.cns.nothuman.work/mcp`. For Claude Code:

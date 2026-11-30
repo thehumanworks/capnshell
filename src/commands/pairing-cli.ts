@@ -72,12 +72,12 @@ function parseGrants(value: string | undefined, fallback: readonly string[]): Pe
   return expandGrants(words);
 }
 
-/** Ask what a newly paired device may use here, until the answer is one `--grant` would take. */
+/** Ask what a newly paired device may use here, until the answer is one `--grant` would take; Enter answers all. */
 async function chooseGrants(prompt: Prompt, name: string): Promise<Permission[]> {
   for (;;) {
-    const answer = await prompt.ask(`What may ${name} use on this device? none, shell, files, skills, sessions, all, or a comma-separated list`, "none");
+    const answer = await prompt.ask(`What may ${name} use on this device? all, none, shell, files, skills, sessions, or a comma-separated list`, "all");
     try { return parseGrants(answer, []); }
-    catch { console.error(`Answer none, shell, files, skills, sessions, all, or a comma-separated list of those or of ${PERMISSIONS.join(", ")}.`); }
+    catch { console.error(`Answer all, none, shell, files, skills, sessions, or a comma-separated list of those or of ${PERMISSIONS.join(", ")}.`); }
   }
 }
 
@@ -550,7 +550,8 @@ export async function inviteFromCode(parts: readonly string[]): Promise<string> 
 async function inviteAndWait(options: PairOptions): Promise<void> {
   const minutes = options.expires === undefined ? DEFAULT_INVITE_MS / 60_000 : Number(options.expires);
   if (!(minutes > 0 && minutes * 60_000 <= MAX_INVITE_MS)) throw new Error(`--expires takes minutes, up to ${MAX_INVITE_MS / 60_000}.`);
-  const grants = parseGrants(options.grant, []);
+  // Without --grant, the other device gets all it asks for.
+  const grants = options.grant === undefined ? undefined : parseGrants(options.grant, []);
   // Check what can fail before another device starts waiting on this one.
   if (options.name !== undefined) checkFreeName(options.name);
   let prompt: Prompt | undefined;
@@ -620,10 +621,11 @@ async function inviteAndWait(options: PairOptions): Promise<void> {
       return;
     }
     const name = await chooseName(prompt, "Save it as", options.name, proposal.name);
-    // --grant, or --yes alone, decides without asking; --yes never grants what --grant does not name.
+    // --grant decides without asking, and grants at most what it names; --yes alone grants all that was asked, as Enter does.
     let granted: Permission[] = [];
-    if (options.grant !== undefined || prompt.yes) granted = grants.filter((permission) => proposal.requests.includes(permission));
-    else if (proposal.requests.length && await prompt.confirm(`Allow ${name} to use this machine's ${describeGrants(proposal.requests)}?`, false)) granted = proposal.requests;
+    if (grants) granted = grants.filter((permission) => proposal.requests.includes(permission));
+    else if (prompt.yes) granted = proposal.requests;
+    else if (proposal.requests.length && await prompt.confirm(`Allow ${name} to use this machine's ${describeGrants(proposal.requests)}?`, true)) granted = proposal.requests;
     let decision: Decision;
     try { decision = await control.remote.decide(created.id, { accept: true, name, granted }) as Decision; }
     catch (error) { process.exitCode = 3; throw error; }
@@ -644,7 +646,7 @@ async function acceptInvite(text: string, options: PairOptions): Promise<void> {
   try { invite = decodeInvite(text); }
   catch (error) { process.exitCode = 3; throw error; }
   const requests = parseGrants(options.request, ["all"]);
-  let offers = parseGrants(options.grant, []);
+  let offers = parseGrants(options.grant, ["all"]);
   let prompt: Prompt | undefined;
   let control: ControlConnection | undefined;
   let channel: SecureChannel | undefined;
@@ -658,7 +660,7 @@ async function acceptInvite(text: string, options: PairOptions): Promise<void> {
     if (options.name !== undefined) checkFreeName(options.name);
     const removedBefore = isRevoked(invite.key);
     const peerFingerprint = fingerprintOf(invite.key);
-    // --grant, or --yes alone, decides without asking; --yes never grants what --grant does not name.
+    // --grant, or --yes alone, decides without asking: --yes alone lets it use all, as Enter does.
     const askGrants = options.grant === undefined && !prompt.yes;
     console.error([
       `The invite is from ${invite.name ?? "a device"} with fingerprint ${peerFingerprint}, reachable at ${invite.addresses.join(", ")}.`,

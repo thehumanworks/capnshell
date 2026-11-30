@@ -261,10 +261,10 @@ export function createCli(): AnyCommand {
   const mesh = Command.make("mesh").pipe(describe("Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it", [
       "On the device that runs it:  cns mesh create home",
       "                             cns mesh add home laptop studio     (devices paired with this one)",
-      "On each of those:            cns mesh join home --via NAME --allow shell",
+      "On each of those:            cns mesh join home --via NAME",
       "                             (NAME: its name for the device that runs the mesh)",
       "Every member then reaches every other one, without pairing with each, as far as each allows:",
-      "--allow, or later cns mesh allow, sets what members may use on that device, and the admin's",
+      "all, unless join's --allow, or later cns mesh allow, says less on that device. The admin's",
       "cns mesh add --limit narrows it for one member. The member list is signed by the device that runs",
       "the mesh, and devices pass the newest one to each other over their encrypted links.",
     ].join("\n")), Command.withSubcommands([
@@ -282,7 +282,7 @@ export function createCli(): AnyCommand {
     Command.make("token", {
       name: meshName, bot: operand("bot"),
       options: {
-        allow: text("allow", "a", "grants", "Required: what other members may use on the bot: none, shell, files, sessions, all, or permissions"),
+        allow: text("allow", "a", "grants", "What other members may use on the bot: all, none, shell, files, sessions, or permissions (default: all)"),
         limit: text("limit", "l", "grants", "The most the bot may use on other members, whatever they allow"),
         code: toggle("code", "c", "Show a short code to type on the bot's machine, with cns mesh join --code, instead of printing the token"),
         expires: text("expires", "e", "minutes", "With --code: how long the code stays valid (default: 5)"),
@@ -299,7 +299,7 @@ export function createCli(): AnyCommand {
       name: optionalOperand("name"), words: operands("words", "With --code, the rest of a code typed as separate words"),
       options: {
         via: text("via", "v", "device", "The device that runs the mesh, by its name here"),
-        allow: text("allow", "a", "grants", "What members may use on this device: none, shell, files, sessions, all, or permissions (default: none)"),
+        allow: text("allow", "a", "grants", "What members may use on this device: all, none, shell, files, sessions, or permissions (default: all)"),
         code: text("code", "c", "code", "The code cns mesh token --code shows on the admin: this machine, new to cns, becomes that bot"),
         state: stateFlag(),
       },
@@ -460,7 +460,7 @@ export function createCli(): AnyCommand {
       options: {
         ...gatewayOptions,
         name: text("name", "n", "name", "The gateway's name for the device (default: the name it suggests)"),
-        request: text("request", "r", "grants", "What the gateway asks to use there (default: shell,files,sessions:create)"),
+        request: text("request", "r", "grants", "What the gateway asks to use there: all, shell, files, sessions, or permissions (default: all)"),
       },
     }, act(async ({ code, options }) => { await (await gatewayCommands()).pair(code, options); })).pipe(
       describe("Pair the gateway with the device showing this code, or that printed this cns1: invite (cns pair there)", "On the device: cns pair; it shows a code and asks before saving, showing the gateway's\nfingerprint and what it requests. Compare the fingerprint with cns gateway status. The\ndevice grants at most what was requested; cns pair --grant files there grants less.")),
@@ -498,8 +498,8 @@ export function createCli(): AnyCommand {
     code: operands("code", "The code the other device shows, such as 42-orbit-canyon-velvet, or a cns1:... invite"),
     options: {
       name: text("name", "n", "name", "Save the other device under this name"),
-      request: text("request", "r", "grants", "With an invite: what to ask for on the other device: shell, files, sessions, all, or permissions (default: all)"),
-      grant: text("grant", "g", "grants", "What the other device may do here: none, shell, files, sessions, all, or permissions. Without --grant either side asks, and --yes alone grants nothing; the inviting device grants at most what was requested"),
+      request: text("request", "r", "grants", "With an invite: what to ask for on the other device: all, shell, files, sessions, or permissions (default: all)"),
+      grant: text("grant", "g", "grants", "What the other device may do here: all, none, shell, files, sessions, or permissions (default: all). Without --grant either side asks, and Enter or --yes answers all; the inviting device grants at most what was requested"),
       expires: text("expires", "e", "minutes", "How long a code or invite stays valid (default: 5)"),
       long: toggle("long", "l", "Print a cns1: invite to paste instead of a code, for pairing without the relay or from scripts"),
       yes: toggle("yes", "y", "Pair without asking; for scripts, after comparing fingerprints yourself"),

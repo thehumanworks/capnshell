@@ -21,8 +21,8 @@ are end to end, and access can be withdrawn at once.
    gateway's own device identity, its paired devices, pending approvals, revocations,
    owner-request nonces and the audit log, in SQLite.
 2. **The gateway is a paired device, not a privileged service.** Devices pair with it with
-   `cns pair`, granting it what they choose (by default it asks for
-   `shell,files,sessions:create`). It reaches them per tool call through the built-in
+   `cns pair`, granting it what they choose (by default it asks for `all`; before
+   2026-11-30, `shell,files,sessions:create`). It reaches them per tool call through the built-in
    relay, over the normal SecureChannel link, so the relay sees ciphertext and the device
    enforces its grants. It offers devices nothing.
 3. **Connectors sign in with OAuth 2.1**, using `@cloudflare/workers-oauth-provider`:

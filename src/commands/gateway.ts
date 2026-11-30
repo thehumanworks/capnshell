@@ -131,7 +131,8 @@ export async function status(options: GatewayOptions): Promise<void> {
 /** `cns gateway pair CODE` (or INVITE): resolve a pairing code here, then hand the gateway the invite behind it. */
 export async function pair(typed: string | readonly string[], options: GatewayOptions & { name?: string; request?: string }): Promise<void> {
   const parts = typeof typed === "string" ? [typed] : [...typed];
-  const requests = options.request === undefined ? undefined : expandGrants(options.request.split(","));
+  // Sent even when it is the default, so that an older gateway, whose own default was less, asks for all too.
+  const requests = expandGrants(options.request === undefined ? ["all"] : options.request.split(","));
   // The gateway is dialed through the relay either way; the code exchange runs on this device, so the gateway changes nothing.
   let invite: string;
   if (parts.length === 1 && parts[0]!.startsWith(INVITE_PREFIX)) invite = parts[0]!;
@@ -141,7 +142,7 @@ export async function pair(typed: string | readonly string[], options: GatewayOp
     catch (error) { process.exitCode = 3; throw error; }
   }
   if (!options.json) console.error("The gateway is pairing; confirm on the device that showed the code, after checking the gateway's fingerprint (cns gateway status).");
-  const answer = await call<{ paired: boolean; reason?: string; name?: string; fingerprint?: string; granted?: string[]; reachedBy?: string[] }>(options, "pair", { invite, ...options.name ? { name: options.name } : {}, ...requests ? { requests } : {} });
+  const answer = await call<{ paired: boolean; reason?: string; name?: string; fingerprint?: string; granted?: string[]; reachedBy?: string[] }>(options, "pair", { invite, ...options.name ? { name: options.name } : {}, requests });
   if (!answer.paired) { process.exitCode = 3; print(options, answer, () => `Not paired: ${answer.reason}`); return; }
   // A gateway from before 2.4.0 sends no reachedBy: its connectors reach only the devices they were approved for.
   const reached = answer.reachedBy?.length ? `\nConnectors approved for all devices reach it now: ${answer.reachedBy.join(", ")}. Revoke one with cns gateway revoke ID.` : "";

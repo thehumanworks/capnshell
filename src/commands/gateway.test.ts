@@ -6,7 +6,7 @@ import test, { afterEach, beforeEach } from "node:test";
 import { ensureIdentity } from "../identity.js";
 import { TOOL_NAMES } from "../mcp/server.js";
 import { CNS_VERSION } from "../version.js";
-import { approve, chooseTools, gatewayDrift, READ_TOOLS, status } from "./gateway.js";
+import { approve, chooseTools, gatewayDrift, pair, READ_TOOLS, status } from "./gateway.js";
 
 /** The tools a gateway deployed before the skill tools and list_secrets (2.3.0) can grant. */
 const OLD_TOOLS = ["list_peers", "run_command", "start_session", "send_keys", "read_screen", "list_sessions", "kill_session", "read_file", "write_file", "list_directory", "glob"];
@@ -18,9 +18,10 @@ interface Fake {
   root: string;
 }
 
-/** A gateway that answers as one deployed from some cns would, and records the approvals it gets. */
+/** A gateway that answers as one deployed from some cns would, and records the approvals and pairings it gets. */
 async function fakeGateway(t: test.TestContext, fake: Fake) {
   const approvals: Record<string, unknown>[] = [];
+  const pairings: Record<string, unknown>[] = [];
   const known = fake.build?.tools ?? OLD_TOOLS;
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -40,12 +41,16 @@ async function fakeGateway(t: test.TestContext, fake: Fake) {
           const devices = input.devices === "all" && fake.build?.version === CNS_VERSION ? "all" : ["key"];
           return Response.json({ consent: { code: input.code, clientName: "Claude", status: "approved", devices, tools } });
         }
+        case "/admin/pair": {
+          pairings.push(input);
+          return Response.json({ paired: true, name: "studio", fingerprint: "fp", granted: input.requests });
+        }
         default: return Response.json({ error: "Unknown action." }, { status: 404 });
       }
     },
   });
   t.after(() => server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}`, approvals };
+  return { url: `http://127.0.0.1:${server.port}`, approvals, pairings };
 }
 
 /** Runs a cns gateway command with this test's own identity, and returns what it printed. */
@@ -121,4 +126,13 @@ test("the tools an approval names, by what the gateway lists", () => {
   assert.deepEqual(chooseTools("glob, read_file", { tools: OLD_TOOLS }), { tools: ["glob", "read_file"], dropped: [] });
   assert.equal(gatewayDrift({ version: CNS_VERSION, tools: [...TOOL_NAMES] }), undefined);
   assert.match(gatewayDrift({ version: "99.0.0", tools: [...TOOL_NAMES, "new_tool"] })!, /newer than this cns/);
+});
+
+test("cns gateway pair asks for all unless --request says less, and names it even to a gateway whose own default is less", async (t) => {
+  const gateway = await fakeGateway(t, { root: `cns gateway ${CNS_VERSION}` });
+  const { out } = await capture(() => pair("cns1:invite", { url: gateway.url }));
+  assert.deepEqual(gateway.pairings[0]!.requests, ["shell", "files", "sessions:list", "sessions:create", "sessions:view", "sessions:control", "sessions:kill"]);
+  assert.match(out, /The gateway paired with studio \(fp\)\. It may use there: shell, files, sessions\./);
+  await capture(() => pair("cns1:invite", { url: gateway.url, request: "shell,files,sessions:create" }));
+  assert.deepEqual(gateway.pairings[1]!.requests, ["shell", "files", "sessions:create"]);
 });
