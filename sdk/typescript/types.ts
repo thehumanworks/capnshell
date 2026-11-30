@@ -327,6 +327,8 @@ export interface MeshTokenArgs {
 export interface MeshTokenFlags extends GlobalFlags {
   /** What other members may use on the bot: all, none, shell, files, sessions, or permissions (default: all) */
   allow?: string;
+  /** What the bot may use on this device, the admin: none, shell, files, sessions, all, or permissions (default: none). Not with --reusable: cns mesh allow NAME GRANTS here sets what sandboxes may use */
+  grant?: string;
   /** The most the bot may use on other members, whatever they allow */
   limit?: string;
   /** Show a short code to type on the bot's machine, with cns mesh join --code, instead of printing the token */
@@ -405,7 +407,7 @@ export interface MeshListArgs {
 }
 
 export interface MeshListFlags extends GlobalFlags {
-  /** Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit }] } per mesh */
+  /** Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit }] } per mesh; on the admin, allow is what the mesh's sandboxes may use there */
   json?: boolean;
 }
 

@@ -307,6 +307,9 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
         flag "-a --allow" help="What other members may use on the bot: all, none, shell, files, sessions, or permissions (default: all)" {
             arg "<grants>"
         }
+        flag "-g --grant" help="What the bot may use on this device, the admin: none, shell, files, sessions, all, or permissions (default: none). Not with --reusable: cns mesh allow NAME GRANTS here sets what sandboxes may use" {
+            arg "<grants>"
+        }
         flag "-l --limit" help="The most the bot may use on other members, whatever they allow" {
             arg "<grants>"
         }
@@ -349,6 +352,7 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
         arg "[words]…" help="With --code, the rest of a code typed as separate words" required=#false var=#true
     }
     cmd "allow" help="Set what every member of the mesh may use on this device; none takes it all away" {
+        long_help "Set what every member of the mesh may use on this device; none takes it all away\n\nOn the device that runs the mesh, it sets what the mesh's sandboxes (cns mesh token --reusable) may\nuse there, within each token's --limit; nothing until it is set. Members and bots reach that device\nthrough their pairings with it, which cns peer grant changes."
         flag "-S --state" help="Local daemon state file" {
             arg "<path>"
         }
@@ -369,7 +373,7 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
         arg "<name>"
     }
     cmd "list" help="List this device's meshes and their members" {
-        flag "-j --json" help="Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit }] } per mesh"
+        flag "-j --json" help="Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit }] } per mesh; on the admin, allow is what the mesh's sandboxes may use there"
         arg "[name]" required=#false
     }
     cmd "help" help="display help for command" hide=#true {

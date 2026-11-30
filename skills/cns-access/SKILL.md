@@ -140,12 +140,15 @@ studio $ cns mesh join home --via hub --allow files
 a token, written to a new private file on the admin:
 `(umask 077; set -C; cns mesh token home ci --allow none >ci.token)`. Move it securely, then
 run `cns up --token-file ci.token` on the runner. `cns mesh remove home ci --unpair` revokes it.
+A bot may use nothing on the admin unless the token was minted with `--grant GRANTS`, or the
+user runs `cns peer grant ci GRANTS` there.
 
 Sandboxes a script starts share one reusable token, each under its own name:
 `cns mesh token home sandbox --reusable --limit shell >sandbox.token` on the admin, then in each
 sandbox `CNS_TOKEN=... CNS_NAME=SANDBOX_ID cns up` (or the release's `install.sh` with the same
 variables). Members forget a sandbox an hour after it goes offline. `cns mesh remove home sandbox`
-revokes the token and every sandbox it made.
+revokes the token and every sandbox it made. Sandboxes may use nothing on the admin until
+`cns mesh allow home GRANTS` runs there.
 
 ## Claude connectors through the gateway
 

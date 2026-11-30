@@ -151,11 +151,12 @@ test("a mesh bot token makes a machine nobody sits at a member that others reach
   assert.equal((await mesh(hub, ["add", "home", "laptop"])).code, 0);
   assert.equal((await mesh(laptop, ["join", "home", "--via", "hub", "--allow", "shell"])).code, 0);
 
-  // Without --allow, members may use all on the bot; the token is alone on stdout.
-  const minted = await mesh(hub, ["token", "home", "ci"]);
+  // Without --allow, members may use all on the bot; --grant lets it use the admin. The token is alone on stdout.
+  const minted = await mesh(hub, ["token", "home", "ci", "--grant", "shell"]);
   assert.equal(minted.code, 0, minted.output);
   assert.match(minted.stdout, /^cnsbot1:[A-Za-z0-9_-]+\n$/);
   assert.match(minted.stderr, /Token for ci \(fingerprint [a-z2-7-]+\), a member of home \(version 3\)\. Members may use there: shell, files, sessions\./);
+  assert.match(minted.stderr, /It may use this device's shell \(--grant\); cns peer revoke ci takes that back\./);
   const token = minted.stdout.trim();
   // hub keeps the bot's public key only, and members learn of the bot from hub.
   assert.ok(!(await readFile(path.join(hub.dir, "peers", "ci"), "utf8")).includes(token.slice(20, 60)));
@@ -174,6 +175,11 @@ test("a mesh bot token makes a machine nobody sits at a member that others reach
   const back = await devices.cli(laptop, ["run", "ci", "--", "echo", "from laptop"]);
   assert.equal(back.code, 0, back.output);
   assert.equal(back.stdout, "from laptop\n");
+  // The bot uses the admin through its pairing there, which --grant gave shell.
+  const adminHere = (JSON.parse((await devices.cli(bot, ["peers", "--json"])).stdout) as Array<{ name: string; mesh: string | null }>).find((peer) => peer.mesh === null)!.name;
+  const onAdmin = await devices.cli(bot, ["run", adminHere, "--", "echo", "on the admin"]);
+  assert.equal(onAdmin.code, 0, onAdmin.output);
+  assert.equal(onAdmin.stdout, "on the admin\n");
 
   // The token works again on another new machine, and never on a device that is already one.
   const again = await devices.device("again", { CNS_TOKEN: token });
@@ -208,6 +214,9 @@ test("a mesh bot token makes a machine nobody sits at a member that others reach
   assert.equal((await devices.cli(hub, ["peer", "remove", "ci", "--state", hub.state])).code, 0);
   const replacement = await mesh(hub, ["token", "home", "ci", "--allow", "none"]);
   assert.equal(replacement.code, 0, replacement.stderr);
+  // Without --grant, the bot may use nothing on the admin.
+  assert.deepEqual(JSON.parse(await readFile(path.join(hub.dir, "peers", "ci"), "utf8")).grants.incoming, []);
+  assert.match(replacement.stderr, /It may use nothing on this device; cns peer grant ci GRANTS, or --grant when minting, changes that\./);
   const newKey = await keyOf();
   assert.notEqual(newKey, oldKey);
   const runner = await devices.device("replacement", { CNS_TOKEN: replacement.stdout.trim() });
