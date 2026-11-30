@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import sodium from "libsodium-wrappers-sumo";
 import { z } from "zod";
 import { fingerprint, publicKeyBytes, verify, withSeed, type Identity, type PublicKey } from "./identity.js";
-import type { MeshState } from "./mesh.js";
+import { inMesh, type MeshState } from "./mesh.js";
 import { peerNamePattern, secretFiles } from "./peer-files.js";
 import { publicKeySchema, revokedDevices } from "./peers.js";
 
@@ -81,10 +81,17 @@ export function secretId(record: Pick<SecretRecord, "mesh" | "admin" | "owner" |
 
 /** The gateway is no member here: it never sets, reads or carries a mesh's secrets. */
 const isMember = (state: MeshState, key: PublicKey) => state.list.members.some((member) => member.key === key && !member.gateway);
+/**
+ * A member, or a sandbox of the mesh (mesh.ts): this device itself as one, or one it admitted.
+ * Sandboxes read what is set for the whole mesh, as decided for them; they set nothing, carry
+ * nothing to members, and no secret is set for one alone.
+ */
+const isReader = (state: MeshState, key: PublicKey) =>
+  isMember(state, key) || (state.sandbox?.key === key && inMesh(state, key)) || (state.sandboxes?.has(key) ?? false);
 
-/** Whether `key` may read the record: a member of its mesh, and the member it is for or its owner when it names one. */
+/** Whether `key` may read the record: a member or sandbox of its mesh, and the member it is for or its owner when it names one. */
 export function mayRead(record: SecretRecord, state: MeshState, key: PublicKey): boolean {
-  return isMember(state, key) && (record.device === undefined || key === record.device || key === record.owner);
+  return isReader(state, key) && (record.device === undefined || key === record.device || key === record.owner);
 }
 
 /**
@@ -202,7 +209,8 @@ export function secretsFor(peer: PublicKey, identity: Identity, states: readonly
   const revoked = revokedDevices();
   // A device removed here gets no link (the daemon refuses it), and if it had one, it would get nothing.
   if (peer === identity.publicKey || revoked.has(fingerprint(peer))) return [];
-  const offered = heldSecrets(identity.publicKey, states).filter(({ record, state }) => !revoked.has(fingerprint(state.admin)) && mayRead(record, state, peer)).slice(0, MAX_OFFER);
+  // A sandbox carries nothing: members take secrets only from members (takeSecrets).
+  const offered = heldSecrets(identity.publicKey, states).filter(({ record, state }) => !revoked.has(fingerprint(state.admin)) && isMember(state, identity.publicKey) && mayRead(record, state, peer)).slice(0, MAX_OFFER);
   if (!offered.length) return [];
   const keys = boxKeys(identity);
   try {

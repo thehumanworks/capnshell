@@ -1,8 +1,8 @@
 import os from "node:os";
 import { errorMessage } from "../errors.js";
 import { ensureIdentity, fingerprint, loadIdentity, newKeyPair, type PublicKey } from "../identity.js";
-import { mintBotToken, startAsBot } from "../mesh-token.js";
-import { applyMeshes, endMesh, firstList, lastVersion, listMeshes, listsFor, MAX_MESHES, nextList, openLists, readMesh, removeMesh, signList, writeMesh, type Member, type MeshState } from "../mesh.js";
+import { mintBotToken, mintReusableToken, startAsBot } from "../mesh-token.js";
+import { applyMeshes, endMesh, firstList, FORGET_AFTER_MINUTES, lastVersion, listMeshes, listsFor, MAX_FORGET_AFTER_MINUTES, MAX_MESHES, MAX_TOKENS, nextList, TOKENS_SINCE, openLists, readMesh, removeMesh, signList, tokenOf, writeMesh, type Member, type MeshState, type TokenEntry } from "../mesh.js";
 import { meshFiles, peerNamePattern } from "../peer-files.js";
 import { DEFAULT_INVITE_MS, MAX_INVITE_MS, suggestedName } from "../pairing.js";
 import { botTokenForCode, hostCode, MAX_WRONG_CODES, PairingCodeError, parseCode } from "../pairing-code.js";
@@ -39,9 +39,11 @@ function adminOf(name: string, self: PublicKey): MeshState {
   return state;
 }
 
-/** What this device calls a mesh's admin. */
+/** What this device calls a mesh's admin: its pairing, or on a sandbox, the mesh's record of it. */
 export function adminName(state: MeshState): string {
-  return listPeers(() => {}).find((peer) => peer.publicKey === state.admin && peer.mesh === undefined)?.name ?? `the device with fingerprint ${fingerprint(state.admin)}`;
+  const peers = listPeers(() => {});
+  return (peers.find((peer) => peer.publicKey === state.admin && peer.mesh === undefined) ?? peers.find((peer) => peer.publicKey === state.admin && peer.mesh === state.name))?.name
+    ?? `the device with fingerprint ${fingerprint(state.admin)}`;
 }
 
 /** Refuse a new mesh where this device already has one by that name, or has as many as it may. */
@@ -113,10 +115,11 @@ export async function addMembers(name: string, devices: string[], options: State
   if (!live) console.log("Start this device's daemon so members get the new list: cns up.");
 }
 
-/** Refuse BOT as a new bot's name in `state`: a member, or a device saved here, has it. */
+/** Refuse BOT as a new bot's or token's name in `state`: a member, a token, or a device saved here, has it. */
 function checkBotName(state: MeshState, bot: string): void {
   if (!peerNamePattern.test(bot)) throw new Error("Names contain 1-64 letters, numbers, underscores or hyphens and start with a letter or number.");
   if (state.list.members.some((member) => member.name === bot)) throw new Error(`The mesh ${state.name} already lists a member named ${bot}. Choose another name, or check the existing member with cns mesh list ${state.name}.`);
+  if (state.list.tokens?.some((token) => token.name === bot)) throw new Error(`The mesh ${state.name} already lists a reusable token named ${bot}. Choose another name, or revoke it first: cns mesh remove ${state.name} ${bot}.`);
   const peer = getPeer(bot);
   if (peer) {
     const mesh = peer.mesh ?? listMeshes().find((state) => state.list.members.some((member) => member.key === peer.publicKey))?.name;
@@ -136,7 +139,9 @@ function checkBotName(state: MeshState, bot: string): void {
  * (pairing-code.ts). Nothing is saved here until a machine proves it knows the code, so a
  * code that expires or is typed wrong three times leaves the mesh as it was.
  */
-export async function botToken(name: string, bot: string, options: StateOption & { allow?: string; limit?: string; code?: boolean; expires?: string }): Promise<void> {
+export async function botToken(name: string, bot: string, options: StateOption & { allow?: string; limit?: string; code?: boolean; expires?: string; reusable?: boolean; forgetAfter?: string }): Promise<void> {
+  if (options.reusable) { await reusableToken(name, bot, options); return; }
+  if (options.forgetAfter !== undefined) throw new Error("--forget-after goes with --reusable: a bot made by a one-bot token is a member until it is removed.");
   const { identity } = ensureIdentity();
   const state = adminOf(name, identity.publicKey);
   const allow = grantsFrom(options.allow ?? "all");
@@ -227,13 +232,77 @@ export async function botToken(name: string, bot: string, options: StateOption &
   ].join("\n"));
 }
 
+/** Where members reach this device, as its running daemon advertises it; none without a daemon, when the relay finds it. */
+async function advertisedHere(options: StateOption): Promise<string[]> {
+  try {
+    const control = await connectControl(options.state);
+    try { return ((await control.remote.status()).addresses ?? []).slice(0, 16); } finally { control.close(); }
+  } catch { return []; }
+}
+
+/**
+ * `cns mesh token NAME TOKEN --reusable [--allow GRANTS]`: list a reusable token in the mesh and
+ * print it, once (docs/adr/0022-reusable-tokens.md); members may use all on each sandbox unless
+ * --allow says less. Any number of machines use it at once, each under its
+ * own name, as sandboxes the members admit when they dial them; nothing is saved here but the
+ * list, and the admin need not be online when they start.
+ */
+async function reusableToken(name: string, label: string, options: StateOption & { allow?: string; limit?: string; code?: boolean; expires?: string; forgetAfter?: string }): Promise<void> {
+  if (options.code || options.expires !== undefined) throw new Error("A reusable token is for scripts that start machines, so it is printed, not typed: run cns mesh token without --code, and keep the token as a secret.");
+  const { identity } = ensureIdentity();
+  const state = adminOf(name, identity.publicKey);
+  const allow = grantsFrom(options.allow ?? "all");
+  const limit = options.limit === undefined ? undefined : grantsFrom(options.limit);
+  const forget = options.forgetAfter === undefined ? undefined : Number(options.forgetAfter);
+  if (forget !== undefined && !(Number.isInteger(forget) && forget >= 1 && forget <= MAX_FORGET_AFTER_MINUTES)) throw new Error(`--forget-after takes whole minutes, from 1 to ${MAX_FORGET_AFTER_MINUTES} (a week).`);
+  checkBotName(state, label);
+  if ((state.list.tokens?.length ?? 0) >= MAX_TOKENS) throw new Error(`The mesh ${name} lists ${MAX_TOKENS} reusable tokens, as many as it may. Revoke one first: cns mesh remove ${name} TOKEN.`);
+  const keys = newKeyPair();
+  const entry: TokenEntry = { key: keys.publicKey, name: label, ...limit ? { limit } : {}, ...forget !== undefined ? { forget } : {} };
+  const list = nextList(state.list, (members) => members, Date.now(), (tokens) => [...tokens, entry]);
+  const signed = signList(list, identity);
+  const token = mintReusableToken(keys.privateKey, signed, await advertisedHere(options), allow);
+  writeMesh({ ...state, signed });
+  const live = await settle(options, identity.publicKey);
+  console.log(token);
+  console.error([
+    `Reusable token ${label} for the mesh ${name} (version ${list.version}). Members may use on each sandbox: ${describeGrants(allow)}${limit ? `; each may use at most ${describeGrants(limit)} on them` : ""}.`,
+    `Members forget a sandbox ${forget ?? FORGET_AFTER_MINUTES} minutes after its last link ends; it comes back when it dials again.`,
+    `Token length: ${token.length} characters. Anyone who has it can add machines to the mesh until you revoke it. This device keeps no copy: store it as a secret now.`,
+    `In each sandbox, with the token in CNS_TOKEN and only the name changing:`,
+    `  curl -fsSL https://github.com/thehumanworks/capnshell/releases/latest/download/install.sh | CNS_TOKEN="$CNS_TOKEN" CNS_NAME=SANDBOX_ID sh`,
+    `or, where cns is installed: CNS_TOKEN=<token> CNS_NAME=SANDBOX_ID cns up`,
+    `Members on a cns older than ${TOKENS_SINCE} cannot read this list and leave the mesh: upgrade them (cns upgrade --all), then run cns mesh join there again.`,
+    `To revoke the token and every sandbox it made: cns mesh remove ${name} ${label}.`,
+    ...live ? [] : ["Start this device's daemon so members get the new list: cns up."],
+  ].join("\n"));
+}
+
 /** `cns mesh remove NAME DEVICE... [--unpair]`: membership and direct pairing are separate. */
 export async function removeMembers(name: string, devices: string[], options: StateOption & { unpair?: boolean }): Promise<void> {
   const { identity } = ensureIdentity();
   const state = adminOf(name, identity.publicKey);
+  // A reusable token named here is revoked, and every sandbox it made with it.
+  const tokens = devices.flatMap((device) => state.list.tokens?.filter((token) => token.name === device) ?? []);
+  if (tokens.length) {
+    const others = devices.filter((device) => !tokens.some((token) => token.name === device));
+    if (others.length) throw new Error(`Revoke tokens on their own: cns mesh remove ${name} ${tokens.map((token) => token.name).join(" ")}, then remove ${others.join(", ")}.`);
+    const revoked = new Set(tokens.map((token) => token.key));
+    const list = nextList(state.list, (members) => members, Date.now(), (entries) => entries.filter((token) => !revoked.has(token.key)));
+    writeMesh({ ...state, signed: signList(list, identity) });
+    const live = await settle(options, identity.publicKey);
+    console.log(`Revoked the token${tokens.length === 1 ? "" : "s"} ${tokens.map((token) => token.name).join(", ")} of the mesh ${name} (version ${list.version}). Members drop every sandbox ${tokens.length === 1 ? "it" : "they"} made when they get this list, and admit no new one.`);
+    if (!live) console.log("Start this device's daemon so members get the new list: cns up.");
+    return;
+  }
   const keys = devices.map((device) => {
     const member = state.list.members.find((candidate) => candidate.name === device) ?? state.list.members.find((candidate) => candidate.key === getPeer(device)?.publicKey);
-    if (!member) throw new Error(`${device} is not in the mesh ${name}. cns mesh list ${name} shows its members.`);
+    if (!member) {
+      const sandbox = getPeer(device);
+      const token = sandbox?.sandbox && sandbox.mesh === name ? tokenOf(state.list, sandbox.sandbox.token) : undefined;
+      if (token) throw new Error(`${device} is a sandbox of the token ${token.name}, not a member of the mesh ${name}, and whoever has the token can start another. To shut out every sandbox of it: cns mesh remove ${name} ${token.name}. To forget this one here only: cns peer remove ${device}.`);
+      throw new Error(`${device} is not in the mesh ${name}. cns mesh list ${name} shows its members.`);
+    }
     if (member.key === identity.publicKey) throw new Error(`This device runs the mesh ${name}, so it stays in it. To end the mesh once the others are out, run: cns mesh delete ${name}.`);
     return member.key;
   });
@@ -388,7 +457,8 @@ export async function deleteMesh(name: string, options: StateOption): Promise<vo
 export function listMeshesCommand(name: string | undefined, options: { json?: boolean }): void {
   const { identity } = ensureIdentity();
   const states = name === undefined ? listMeshes() : [requireMesh(name)];
-  const here = new Map(listPeers(() => {}).map((peer) => [peer.publicKey, peer.name]));
+  const peers = listPeers(() => {});
+  const here = new Map(peers.map((peer) => [peer.publicKey, peer.name]));
   const revoked = revokedDevices();
   const rows = states.map((state) => ({
     name: state.name,
@@ -405,6 +475,13 @@ export function listMeshesCommand(name: string | undefined, options: { json?: bo
       // Removed here (cns peer remove): it gets no record here from this mesh, and lists it signs are not taken.
       revoked: revoked.has(fingerprint(member.key)),
     })),
+    tokens: (state.list.tokens ?? []).map((token) => ({ name: token.name, fingerprint: fingerprint(token.key), limit: token.limit ?? null, forgetAfterMinutes: token.forget ?? FORGET_AFTER_MINUTES })),
+    // This device, when it is a sandbox of the mesh: the name it gave itself and its token.
+    sandbox: state.sandbox?.key === identity.publicKey ? { name: state.sandbox.name, token: state.list.tokens?.find((token) => token.key === state.sandbox!.token)?.name ?? null } : null,
+    // The sandboxes this device admitted and has not forgotten, with when their last link here began or ended.
+    sandboxes: peers.filter((peer) => peer.mesh === state.name && peer.sandbox).map((peer) => ({
+      name: peer.name, fingerprint: peer.fingerprint, token: state.list.tokens?.find((token) => token.key === peer.sandbox!.token)?.name ?? null, seen: peer.sandbox!.seen,
+    })),
   }));
   if (options.json) { console.log(JSON.stringify(rows, null, 2)); return; }
   if (!rows.length) { console.error("This device is in no mesh. Start one with cns mesh create NAME, or join one with cns mesh join NAME --via DEVICE."); return; }
@@ -413,5 +490,10 @@ export function listMeshesCommand(name: string | undefined, options: { json?: bo
     for (const member of row.members) {
       console.log(`  ${member.name}${member.admin ? " (admin)" : member.gateway ? " (gateway)" : ""}${member.revoked ? " (revoked)" : ""}\t${member.fingerprint}${member.limit ? `\tlimited to ${describeGrants(member.limit)}` : ""}`);
     }
+    if (row.sandbox) console.log(`  this device, as the sandbox ${row.sandbox.name} of the token ${row.sandbox.token ?? "(revoked)"}`);
+    for (const token of row.tokens) {
+      console.log(`  token ${token.name}\t${token.fingerprint}\tforgets sandboxes ${token.forgetAfterMinutes} min offline${token.limit ? `\tlimited to ${describeGrants(token.limit)}` : ""}`);
+    }
+    for (const sandbox of row.sandboxes) console.log(`  sandbox ${sandbox.name} (token ${sandbox.token ?? "?"})\t${sandbox.fingerprint}\tlast seen ${sandbox.seen}`);
   }
 }

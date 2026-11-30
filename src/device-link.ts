@@ -1,6 +1,7 @@
 import type { RpcStub } from "capnweb";
 import { connectControl, type ControlConnection } from "./commands/daemon.js";
 import type { Identity } from "./identity.js";
+import { savedCertFor } from "./mesh.js";
 import { refuseRemoved } from "./peers.js";
 import { RefusingShell } from "./refusing-shell.js";
 import { builtInRelay } from "./relay-config.js";
@@ -51,7 +52,8 @@ export async function openDeviceLink(device: Device, identity: Identity, signal:
   signal.throwIfAborted();
   const addresses = dialAddresses(device, builtInRelay());
   let opened: Awaited<ReturnType<typeof connectFirst>>;
-  try { opened = await connectFirst(addresses, identity, { expect: device.publicKey, signal }); }
+  // A sandbox shows its certificate to the members of its mesh (mesh.ts), which may not have admitted it yet.
+  try { opened = await connectFirst(addresses, identity, { expect: device.publicKey, signal, cert: savedCertFor(device.publicKey) }); }
   catch (error) {
     // Only once the dial failed: a built-in relay deployed before what this cns needs says so, once per process.
     const hint = await hints(error, addresses, signal);

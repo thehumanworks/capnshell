@@ -280,7 +280,11 @@ test("every field of a record says what a cns that does not know it does with it
   // and a field a newer cns adds to a card can only be lost until the device says it again, as
   // lan itself can go stale. No field in it changes what a device may do.
   expect(PEER_FIELDS.record.lan).toBe("informational");
-  expect(objects(pairedPeerSchema, "record")).toEqual(["record", "record.grants", "record.lan"]);
+  // sandbox needs none either: a cns that does not know it takes the record for a member its
+  // mesh's list does not hold, and removes it, and a seen time that goes stale only keeps a
+  // sandbox longer, as its link would have.
+  expect(PEER_FIELDS.record.sandbox).toBe("informational");
+  expect(objects(pairedPeerSchema, "record")).toEqual(["record", "record.grants", "record.lan", "record.sandbox"]);
   // The walk itself finds objects behind wrappers and refuses what it cannot see into.
   expect(objects(z.object({ a: z.object({}).nullable().optional(), b: z.union([z.string(), z.array(z.object({}))]), c: z.string().pipe(z.string()) }), "x")).toEqual(["x", "x.a", "x.b"]);
   expect(() => objects(z.object({ m: z.map(z.string(), z.object({})) }), "x")).toThrow("x.m is a map schema");

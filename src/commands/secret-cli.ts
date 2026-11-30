@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import { errorMessage } from "../errors.js";
 import { ensureIdentity, type Identity, type PublicKey } from "../identity.js";
-import { listMeshes, readMesh, type MeshState } from "../mesh.js";
+import { inMesh, listMeshes, readMesh, type MeshState } from "../mesh.js";
 import { peerNamePattern } from "../peer-files.js";
 import { getPeer, listPeers } from "../peers.js";
 import { bash, powershell, powershellArgs } from "../platform.js";
@@ -25,7 +25,7 @@ async function setup(): Promise<Identity> {
 function memberOf(name: string, self: PublicKey): MeshState {
   const state = readMesh(name);
   if (!state) throw new Error(`This device has no mesh named ${name}. cns mesh list shows its meshes.`);
-  if (!state.list.members.some((member) => member.key === self)) throw new Error(`This device is no longer listed in the mesh ${name}. Ask its admin to add it again: cns mesh add ${name} DEVICE.`);
+  if (!inMesh(state, self)) throw new Error(`This device is no longer listed in the mesh ${name}. Ask its admin to add it again: cns mesh add ${name} DEVICE.`);
   return state;
 }
 
@@ -35,7 +35,9 @@ function checkName(name: string): void {
 
 /** The member `name` names: this device's name for a device, or the admin's name for a member, as cns mesh list shows. */
 function memberKey(state: MeshState, name: string): PublicKey {
-  const key = getPeer(name)?.publicKey ?? state.list.members.find((member) => member.name === name)?.key;
+  const peer = getPeer(name);
+  if (peer?.sandbox && peer.mesh === state.name) throw new Error(`${name} is a sandbox of the mesh ${state.name}: it reads only what is set for the whole mesh. Leave out --device, or use a mesh of its own.`);
+  const key = peer?.publicKey ?? state.list.members.find((member) => member.name === name)?.key;
   const member = state.list.members.find((candidate) => candidate.key === key);
   if (!member) throw new Error(`${name} is not a member of the mesh ${state.name}. cns mesh list ${state.name} shows its members.`);
   if (member.gateway) throw new Error(`${name} is the mesh's gateway, which takes no part in mesh secrets.`);
@@ -80,9 +82,9 @@ function refsOf(flag: string, values: readonly string[]): SecretRef[] {
   return refs;
 }
 
-/** Every mesh this device is in and is still listed in. */
+/** Every mesh this device is in and is still listed in, or a sandbox of (mesh.ts). */
 function memberMeshes(self: PublicKey): MeshState[] {
-  return listMeshes().filter((state) => state.list.members.some((member) => member.key === self));
+  return listMeshes().filter((state) => inMesh(state, self));
 }
 
 /** The meshes a command looks in: the one it names, else every mesh this device is in. */
@@ -217,7 +219,12 @@ async function share(options: StateOption): Promise<string | undefined> {
 
 /** The mesh a new secret goes to: the one named, else the only mesh this device is in. A guess here would hand the value to the wrong members. */
 function meshToSet(ref: SecretRef, self: PublicKey): MeshState {
-  const states = meshesFor(ref, self);
+  // A sandbox reads what members set for the whole mesh; nothing it set would reach them (secrets.ts).
+  const states = meshesFor(ref, self).filter((state) => {
+    if (state.sandbox?.key !== self) return true;
+    if (ref.mesh !== undefined) throw new Error(`This device is a sandbox of the mesh ${state.name}: it reads the secrets members set there, and sets none. Set ${ref.name} on a member.`);
+    return false;
+  });
   if (states.length === 1) return states[0]!;
   if (!states.length) throw new Error("This device is in no mesh, so there is nowhere to set a secret. cns mesh create NAME starts one.");
   const meshes = states.map((state) => state.name);

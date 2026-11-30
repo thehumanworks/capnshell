@@ -89,8 +89,8 @@ test("a list that names the gateway is of v 2, and members save it as a gateway 
   assert.equal(withGateway.v, 2);
   assert.deepEqual(openList(signList(withGateway, admin)), withGateway);
   // A v 1 list cannot name it, a v 2 list must, and the admin is never the gateway.
-  assert.throws(() => signList({ ...withGateway, v: 1 }, admin), /exactly when it is of v 2/);
-  assert.throws(() => signList({ ...plain, v: 2 }, admin), /exactly when it is of v 2/);
+  assert.throws(() => signList({ ...withGateway, v: 1 }, admin), /of v 2 exactly when it names a gateway/);
+  assert.throws(() => signList({ ...plain, v: 2 }, admin), /of v 2 exactly when it names a gateway/);
   assert.throws(() => nextList(plain, ([first, ...rest]) => [{ ...first!, gateway: true }, ...rest], NOW), /admin is not a gateway/);
   // Taking it out again makes the list v 1, which members on any cns read.
   assert.equal(nextList(withGateway, (members) => members.filter((entry) => !entry.gateway), NOW).v, 1);
