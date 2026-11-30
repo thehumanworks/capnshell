@@ -1,5 +1,6 @@
 import { fstatSync } from "node:fs";
 import { errorMessage, printable, strictlyPrintable } from "../errors.js";
+import { columns, paint } from "../color.js";
 import { localDay, localTime, type PeerConfig } from "../options.js";
 import { lateBy, MAX_OUTPUT_BYTES, outcome, type QueuedCommand, type QueueRequest } from "../queue.js";
 import { connectControl, type ControlConnection } from "./daemon.js";
@@ -74,8 +75,7 @@ export async function queueList(id: string | undefined, options: { state?: strin
   if (id !== undefined) { process.stdout.write(details(entries[0]!)); return; }
   if (!entries.length) { console.error("Nothing is queued. cns run DEVICE --when-online -- COMMAND queues a command for a device that is offline."); return; }
   const table = [["ID", "STATUS", "DEVICE", "WHEN", "COMMAND"], ...entries.map((entry) => [entry.id, outcome(entry), strictlyPrintable(entry.device), timing(entry), shown(entry.command)])];
-  const widths = table.reduce((max, row) => row.map((cell, index) => Math.max(cell.length, max[index] ?? 0)), [] as number[]);
-  console.log(table.map((row) => row.map((cell, index) => index === row.length - 1 ? cell : cell.padEnd(widths[index]!)).join("  ")).join("\n"));
+  console.log(columns(table, paint(process.stdout)));
 }
 
 /** One queued command: what, where and when, how it ended, then the output kept of each stream. */

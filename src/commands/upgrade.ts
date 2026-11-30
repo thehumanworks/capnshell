@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { authExitCode } from "../auth.js";
+import { paint, type Style } from "../color.js";
 import { errorMessage, printable, strictlyPrintable } from "../errors.js";
 import { explainDenial, getPeer, reachablePeers, resolvePeer, type PeerEntry } from "../peers.js";
 import { latestRelease } from "../releases.js";
@@ -227,6 +228,10 @@ export function reportLine(outcome: Outcome): string {
   // Devices chose much of it: each character shows as itself.
   return strictlyPrintable(`${line}${auto}`);
 }
+
+/** How each result shows on a terminal. */
+const TONES: Record<Outcome["result"], Style | undefined> = { upgraded: "green", current: "green", planned: undefined, skipped: "dim", manual: "yellow", failed: "red", unreachable: "red" };
+const say = (outcome: Outcome) => { const tone = TONES[outcome.result]; console.log(tone ? paint(process.stdout)[tone](reportLine(outcome)) : reportLine(outcome)); };
 
 /** As for cns peer remove --everywhere: 1 when a device did not answer or a step failed, else 4 when one is left for a person, else 0. */
 export function upgradeExitCode(outcomes: readonly Outcome[]): number {
@@ -532,7 +537,7 @@ export async function upgrade(name: string | undefined, options: { all?: boolean
   const peers = name === undefined ? reachablePeers() : [namedPeer(name)];
   if (!peers.length) { console.error("No paired devices. Run cns pair to pair with another device."); return 0; }
   const { devices, named, skipped } = fleet(peers);
-  for (const outcome of skipped) console.log(reportLine(outcome));
+  for (const outcome of skipped) say(outcome);
   if (!devices.length) return 0;
   let target: string;
   // Always asked: what cns peers learned may be a day old.
@@ -542,7 +547,7 @@ export async function upgrade(name: string | undefined, options: { all?: boolean
   const outcomes = await Promise.all(devices.map(async (device) => {
     const outcome = await upgradeDevice(device, target, reach, { dryRun: options.dryRun, endSessions: options.endSessions });
     // As soon as it is known: a device that is slow to answer holds up only its own line.
-    console.log(reportLine(outcome));
+    say(outcome);
     return outcome;
   }));
   if (compareVersions(CNS_VERSION, target) < 0) console.error(`This device runs cns ${CNS_VERSION}: upgrade it here too, then restart its daemon (cns status says how).`);

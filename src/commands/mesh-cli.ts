@@ -1,5 +1,6 @@
 import os from "node:os";
 import { errorMessage } from "../errors.js";
+import { paint } from "../color.js";
 import { ensureIdentity, fingerprint, loadIdentity, newKeyPair, type PublicKey } from "../identity.js";
 import { mintBotToken, mintReusableToken, startAsBot } from "../mesh-token.js";
 import { applyMeshes, endMesh, firstList, FORGET_AFTER_MINUTES, lastVersion, listMeshes, listsFor, MAX_FORGET_AFTER_MINUTES, MAX_MESHES, MAX_TOKENS, nextList, TOKENS_SINCE, openLists, readMesh, removeMesh, signList, tokenOf, writeMesh, type Member, type MeshState, type TokenEntry } from "../mesh.js";
@@ -79,7 +80,7 @@ export async function createMesh(name: string, options: StateOption): Promise<vo
   const list = firstList(name, { key: identity.publicKey, name: suggestedName(os.hostname()) }, Date.now(), lastVersion(name));
   writeMesh({ name, admin: identity.publicKey, allow: [], signed: signList(list, identity) });
   await settle(options, identity.publicKey);
-  console.log(`Created the mesh ${name}, run by this device. Add devices paired with this one: cns mesh add ${name} DEVICE.`);
+  console.log(`${paint(process.stdout).green(`Created the mesh ${name}`)}, run by this device. Add devices paired with this one: cns mesh add ${name} DEVICE.`);
 }
 
 /**
@@ -352,7 +353,7 @@ export async function joinMesh(name: string | undefined, options: StateOption & 
   await settle(options, identity.publicKey);
   const here = new Map(listPeers(() => {}).map((peer) => [peer.publicKey, peer.name]));
   const others = found.list.members.filter((member) => member.key !== identity.publicKey && member.key !== expect.publicKey).map((member) => here.get(member.key) ?? member.name);
-  console.log(`Joined the mesh ${name}, run by ${options.via}. Other members: ${others.length ? others.join(", ") : "none yet"}.`);
+  console.log(`${paint(process.stdout).green(`Joined the mesh ${name}`)}, run by ${options.via}. Other members: ${others.length ? others.join(", ") : "none yet"}.`);
   console.log(`Members may use here: ${describeGrants(allow)}.${allow.length ? "" : ` To let them, run: cns mesh allow ${name} shell (or files, sessions, all).`}`);
 }
 
@@ -385,7 +386,7 @@ async function joinByCode(name: string | undefined, options: { via?: string; all
   const here = new Map(listPeers(() => {}).map((peer) => [peer.publicKey, peer.name]));
   const admin = here.get(list.admin) ?? "the admin";
   const others = list.members.filter((member) => member.key !== keys.publicKey && member.key !== list.admin).map((member) => here.get(member.key) ?? member.name);
-  console.log(`Joined the mesh ${list.mesh} as ${self.name} (fingerprint ${fingerprint(keys.publicKey)}), run by ${admin}. Other members: ${others.length ? others.join(", ") : "none yet"}.`);
+  console.log(`${paint(process.stdout).green(`Joined the mesh ${list.mesh}`)} as ${self.name} (fingerprint ${fingerprint(keys.publicKey)}), run by ${admin}. Other members: ${others.length ? others.join(", ") : "none yet"}.`);
   console.log(`Members may use here: ${describeGrants(token.allow)}, as the admin chose; cns mesh allow ${list.mesh} GRANTS changes it.`);
   console.log("Start it so members reach it: cns up.");
 }
@@ -401,7 +402,7 @@ export async function allowMembers(name: string, words: string[], options: State
   console.log(`Members of the mesh ${name} may use here: ${describeGrants(allow)}.`);
   // Allowed all the same: the person may have checked the list already.
   if (allow.length && revokedDevices().has(fingerprint(state.admin))) {
-    console.error(`Warning: ${adminName(state)}, which runs the mesh ${name}, was removed from this device (cns peer remove), so its last list stays here, and that list may name devices whoever has its key added. Check that cns mesh list ${name} shows no device you do not know; to end the mesh here instead: cns mesh leave ${name}.`);
+    console.error(`${paint(process.stderr).yellow("Warning:")} ${adminName(state)}, which runs the mesh ${name}, was removed from this device (cns peer remove), so its last list stays here, and that list may name devices whoever has its key added. Check that cns mesh list ${name} shows no device you do not know; to end the mesh here instead: cns mesh leave ${name}.`);
   }
 }
 

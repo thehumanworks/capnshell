@@ -1,3 +1,4 @@
+import { paint } from "../color.js";
 import { openDeviceLink } from "../device-link.js";
 import { everywhereExitCode, formatEverywhere, listEverywhere, notesEverywhere } from "../fleet-sessions.js";
 import { ensureIdentity } from "../identity.js";
@@ -30,7 +31,7 @@ export async function sessionsEverywhere({ json = false }: { json?: boolean } = 
   });
   if (json) process.stdout.write(JSON.stringify(results, null, 2) + "\n");
   else {
-    const table = formatEverywhere(results);
+    const table = formatEverywhere(results, paint(process.stdout));
     if (table) process.stdout.write(table + "\n");
     for (const note of notesEverywhere(results)) process.stderr.write(`cns: ${note}\n`);
   }

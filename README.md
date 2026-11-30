@@ -248,6 +248,8 @@ cns run studio --cwd /tmp --timeout 10000 -- 'pwd; ls -la'
 
 ### Output and execution behavior
 
+On a terminal, `cns` prints errors in red, warnings in yellow, results that succeeded in green, and the headers of help and tables in bold. A pipe or a file gets plain text, and so do `--json`, `--usage-spec` and the output of remote commands, which `cns` passes on unchanged. `NO_COLOR=1` turns color off; `FORCE_COLOR=1` turns it on even in a pipe, and `FORCE_COLOR=0` turns it off. Windows Terminal and the Windows 10 and 11 console show it as other terminals do.
+
 `run` streams remote stdout and stderr to the corresponding local streams as they are produced, byte for byte, without prompts or added newlines, and propagates the exit status. A timeout exits with status 124. When the local reader goes away, as with `| head`, the remote command is killed and `run` exits with 141, as a local command ends on SIGPIPE.
 
 Every command starts a fresh noninteractive shell. Shell variables and standalone `cd` commands do not persist; use `:cwd` or combine operations in one command. For interactive programs, editors and TUIs, use [`shell`](#interactive-terminals-pty).

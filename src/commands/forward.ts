@@ -1,6 +1,7 @@
 import type { RpcStub } from "capnweb";
 import { AuthError } from "../auth.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
+import { columns, paint } from "../color.js";
 import { portSchema, type PortForward } from "../forward.js";
 import type { KeepRequest, KeepResult, KeptForward } from "../kept-forwards.js";
 import { allowHint, resolvePeer } from "../peers.js";
@@ -148,8 +149,7 @@ export async function listKept(options: { json?: boolean; state?: string }): Pro
   if (options.json) { console.log(JSON.stringify(forwards, null, 2)); return 0; }
   if (!forwards.length) { console.error("No forward is kept here. cns forward DEVICE PORT --keep keeps one."); return 0; }
   const table = [["DEVICE", "PORT", "LOCAL", "STATE"], ...forwards.map((each) => [strictlyPrintable(each.device), String(each.port), `127.0.0.1:${each.local}`, strictlyPrintable(keptState(each))])];
-  const widths = table.reduce((max, row) => row.map((cell, index) => Math.max(cell.length, max[index] ?? 0)), [] as number[]);
-  console.log(table.map((row) => row.map((cell, index) => index === row.length - 1 ? cell : cell.padEnd(widths[index]!)).join("  ")).join("\n"));
+  console.log(columns(table, paint(process.stdout)));
   return 0;
 }
 
