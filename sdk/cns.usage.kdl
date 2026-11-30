@@ -303,7 +303,7 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
         arg "<devices>…" var=#true var_min=1
     }
     cmd "token" help="Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT" {
-        long_help "Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT\n\nThe token goes to stdout, once; store it as a secret. On the bot's machine, set CNS_TOKEN to it:\nany cns command there first makes the machine the bot, and CNS_TOKEN=... cns up runs it as a member\nthe others reach. For a mounted secret, use cns up --token-file PATH instead of CNS_TOKEN.\nThe token works again on a new machine, one machine at a time. To revoke it\nand free its name on this device: cns mesh remove NAME BOT --unpair.\n\nTo type it by hand instead, on a machine with no other way in:\nOn this device:       cns mesh token home box --allow shell --code   (shows a code and waits)\nOn the bot's machine: cns mesh join --code 42-orbit-canyon-velvet, then cns up\nThe code works once, through the relay, like a pairing code. Three wrong tries end it, and\nnothing is added to the mesh until the right code is typed."
+        long_help "Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT\n\nThe token goes to stdout, once; store it as a secret. On the bot's machine, set CNS_TOKEN to it:\nany cns command there first makes the machine the bot, and CNS_TOKEN=... cns up runs it as a member\nthe others reach. For a mounted secret, use cns up --token-file PATH instead of CNS_TOKEN.\nThe token works again on a new machine, one machine at a time. To revoke it\nand free its name on this device: cns mesh remove NAME BOT --unpair.\n\nTo type it by hand instead, on a machine with no other way in:\nOn this device:       cns mesh token home box --allow shell --code   (shows a code and waits)\nOn the bot's machine: cns mesh join --code 42-orbit-canyon-velvet, then cns up\nThe code works once, through the relay, like a pairing code. Three wrong tries end it, and\nnothing is added to the mesh until the right code is typed.\n\nFor sandboxes and other machines a script starts, --reusable makes one token for all of them:\nOn this device:  cns mesh token home sandbox --reusable\nIn each sandbox: CNS_TOKEN=<token> CNS_NAME=SANDBOX_ID cns up\nEach makes its own key and joins under its own name, while this device may be off. Members forget\none after 60 minutes offline (--forget-after); it comes back when it starts again. Members on an\nolder cns leave the mesh, so upgrade them first. To revoke the token and its sandboxes:\ncns mesh remove home sandbox."
         flag "-a --allow" help="What other members may use on the bot: all, none, shell, files, sessions, or permissions (default: all)" {
             arg "<grants>"
         }
@@ -312,6 +312,10 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
         }
         flag "-c --code" help="Show a short code to type on the bot's machine, with cns mesh join --code, instead of printing the token"
         flag "-e --expires" help="With --code: how long the code stays valid (default: 5)" {
+            arg "<minutes>"
+        }
+        flag "-r --reusable" help="A token any number of machines use at once, each under its own name (CNS_NAME), such as sandboxes; BOT names the token"
+        flag "-F --forget-after" help="With --reusable: how long members keep a sandbox after its last link ends (default: 60)" {
             arg "<minutes>"
         }
         flag "-S --state" help="Local daemon state file" {

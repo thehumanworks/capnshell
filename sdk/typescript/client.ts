@@ -812,6 +812,8 @@ export class MeshToken {
     if (flags.limit !== undefined) { result.push("--limit", String(flags.limit)); }
     if (flags.code) { result.push("--code"); }
     if (flags.expires !== undefined) { result.push("--expires", String(flags.expires)); }
+    if (flags.reusable) { result.push("--reusable"); }
+    if (flags.forgetAfter !== undefined) { result.push("--forget-after", String(flags.forgetAfter)); }
     if (flags.state !== undefined) { result.push("--state", String(flags.state)); }
     return result;
   }

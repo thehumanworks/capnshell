@@ -179,7 +179,7 @@ const knownFeatures: ReadonlySet<string> = new Set<string>(FEATURES);
  */
 type FieldKind = "base" | "informational" | Feature;
 export const PEER_FIELDS = {
-  record: { version: "base", needs: "base", publicKey: "base", addresses: "base", pairedAt: "base", grants: "base", mesh: "base", gateway: "informational", lan: "informational" },
+  record: { version: "base", needs: "base", publicKey: "base", addresses: "base", pairedAt: "base", grants: "base", mesh: "base", gateway: "informational", lan: "informational", sandbox: "informational" },
   grants: { incoming: "base", outgoing: "base" },
 } as const satisfies { record: Record<keyof PairedPeer, FieldKind>; grants: Record<keyof PairedPeer["grants"], FieldKind> };
 
@@ -228,6 +228,13 @@ export const pairedPeerSchema = z.object({
    * refused, so that it never makes the record unreadable.
    */
   lan: lanSchema.optional().catch(undefined),
+  /**
+   * Set on a mesh's record of a sandbox this device admitted (mesh.ts admitSandbox): the token
+   * it joined with, and when its last link here began or ended, after which it is forgotten.
+   * Informational: a cns that ignores it takes the record for a member the list does not hold,
+   * and removes it, which only narrows. A value this cns cannot read is dropped the same way.
+   */
+  sandbox: z.strictObject({ token: publicKeySchema, seen: z.iso.datetime() }).optional().catch(undefined),
 });
 export type PairedPeer = z.infer<typeof pairedPeerSchema>;
 

@@ -14,12 +14,13 @@ import type { DaemonConfig, PeerConfig } from "../options.js";
 import { RefusingShell } from "../refusing-shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
 import { closeSocket, forkShell, openSocket } from "../connect.js";
-import { AuthError, authExitCode, type Refusal } from "../auth.js";
+import { AuthError, authExitCode, type Refusal, type SignedCert } from "../auth.js";
 import { ensureIdentity, fingerprint, type Identity, type PublicKey } from "../identity.js";
 import { GrantedShell, type GrantHolder } from "../granted-shell.js";
 import { createInvite, decisionSchema, PairingApi, suggestedName } from "../pairing.js";
 import { InviteBook } from "../invites.js";
 import { advertisedSchema, describeGrants, explainDenial, findPairedPeer, getPeer, heldGrantsSchema, isRevoked, lanSchema, learnAddresses, listPeers, revokedDevices, savePairedPeer, updatePairedPeer, type LanCard, type PeerEntry } from "../peers.js";
+import { removePeerFile } from "../peer-files.js";
 import { lanCards } from "../wake.js";
 import { listeningAddresses } from "../addresses.js";
 import { serveControl, type PairingController } from "./daemon-server.js";
@@ -32,7 +33,7 @@ import { findMise } from "../runtime.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { afterDialFailure, dialTurn, keepsOutbound, onDialed, onInbound, redialDelay, settledAt, worthDialing } from "../link-rules.js";
 import { isRegistered, RELAY_PING_MS, startRegistration, stepRegistration, type Registration, type RegistrationEffect, type RegistrationEvent } from "../relay-registration.js";
-import { applyMeshes, droppedBy, listMeshes, listsFor, newerLists, removeMesh, writeMesh, type SignedList } from "../mesh.js";
+import { admitSandbox, applyMeshes, droppedBy, inMesh, listMeshes, listsFor, newerLists, removeMesh, savedCertFor, savedRecords, staleSandboxes, tokenOf, withSandboxes, writeMesh, type MeshState, type SignedList } from "../mesh.js";
 import { secretsFor, takeSecrets, type SecretCopy } from "../secrets.js";
 import { secretsHere } from "./secret-cli.js";
 import { auditLog } from "../audit.js";
@@ -84,6 +85,8 @@ interface Session {
 }
 /** Dialers the relay announced that the daemon is answering at once; more are ignored. */
 const MAX_RELAY_ANSWERS = 32;
+/** How long a daemon waits for a revoked sandbox to take the list that revokes it before it ends its links. */
+const FAREWELL_MS = 2000;
 
 /**
  * Run the paired daemon, or one command on a paired device: the same link machinery, the
@@ -95,6 +98,8 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
   const command = config.role !== "daemon" ? config : undefined;
   const sessions = new Map<string, Session>();
   const announce = (message: string) => { if (daemon) console.log(message); };
+  /** When this daemon started: it counts a sandbox's time offline from then at the earliest (staleSandboxes). */
+  const startedAt = Date.now();
   // Named PTY sessions outlive the connection that started them. The daemon's run in holder
   // processes of their own, which outlive it too (held-sessions.ts); on Windows, or where their
   // sockets' paths would be too long, they live here.
@@ -245,6 +250,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     // Commands that borrowed the link lose it as they would their own connection.
     for (const lost of [...session.borrowers]) lost();
     session.borrowers.clear();
+    if (session.peer && session.info && daemon) touchSandbox(session.peer.publicKey);
     if (!stopping) announce(`Disconnected from ${describe(session)}.`);
   }
 
@@ -375,6 +381,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
         if (!sessions.has(id) || stopping) return;
         clearTimeout(session.timer);
         announce(`Connected to ${describe(session)} [${session.info.platform} / ${session.info.shell}, ${describeVersion(session.info.version)}].`);
+        if (session.peer) touchSandbox(session.peer.publicKey);
         if (session.peer?.daemon) {
           void learnFromPeer(session);
           void exchangeMeshes(session).then(() => exchangeSecrets(session));
@@ -447,12 +454,12 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     const newer = newerLists(states, offered, revokedDevices());
     const dropped = droppedBy(from, identity.publicKey, states, offered);
     for (const state of newer) {
-      if (state.list.members.some((member) => member.key === identity.publicKey)) {
+      if (inMesh(state, identity.publicKey)) {
         writeMesh(state);
         announce(`The mesh ${state.name} has a new member list, version ${state.list.version}.`);
       } else {
         removeMesh(state.name);
-        announce(`The mesh ${state.name}'s admin removed this device from it; left the mesh.`);
+        announce(state.sandbox ? `The mesh ${state.name} no longer lists the token this device joined with; left the mesh.` : `The mesh ${state.name}'s admin removed this device from it; left the mesh.`);
       }
     }
     for (const name of dropped) {
@@ -460,7 +467,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       announce(`The admin of the mesh ${name} no longer lists this device; left the mesh.`);
     }
     if (newer.length || dropped.length) meshesChanged();
-    return listsFor(from, listMeshes());
+    return listsFor(from, listMeshes(), listPeers(() => {}));
   }
 
   /**
@@ -469,6 +476,38 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
    * members are dialed, and every linked device is offered the lists it is in.
    */
   function meshesChanged() {
+    // A sandbox whose token a list here no longer holds is linked to no admin that could tell it
+    // so (droppedBy): offer it that list first, which it takes and then leaves the mesh, rather
+    // than dial members that refuse it from now on. Its links end at most FAREWELL_MS later.
+    const states = listMeshes();
+    const leaving = [...sessions.values()].filter((session) => session.peer?.daemon && session.info && revokedSandbox(session.peer.publicKey, states));
+    if (!leaving.length) { applyMeshesHere(); return; }
+    void Promise.all(leaving.map((session) => farewell(session, states))).finally(applyMeshesHere);
+  }
+
+  /** Whether `publicKey` is a sandbox saved here whose mesh, or token, is gone. */
+  function revokedSandbox(publicKey: PublicKey, states: readonly MeshState[]): boolean {
+    const entry = findPairedPeer(publicKey);
+    if (!entry?.sandbox) return false;
+    const state = states.find((candidate) => candidate.name === entry.mesh);
+    return !state || !inMesh(state, identity.publicKey) || !tokenOf(state.list, entry.sandbox.token);
+  }
+
+  /** Offer a revoked sandbox the list that no longer holds its token, giving up after FAREWELL_MS. */
+  async function farewell(session: Session, states: readonly MeshState[]) {
+    const entry = findPairedPeer(session.peer!.publicKey);
+    const state = states.find((candidate) => candidate.name === entry?.mesh);
+    if (!state) return;
+    const remote = session.remote as unknown as RpcStub<{ meshes(offered: unknown): unknown[] }>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { await Promise.race([remote.meshes([state.signed]), new Promise((resolve) => { timer = setTimeout(resolve, FAREWELL_MS); })]); }
+    catch { /* It left, or runs a cns that does not answer: its link ends all the same. */ }
+    finally { clearTimeout(timer); }
+  }
+
+  /** Bring the records in line with the meshes saved here, and act on what changed (meshesChanged). */
+  function applyMeshesHere() {
+    if (stopping) return;
     const plan = applyMeshes(identity.publicKey);
     for (const { publicKey } of plan.remove) forget(publicKey);
     for (const { name } of plan.update) void pairing?.refresh(name);
@@ -495,7 +534,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     const remote = session.remote as unknown as RpcStub<{ meshes(offered: unknown): unknown[] }>;
     let answer: unknown;
     try {
-      const offered = listsFor(peer.publicKey, listMeshes());
+      const offered = listsFor(peer.publicKey, listMeshes(), listPeers(() => {}));
       try { answer = await remote.meshes(offered); } catch { return; }
       if (!sessions.has(session.id) || stopping) return;
       meshesFrom(peer.publicKey, answer);
@@ -511,7 +550,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
    */
   function takeSecretsFrom(from: PublicKey, offered: unknown): void {
     if (!daemon || stopping) return;
-    const kept = takeSecrets(from, identity, listMeshes(), offered);
+    const kept = takeSecrets(from, identity, meshStates(), offered);
     if (!kept.length) return;
     announce(`Mesh secrets updated: ${kept.map((record) => `${record.mesh}/${record.name}${record.value ? "" : " (removed)"}`).join(", ")}.`);
     for (const session of sessions.values()) if (session.peer?.daemon && session.info && session.peer.publicKey !== from) void exchangeSecrets(session);
@@ -522,7 +561,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     try {
       if (!daemon || stopping) return [];
       takeSecretsFrom(from, offered);
-      return secretsFor(from, identity, listMeshes());
+      return secretsFor(from, identity, meshStates());
     } catch (error) {
       announce(`Mesh secrets: ${errorMessage(error)}`);
       throw new Error("The device could not take or offer its mesh secrets.");
@@ -535,7 +574,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     const remote = session.remote as unknown as RpcStub<{ secrets(offered: unknown): unknown[] }>;
     let answer: unknown;
     try {
-      const offered = secretsFor(peer.publicKey, identity, listMeshes());
+      const offered = secretsFor(peer.publicKey, identity, meshStates());
       try { answer = await remote.secrets(offered); } catch { return; }
       if (!sessions.has(session.id) || stopping) return;
       takeSecretsFrom(peer.publicKey, answer);
@@ -544,11 +583,62 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     }
   }
 
-  /** The responder's view of who may connect: paired devices, and devices that hold a live invite, which may pair a removed one again. */
-  function authorize(peer: PublicKey, invite?: { id: string }): Refusal | undefined {
+  /** The meshes saved here, with the sandboxes this device admitted, for who may read their secrets. */
+  const meshStates = () => withSandboxes(listMeshes(), listPeers(() => {}));
+
+  /**
+   * The responder's view of who may connect: paired devices, devices that hold a live invite,
+   * which may pair a removed one again, and a sandbox of a mesh this device is in that shows its
+   * certificate (admitSandbox), which is saved as a record of that mesh first.
+   */
+  function authorize(peer: PublicKey, invite?: { id: string }, cert?: SignedCert): Refusal | undefined {
     if (invite) return undefined;
     if (pairedHere(peer)) return undefined;
+    if (cert && daemon && !stopping) return admit(peer, cert);
     return { code: "not-paired", reason: "Not paired with this device. Run cns pair on it and type the code it shows here with cns pair CODE." };
+  }
+
+  /** Save a sandbox that showed its certificate, if admitSandbox lets it in; else the reason it does not. */
+  function admit(peer: PublicKey, cert: SignedCert): Refusal | undefined {
+    try {
+      const decision = admitSandbox({ self: identity.publicKey, peer, cert, states: listMeshes(), ...savedRecords(), revoked: revokedDevices(), online: (key) => !!linkTo(key), now: Date.now() });
+      if ("refuse" in decision) { refused(`Refused a sandbox (${fingerprint(peer)}): ${decision.refuse}`); return decision.refuse; }
+      if (decision.replace) {
+        removePeerFile(decision.replace.name);
+        forget(decision.replace.publicKey);
+      }
+      savePairedPeer(decision.name, decision.record);
+      announce(`Admitted ${decision.name} (${fingerprint(peer)}), a sandbox of the mesh ${decision.record.mesh}${decision.replace ? `, in place of the one that had its name` : ""}. It may use here: ${describeGrants(decision.record.grants.incoming)}.`);
+      return undefined;
+    } catch (error) {
+      announce(`Sandbox ${fingerprint(peer)}: ${errorMessage(error)}`);
+      return "This device could not save the sandbox.";
+    }
+  }
+
+  /** Note that a link to a sandbox began or ended now: it is forgotten that long after its last link (staleSandboxes). */
+  function touchSandbox(publicKey: PublicKey) {
+    try {
+      const entry = findPairedPeer(publicKey);
+      if (!entry?.sandbox) return;
+      const seen = new Date().toISOString();
+      updatePairedPeer(entry.name, (current) => current.publicKey === publicKey && current.sandbox ? { ...current, sandbox: { ...current.sandbox, seen } } : current);
+    } catch (error) { announce(`${publicKey}: could not note when it was last seen: ${errorMessage(error)}`); }
+  }
+
+  /** Forget the sandboxes that have been away longer than their token allows; they come back when they dial again. */
+  function forgetStaleSandboxes() {
+    if (stopping) return;
+    try {
+      const stale = staleSandboxes(listPeers(() => {}), listMeshes(), (key) => !!linkTo(key), Date.now(), startedAt);
+      for (const { name, publicKey } of stale) {
+        // Found by key again, so a name that now holds another device is left alone.
+        if (getPeer(name)?.publicKey !== publicKey) continue;
+        removePeerFile(name);
+        forget(publicKey);
+      }
+      if (stale.length) announce(`Forgot sandboxes offline too long: ${stale.map(({ name }) => name).join(", ")}.`);
+    } catch (error) { announce(`Sandboxes: ${errorMessage(error)}`); }
   }
   const secretFor = (id: string) => invites.secretFor(id);
   /** What an invited device gets instead of a shell: one chance to propose a pairing. */
@@ -655,7 +745,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       let channel: SecureChannel;
       let url: string;
       try {
-        ({ channel, url } = await connectFirst(turn.addresses, identity, { expect: current.publicKey, mode: "daemon", signal: cancelled.signal }));
+        ({ channel, url } = await connectFirst(turn.addresses, identity, { expect: current.publicKey, mode: "daemon", signal: cancelled.signal, cert: savedCertFor(current.publicKey) }));
       } catch (error) {
         // Refused, not only unanswered: kept for cns forward --list, which cleans it.
         if (error instanceof AuthError && error.code !== "protocol" && error.code !== "closed") dialRefusals.set(current.publicKey, errorMessage(error));
@@ -879,6 +969,10 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       try { forwards!.start(); } catch (error) { announce(`Kept forwards: ${errorMessage(error)}`); }
       if (relay) registerAtRelay(relay);
       for (const entry of listPeers()) dial(entry.name);
+      // Sandboxes away longer than their token allows are forgotten, counting from now; checked each minute.
+      const forgetting = setInterval(forgetStaleSandboxes, 60_000);
+      forgetting.unref?.();
+      cancelled.signal.addEventListener("abort", () => clearInterval(forgetting), { once: true });
       // cns upgrade --auto: it reads its setting at each look at the clock, and does nothing while it is off.
       try {
         const { AutoUpgrader } = await import("../auto-upgrade.js");

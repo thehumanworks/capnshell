@@ -13,8 +13,12 @@ import { publicKeyBytes, verify, type Identity, type PublicKey } from "./identit
  * (`kx`, libsodium crypto_kx) give the session keys that secure.ts encrypts the
  * connection with; signing them binds those keys to the authenticated identities.
  *
+ * A sandbox that joined a mesh with a reusable token (mesh.ts) shows its certificate in its
+ * hello, `cert`, so that a member that has never seen its key can admit it. The certificate
+ * is bound into what both signatures cover, so it cannot be swapped in flight either.
+ *
  * Wire: four JSON text messages, then secure.ts takes over the connection.
- *   initiator -> { t: "hello", v: 2, key, nonce, kx, invite?, mode? }   mode: "daemon" for a standing link between daemons
+ *   initiator -> { t: "hello", v: 2, key, nonce, kx, invite?, mode?, cert? }   mode: "daemon" for a standing link between daemons
  *   responder -> { t: "hello", v: 2, key, nonce, kx, sig }      or { t: "refused", code, reason }
  *   initiator -> { t: "auth", sig, proof? }
  *   responder -> { t: "ok" }                                     or { t: "refused", code, reason }
@@ -29,7 +33,13 @@ const signatureSchema = z.string().regex(base64url).refine((value) => Buffer.fro
 const inviteIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const modeSchema = z.enum(["daemon", "client"]);
 export type LinkMode = z.infer<typeof modeSchema>;
-const helloSchema = z.strictObject({ t: z.literal("hello"), v: z.literal(AUTH_VERSION), key: keySchema, nonce: nonceSchema, kx: keySchema, invite: inviteIdSchema.optional(), mode: modeSchema.optional(), sig: signatureSchema.optional() });
+/**
+ * A sandbox's certificate as it travels: the JSON text its token signed, and that signature
+ * (mesh.ts checks both). Its size keeps a hello well under MAX_HANDSHAKE_MESSAGE_BYTES.
+ */
+export const signedCertSchema = z.strictObject({ text: z.string().max(1024), sig: z.string().regex(/^[A-Za-z0-9_-]{86}$/) });
+export type SignedCert = z.infer<typeof signedCertSchema>;
+const helloSchema = z.strictObject({ t: z.literal("hello"), v: z.literal(AUTH_VERSION), key: keySchema, nonce: nonceSchema, kx: keySchema, invite: inviteIdSchema.optional(), mode: modeSchema.optional(), cert: signedCertSchema.optional(), sig: signatureSchema.optional() });
 const authSchema = z.strictObject({ t: z.literal("auth"), sig: signatureSchema, proof: z.string().regex(base64url).optional() });
 const codeSchema = z.enum(["protocol", "identity-changed", "refused", "not-paired", "invalid-proof", "closed"]);
 const refusedSchema = z.strictObject({ t: z.literal("refused"), code: codeSchema, reason: z.string().max(512) });
@@ -65,9 +75,10 @@ export interface ResponderOptions {
   /**
    * Decide whether an authenticated device may connect. Return nothing to accept,
    * or the reason to refuse. `invite`, when present, has been checked: the initiator
-   * knew the secret of the invite with that id, as `secretFor` returned it.
+   * knew the secret of the invite with that id, as `secretFor` returned it. `cert` is the
+   * certificate a sandbox showed, not checked here: only its shape is (mesh.ts checks it).
    */
-  authorize(peer: PublicKey, invite?: { id: string }): Promise<Refusal | undefined> | Refusal | undefined;
+  authorize(peer: PublicKey, invite?: { id: string }, cert?: SignedCert): Promise<Refusal | undefined> | Refusal | undefined;
   /** The secret of a pending invite, so its proof can be checked; undefined for an unknown invite. */
   secretFor?(id: string): Uint8Array | undefined;
 }
@@ -78,6 +89,8 @@ export interface InitiatorOptions {
   invite?: { id: string; secret: Uint8Array };
   /** "daemon" for a standing link between two daemons, which they deduplicate; "client" (the default) for one command's connection. */
   mode?: LinkMode;
+  /** This device's certificate as a sandbox of a mesh the other device is in (mesh.ts certFor), shown in the hello. */
+  cert?: SignedCert;
 }
 
 export interface Step {
@@ -95,14 +108,17 @@ export const KX_BYTES = 32;
 
 /**
  * What both signatures cover: the protocol, both nonces, both identity keys, both
- * ephemeral key-exchange keys, and what the initiator asked for (its link mode and the
- * invite it is pairing with), so none of it can be changed in flight.
+ * ephemeral key-exchange keys, and what the initiator asked for or showed (its link mode,
+ * the invite it is pairing with, its certificate), so none of it can be changed in flight.
+ * Without a certificate it is what every cns since auth 2 computes.
  */
-function transcript(initiatorNonce: Buffer, responderNonce: Buffer, initiatorKey: PublicKey, responderKey: PublicKey, initiatorKx: Uint8Array, responderKx: Uint8Array, mode: LinkMode, invite: string | undefined): Buffer {
-  return createHash("sha256").update("cns-auth-2").update(initiatorNonce).update(responderNonce)
+function transcript(initiatorNonce: Buffer, responderNonce: Buffer, initiatorKey: PublicKey, responderKey: PublicKey, initiatorKx: Uint8Array, responderKx: Uint8Array, mode: LinkMode, invite: string | undefined, cert?: SignedCert): Buffer {
+  const hash = createHash("sha256").update("cns-auth-2").update(initiatorNonce).update(responderNonce)
     .update(publicKeyBytes(initiatorKey)).update(publicKeyBytes(responderKey))
     .update(initiatorKx).update(responderKx)
-    .update(`\0mode=${mode}\0invite=${invite ?? ""}\0`).digest();
+    .update(`\0mode=${mode}\0invite=${invite ?? ""}\0`);
+  if (cert) hash.update(`cert=${cert.text}\0${cert.sig}\0`);
+  return hash.digest();
 }
 function kxBytes(value: Uint8Array): Uint8Array {
   if (value.length !== KX_BYTES) throw new Error("A key-exchange key is 32 bytes.");
@@ -151,6 +167,7 @@ export class Initiator {
     return JSON.stringify({
       t: "hello", v: AUTH_VERSION, key: this.#identity.publicKey, nonce: this.#nonce.toString("base64url"), kx: Buffer.from(this.#kx).toString("base64url"),
       ...this.#options.invite ? { invite: this.#options.invite.id } : {}, ...this.#options.mode ? { mode: this.#options.mode } : {},
+      ...this.#options.cert ? { cert: this.#options.cert } : {},
     });
   }
   /** Returns what to send next, and `peer` once the other device is authenticated. */
@@ -164,7 +181,7 @@ export class Initiator {
         throw new AuthError("identity-changed", "The peer's identity is not the one saved for it. Pair with it again if the device was replaced.");
       }
       const peerKx = Buffer.from(message.kx, "base64url");
-      const base = transcript(this.#nonce, Buffer.from(message.nonce, "base64url"), this.#identity.publicKey, message.key, this.#kx, peerKx, this.#options.mode ?? "client", this.#options.invite?.id);
+      const base = transcript(this.#nonce, Buffer.from(message.nonce, "base64url"), this.#identity.publicKey, message.key, this.#kx, peerKx, this.#options.mode ?? "client", this.#options.invite?.id, this.#options.cert);
       if (!verify(message.key, challenge("responder", base), Buffer.from(message.sig, "base64url"))) throw new AuthError("protocol", "The peer could not prove its identity.");
       this.#base = base;
       this.#peer = message.key;
@@ -192,6 +209,7 @@ export class Responder {
   #base?: Buffer;
   #peer?: PublicKey;
   #invite?: string;
+  #cert?: SignedCert;
   #mode: LinkMode = "client";
   #kx: Uint8Array;
   #peerKx?: Uint8Array;
@@ -213,13 +231,16 @@ export class Responder {
     if (message.t === "refused") { this.#state = "done"; throw new AuthError(message.code, `The peer gave up: ${message.reason}`); }
     if (this.#state === "hello") {
       if (message.t !== "hello" || message.sig !== undefined) return this.#refuse("protocol", "The peer sent an invalid handshake message.");
+      // A device pairing has no mesh to show a certificate for, and a sandbox never pairs.
+      if (message.invite !== undefined && message.cert !== undefined) return this.#refuse("protocol", "The peer sent an invalid handshake message.");
       if (message.invite !== undefined && !this.#options.secretFor?.(message.invite)) return this.#refuse("refused", "Unknown or expired invite.");
       const peerKx = Buffer.from(message.kx, "base64url");
-      const base = transcript(Buffer.from(message.nonce, "base64url"), this.#nonce, message.key, this.#identity.publicKey, peerKx, this.#kx, message.mode ?? "client", message.invite);
+      const base = transcript(Buffer.from(message.nonce, "base64url"), this.#nonce, message.key, this.#identity.publicKey, peerKx, this.#kx, message.mode ?? "client", message.invite, message.cert);
       this.#base = base;
       this.#peer = message.key;
       this.#peerKx = peerKx;
       this.#invite = message.invite;
+      this.#cert = message.cert;
       this.#mode = message.mode ?? "client";
       this.#state = "auth";
       const sig = Buffer.from(this.#identity.sign(challenge("responder", base))).toString("base64url");
@@ -236,7 +257,7 @@ export class Responder {
         if (!expected || !supplied || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return this.#refuse("invalid-proof", "The invite proof is wrong or the invite has expired.");
         invite = { id: this.#invite };
       } else if (message.proof !== undefined) return this.#refuse("protocol", "The peer sent an invalid handshake message.");
-      const reason = await this.#options.authorize(this.#peer!, invite);
+      const reason = await this.#options.authorize(this.#peer!, invite, this.#cert);
       if (reason !== undefined) return this.#refuse(typeof reason === "string" ? "refused" : reason.code, typeof reason === "string" ? reason : reason.reason);
       this.#state = "done";
       return { send: JSON.stringify({ t: "ok" }), peer: this.#peer!, peerKx: this.#peerKx!, invite, mode: this.#mode };

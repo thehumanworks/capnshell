@@ -333,6 +333,10 @@ export interface MeshTokenFlags extends GlobalFlags {
   code?: boolean;
   /** With --code: how long the code stays valid (default: 5) */
   expires?: string;
+  /** A token any number of machines use at once, each under its own name (CNS_NAME), such as sandboxes; BOT names the token */
+  reusable?: boolean;
+  /** With --reusable: how long members keep a sandbox after its last link ends (default: 60) */
+  forgetAfter?: string;
   /** Local daemon state file */
   state?: string;
 }

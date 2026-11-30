@@ -16,6 +16,7 @@ import { endpointUrl } from "../options.js";
 import { decisionSchema, decodeInvite, DEFAULT_INVITE_MS, INVITE_PREFIX, MAX_INVITE_MS, suggestedName, type Decision, type Invite, type PairingApi, type Proposal } from "../pairing.js";
 import { hostCode, inviteForCode, isPairingCode, MAX_WRONG_CODES, PairingCodeError, parseCode, type HostedCode } from "../pairing-code.js";
 import { peerFileExists, peerNamePattern, removePeerFile, validatePeerUrl } from "../peer-files.js";
+import { savedCertFor } from "../mesh.js";
 import { describeGrants, expandGrants, findPairedPeer, getPeer, heldGrantsSchema, isRevoked, listPeers, refuseRemoved, revokeDevice, revokedDevices, savedKey, savePairedPeer, updatePairedPeer, PERMISSIONS, type Grant, type Permission } from "../peers.js";
 import { plain } from "../terminal.js";
 import { selfCheck, type SelfFacts } from "../self-check.js";
@@ -930,7 +931,7 @@ export async function doctor(name: string | undefined, options: DoctorOptions, h
     // The deadline covers the whole attempt: connecting, authenticating and the first call.
     const timer = setTimeout(() => cancelled.abort(new Error("Timed out after 10 s.")), 10_000);
     try {
-      const { channel } = await connectSecure(address, identity, { expect: entry.publicKey, signal: cancelled.signal });
+      const { channel } = await connectSecure(address, identity, { expect: entry.publicKey, signal: cancelled.signal, cert: savedCertFor(entry.publicKey) });
       const hangUp = () => channel.close("Timed out");
       cancelled.signal.addEventListener("abort", hangUp, { once: true });
       try {

@@ -3,7 +3,7 @@ import { createPrivateKey, sign } from "node:crypto";
 import test from "node:test";
 import { generateIdentity, newKeyPair } from "./identity.js";
 import { firstList, nextList, signList } from "./mesh.js";
-import { BOT_TOKEN_PREFIX, decodeBotToken, MAX_TOKEN_CHARS, mintBotToken } from "./mesh-token.js";
+import { BOT_TOKEN_PREFIX, decodeBotToken, decodeReusableToken, isReusable, MAX_TOKEN_CHARS, mintBotToken, mintReusableToken, REUSABLE_TOKEN_PREFIX, sandboxName } from "./mesh-token.js";
 
 const admin = generateIdentity();
 const bot = newKeyPair();
@@ -56,4 +56,27 @@ test("minting checks what the bot will check, before handing out its key", () =>
   const signer = { ...admin, publicKey: keys.publicKey, sign: (data: Uint8Array) => sign(null, data, privateKey) };
   assert.throws(() => mintBotToken(keys.privateKey, signList(firstList("home", { key: keys.publicKey, name: "hub" }, NOW), signer), [], []), /admin's own key/);
   assert.throws(() => mintBotToken(bot.privateKey, { text: "x".repeat(MAX_TOKEN_CHARS), sig: listed().sig }, [], []), /more than an environment variable/);
+});
+
+const reusable = newKeyPair();
+const withToken = (key = reusable.publicKey) => signList(nextList(firstList("home", { key: admin.publicKey, name: "hub" }, NOW), (members) => members, NOW, () => [{ key, name: "ci", limit: ["shell"] }]), admin);
+
+test("a reusable token carries the token's key, listed as a token, and is told apart by its prefix", () => {
+  const text = mintReusableToken(reusable.privateKey, withToken(), ["ws://192.0.2.1:47381/"], ["shell"]);
+  assert.ok(text.startsWith(REUSABLE_TOKEN_PREFIX));
+  assert.ok(isReusable(text) && isReusable(`"${text}"`) && !isReusable(mintBotToken(bot.privateKey, listed(), [], [])));
+  const token = decodeReusableToken(` '${text}'\n`);
+  assert.deepEqual([token.keys.publicKey, token.entry, token.list.v, token.adminAddresses, token.allow], [reusable.publicKey, { key: reusable.publicKey, name: "ci", limit: ["shell"] }, 3, ["ws://192.0.2.1:47381/"], ["shell"]]);
+  // A key that is listed as a member, or not at all, is no reusable token; neither kind reads as the other.
+  assert.throws(() => mintReusableToken(bot.privateKey, listed(), [], ["shell"]), /not listed as a token/);
+  assert.throws(() => mintReusableToken(newKeyPair().privateKey, withToken(), [], ["shell"]), /not listed as a token/);
+  assert.throws(() => decodeBotToken(text), /must start with cnsbot1: or cnsbot2:/);
+  assert.throws(() => decodeReusableToken(mintBotToken(bot.privateKey, listed(), [], [])), /must start with/);
+});
+
+test("a sandbox is named by CNS_NAME, or else its hostname, and only by a valid name", () => {
+  assert.deepEqual(sandboxName("sb-42"), { name: "sb-42", chosen: true });
+  assert.deepEqual(sandboxName("  sb-42 "), { name: "sb-42", chosen: true });
+  assert.equal(sandboxName("").chosen, false);
+  for (const bad of ["no spaces", "-dash", "a".repeat(65)]) assert.throws(() => sandboxName(bad), /CNS_NAME is .* but a name has 1-64 letters/);
 });

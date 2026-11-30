@@ -97,3 +97,26 @@ test("a finished or refused handshake accepts nothing further", async () => {
   await assert.rejects(b.receive(auth), (error: AuthError) => error.code === "protocol");
   assert.throws(() => a.start(), /already started/);
 });
+
+test("a sandbox's certificate reaches authorize, and is bound into what both sides sign", async () => {
+  const cert = { text: '{"v":1}', sig: "A".repeat(86) };
+  const shown: unknown[] = [];
+  const authorize: ResponderOptions["authorize"] = (_peer, _invite, seen) => { shown.push(seen); return undefined; };
+  assert.equal(await handshake({ cert }, { authorize }), studio.publicKey);
+  assert.equal(await handshake({}, { authorize }), studio.publicKey);
+  assert.deepEqual(shown, [cert, undefined]);
+  // A certificate swapped, added or dropped in flight no longer matches the transcript the initiator signed.
+  const swap = (change: (hello: Record<string, unknown>) => Record<string, unknown>) => (text: string, index: number) => index === 0 ? JSON.stringify(change(JSON.parse(text))) : text;
+  for (const [options, change] of [
+    [{ cert }, (hello: Record<string, unknown>) => ({ ...hello, cert: { ...cert, text: '{"v":2}' } })],
+    [{}, (hello: Record<string, unknown>) => ({ ...hello, cert })],
+    [{ cert }, ({ cert: _cert, ...hello }: Record<string, unknown>) => hello],
+  ] as const) {
+    await assert.rejects(handshake(options, { authorize }, swap(change)), (error: AuthError) => error.code === "protocol");
+  }
+  // A device pairing shows no certificate, and one that is not a certificate's shape is refused.
+  const secret = randomBytes(16);
+  await assert.rejects(handshake({ cert, invite: { id: "inv1", secret } }, { authorize, secretFor: () => secret }), (error: AuthError) => error.code === "protocol");
+  await assert.rejects(handshake({ cert: { text: "x", sig: "short" } }, { authorize }), (error: AuthError) => error.code === "protocol");
+  assert.equal(shown.length, 2);
+});

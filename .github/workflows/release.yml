@@ -3,6 +3,8 @@
 # `mise use -g github:thehumanworks/capnshell` installs. Each archive holds the
 # executable at its root, and SHA256SUMS lists them all. Every executable is
 # built on its own platform and run there before the release is published.
+# install.sh (scripts/install.sh, with the tag written in) installs the release
+# it is attached to: releases/latest/download/install.sh is the latest's.
 #
 # Running the workflow by hand with a tag that does not exist yet creates that
 # tag on main's head, after checking it against main's package.json, and then
@@ -77,6 +79,13 @@ jobs:
           done
           echo "::error::Could not create a draft release for $TAG; see the errors above."
           exit 1
+      - name: Add install.sh, which installs this release
+        # A tag from before scripts/install.sh has none.
+        run: |
+          [ -f scripts/install.sh ] || exit 0
+          sed "s/^CNS_RELEASE=\"\"\$/CNS_RELEASE=\"$TAG\"/" scripts/install.sh > install.sh
+          grep -qx "CNS_RELEASE=\"$TAG\"" install.sh
+          gh release upload "$TAG" install.sh --clobber
 
   build:
     needs: draft
