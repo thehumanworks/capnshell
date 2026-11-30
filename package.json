@@ -19,6 +19,7 @@
     "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --define CAPNWEB_COMPILED=true --outfile dist/cns src/cli.ts",
     "build:pi": "bun scripts/build-pi-package.ts",
     "build:sdk": "bun scripts/build-sdk.ts",
+    "build:sdk-package": "bun scripts/build-sdk-package.ts",
     "typecheck": "bun node_modules/typescript/bin/tsc --noEmit",
     "start": "bun src/cli.ts",
     "test": "bun test --timeout 30000 ./src ./pi ./gateway",

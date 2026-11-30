@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { Cns } from "../sdk/typescript/index.js";
 import { CLIENT, SPEC, sdkSpec } from "../scripts/build-sdk.js";
+import { buildSdkPackage, PACKAGE_NAME } from "../scripts/build-sdk-package.js";
 import { specs } from "./cli-kit.js";
 import { createCli } from "./cli-program.js";
 import { makePrivateDirectory } from "./config.js";
@@ -95,4 +97,90 @@ test("the generated client runs a command on a paired device and returns its out
   // The client gives the command no input: one that reads its input sees the end at once.
   const read = await cns.run.exec({ device: "studio", command: ["cat; echo done"] });
   assert.deepEqual([read.exitCode, read.stdout], [0, "done\n"]);
+});
+
+/** Node.js 20 or newer, the oldest the package says it runs on. */
+function suitableNode(): string | undefined {
+  const node = Bun.which("node");
+  if (!node) return undefined;
+  return Number(spawnSync(node, ["--version"], { encoding: "utf8" }).stdout.trim().slice(1).split(".")[0]) >= 20 ? node : undefined;
+}
+const node = suitableNode();
+
+/** A project with the package as npm installs it, in node_modules, and the types of Node.js beside it. */
+async function projectWithPackage(t: TestContext): Promise<{ project: string; installed: string }> {
+  const project = await mkdtemp(path.join(TEST_TMP, "cns-sdk-package-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const installed = path.join(project, "node_modules", ...PACKAGE_NAME.split("/"));
+  await buildSdkPackage(installed);
+  await mkdir(path.join(project, "node_modules/@types"), { recursive: true });
+  await symlink(path.join(PROJECT_ROOT, "node_modules/@types/node"), path.join(project, "node_modules/@types/node"), "junction");
+  await writeFile(path.join(project, "package.json"), JSON.stringify({ name: "uses-cns", private: true, type: "module" }));
+  return { project, installed };
+}
+
+test("the npm package is the client compiled: it names its files, its types and no dependency", async (t) => {
+  const { installed } = await projectWithPackage(t);
+  const manifest = JSON.parse(await readFile(path.join(installed, "package.json"), "utf8"));
+  const root = JSON.parse(await readFile(path.join(PROJECT_ROOT, "package.json"), "utf8")) as { version: string };
+  assert.deepEqual([manifest.name, manifest.version, manifest.type], [PACKAGE_NAME, root.version, "module"]);
+  assert.deepEqual(manifest.exports["."], { types: "./index.d.ts", default: "./index.js" });
+  assert.deepEqual(manifest.publishConfig, { access: "public" }, "a scoped package is published as private without it");
+  for (const name of ["dependencies", "peerDependencies", "optionalDependencies", "scripts"]) assert.equal(manifest[name], undefined, name);
+  const modules = ["client", "index", "runtime", "types"];
+  assert.deepEqual(manifest.files, ["README.md", ...modules.flatMap((name) => [`${name}.d.ts`, `${name}.js`])].sort());
+  for (const file of manifest.files) await stat(path.join(installed, file));
+  // Node.js loads a module by its file's name: each import names a file the package has, or Node.js's own.
+  for (const file of manifest.files.filter((name: string) => name !== "README.md")) {
+    const imports = [...(await readFile(path.join(installed, file), "utf8")).matchAll(/\bfrom "([^"]+)";$/gm)].map((match) => match[1]!);
+    for (const name of imports) assert.ok(name.startsWith("node:") || manifest.files.includes(name.replace(/^\.\//, "")), `${file} imports ${name}`);
+  }
+  assert.match(await readFile(path.join(installed, "README.md"), "utf8"), new RegExp(`npm install ${PACKAGE_NAME}\\b`));
+});
+
+test("the npm package runs cns on Node.js, imported by its name", { skip: !posix || !node, timeout: 60000 }, async (t) => {
+  const { project } = await projectWithPackage(t);
+  const dir = await temporaryDevice(t);
+  await writeFile(path.join(project, "main.js"), [
+    `import { Cns, CliError, CliResult } from ${JSON.stringify(PACKAGE_NAME)};`,
+    "const cns = new Cns(process.argv[2]);",
+    "const identity = await cns.identity.exec({ json: true });",
+    `const run = await cns.run.exec({ device: "studio", command: ["ls", "-la"] }, { cwd: "/tmp" });`,
+    "const missing = await new Cns(`${process.argv[2]}-missing`).status.exec().catch((error) => error);",
+    "console.log(JSON.stringify({ identity, ok: identity.ok, result: identity instanceof CliResult, run, missing: missing instanceof CliError && missing.message }));",
+    "",
+  ].join("\n"));
+  const cns = await executable(dir, { CNS_CONFIG_DIR: dir, HOME: dir });
+  const ran = spawnSync(node!, ["main.js", cns], { cwd: project, encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  const said = JSON.parse(ran.stdout);
+  assert.deepEqual([said.ok, said.result, said.identity.exitCode, said.identity.stderr], [true, true, 0, ""]);
+  assert.match(JSON.parse(said.identity.stdout).fingerprint, /^[a-z2-7]{4}(-[a-z2-7]{4}){5}$/);
+  assert.equal(said.run.exitCode, 1);
+  assert.match(said.run.stderr, /^No paired device is saved as studio\b/);
+  assert.equal(said.missing, `CLI binary not found: ${cns}-missing`);
+});
+
+test("the npm package's types reach a TypeScript project that resolves modules as Node.js does", { timeout: 60000 }, async (t) => {
+  const { project } = await projectWithPackage(t);
+  await writeFile(path.join(project, "tsconfig.json"), JSON.stringify({
+    compilerOptions: { target: "ES2022", module: "NodeNext", lib: ["ES2022"], types: ["node"], strict: true, noEmit: true },
+    files: ["main.ts"],
+  }));
+  const main = (lines: string[]) => writeFile(path.join(project, "main.ts"), [
+    `import { Cns, type CliResult, type RunFlags } from ${JSON.stringify(PACKAGE_NAME)};`,
+    "const cns = new Cns();",
+    `const flags: RunFlags = { cwd: "/srv/app", tokenFile: "token" };`,
+    `export const result: Promise<CliResult> = cns.run.exec({ device: "studio", command: ["ls"] }, flags);`,
+    ...lines, "",
+  ].join("\n"));
+  const check = () => spawnSync(process.execPath, [path.join(PROJECT_ROOT, "node_modules/typescript/bin/tsc"), "-p", project], { cwd: project, encoding: "utf8" });
+  await main([`export const peers = cns.peer.list.exec({ json: true });`]);
+  const sound = check();
+  assert.equal(sound.status, 0, sound.stdout + sound.stderr);
+  // The types are the commands' own, not `any`: an option cns run does not have is refused.
+  await main([`cns.run.exec({ device: "studio" }, { colour: true });`]);
+  const wrong = check();
+  assert.notEqual(wrong.status, 0, wrong.stdout + wrong.stderr);
+  assert.match(wrong.stdout, /main\.ts\(5,\d+\): error TS2353: .*'colour' does not exist in type 'RunFlags'/);
 });
