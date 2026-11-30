@@ -5,3 +5,6 @@ process.env.CNS_RELAY = "off";
 process.env.CNS_RELEASES = "off";
 // Nor do they run as a mesh bot unless a test sets CNS_TOKEN itself.
 delete process.env.CNS_TOKEN;
+// Nor do they print in color, even when run on a terminal: a test that checks color sets FORCE_COLOR itself.
+process.env.NO_COLOR = "1";
+delete process.env.FORCE_COLOR;

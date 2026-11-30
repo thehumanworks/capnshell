@@ -17,6 +17,7 @@ import * as CommandSpec from "effect/cli/CommandSpec";
 import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { paint, plain, type Paint } from "./color.js";
 
 /**
  * What cns builds its command line from. The commands are Effect's (effect/cli), so that
@@ -254,24 +255,24 @@ function wrap(text: string, width: number): string[] {
 }
 
 /** A help section: each term with its description beside it, in a column `widest` wide, wrapped where there is room to. */
-function section(title: string, items: ReadonlyArray<readonly [string, string]>, widest: number, width: number): string[] {
+function section(title: string, items: ReadonlyArray<readonly [string, string]>, widest: number, width: number, p: Paint): string[] {
   if (!items.length) return [];
   const room = width - widest - 4;
-  return [`${title}:`, ...items.flatMap(([term, description]) => {
-    if (!description) return [`  ${term}`];
+  return [p.bold(`${title}:`), ...items.flatMap(([term, description]) => {
+    if (!description) return [`  ${p.cyan(term)}`];
     const [first, ...more] = room < 40 ? [description] : wrap(description, room);
-    return [`  ${term.padEnd(widest)}  ${first}`, ...more.map((line) => `${" ".repeat(widest + 4)}${line}`)];
+    return [`  ${p.cyan(term)}${" ".repeat(widest - term.length)}  ${first}`, ...more.map((line) => `${" ".repeat(widest + 4)}${line}`)];
   }), ""];
 }
 
-const usageLine = (command: Spec) => {
+const usageLine = (command: Spec, p: Paint) => {
   const usage = Context.get(command.annotations, Usage)
     ?? ["[options]", ...command.subcommands.length ? ["[command]"] : [], ...command.arguments.map(argumentTerm)].join(" ");
-  return `Usage: ${[...command.path, usage].join(" ")}`;
+  return `${p.bold("Usage:")} ${[...command.path, usage].join(" ")}`;
 };
 
-/** The help of the command at `path`, as `--help` prints it. */
-export function helpText(root: AnyCommand, path: readonly string[], width = 80): string {
+/** The help of the command at `path`, as `--help` prints it; `p` colors it for a terminal. */
+export function helpText(root: AnyCommand, path: readonly string[], width = 80, p: Paint = plain): string {
   const command = spec(root, path);
   if (!command) throw new Error(`error: unknown command '${path.slice(1).join(" ")}'`);
   const summary = command.shortDescription ?? command.description ?? "";
@@ -289,11 +290,11 @@ export function helpText(root: AnyCommand, path: readonly string[], width = 80):
   // One column for every section's terms.
   const widest = Math.max(0, ...[...operands, ...options, ...subcommands].map(([term]) => term.length));
   return [
-    usageLine(command), "",
+    usageLine(command, p), "",
     ...summary ? [...wrap(summary, width), ""] : [],
-    ...section("Arguments", operands, widest, width),
-    ...section("Options", options, widest, width),
-    ...section("Commands", subcommands, widest, width),
+    ...section("Arguments", operands, widest, width, p),
+    ...section("Options", options, widest, width, p),
+    ...section("Commands", subcommands, widest, width, p),
     ...details ? [details] : [],
   ].join("\n").replace(/\n+$/, "") + "\n";
 }
@@ -415,24 +416,29 @@ export async function usageSpec(root: AnyCommand, version?: string): Promise<str
 
 function program(root: AnyCommand, argv: readonly string[], options: RunOptions): { effect: Effect.Effect<void, unknown>; problems: string[] } {
   const output = options.output ?? terminal;
-  const width = (stream: "stdout" | "stderr") => output.columns ?? (output === terminal ? process[stream].columns : undefined) ?? 80;
+  // A terminal may say it is 0 columns wide, as one under script(1) does.
+  const width = (stream: "stdout" | "stderr") => output.columns ?? ((output === terminal ? process[stream].columns : undefined) || 80);
+  // Color only for this process's own terminal: never for an Output a caller passes, as tests do.
+  const colors = (stream: "stdout" | "stderr") => output === terminal ? paint(process[stream]) : plain;
+  const help = (path: readonly string[], stream: "stdout" | "stderr") => helpText(root, path, width(stream), colors(stream));
   const problems: string[] = [];
   const delimiter = argv.indexOf("--");
   const invocation: Invocation = {
     argv, rest: delimiter < 0 ? undefined : argv.slice(delimiter + 1),
-    help: (path) => output.out(helpText(root, path, width("stdout"))),
+    help: (path) => output.out(help(path, "stdout")),
     global: () => undefined,
   };
   const presenter = CliOutput.layerPresenter({
     present: (event) => Effect.sync(() => {
       if (event._tag === "Version") output.out(`${event.version}\n`);
-      else if (event._tag === "Help" && event.reason === "Requested") output.out(helpText(root, event.commandPath, width("stdout")));
+      else if (event._tag === "Help" && event.reason === "Requested") output.out(help(event.commandPath, "stdout"));
       else {
         // A command line that is wrong, or names no command: the errors, then the help, on stderr.
         const command = spec(root, event.commandPath);
         const lines = event._tag === "InvalidInvocation" ? event.errors.map((error) => problem(error, command, options.missingValue ?? (() => undefined))) : [];
         problems.push(...lines);
-        output.err(`${lines.map((line) => `${line}\n`).join("")}${lines.length ? "\n" : ""}${helpText(root, event.commandPath, width("stderr"))}`);
+        const { red } = colors("stderr");
+        output.err(`${lines.map((line) => `${line.replace(/^error:/, red("error:"))}\n`).join("")}${lines.length ? "\n" : ""}${help(event.commandPath, "stderr")}`);
       }
     }),
   });

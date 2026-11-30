@@ -1,4 +1,5 @@
 import { authExitCode } from "./auth.js";
+import { columns, plain, type Paint } from "./color.js";
 import { errorMessage, printable } from "./errors.js";
 import { explainDenial, type Grant } from "./peers.js";
 import { describeExit } from "./session-text.js";
@@ -73,16 +74,14 @@ export async function listEverywhere<T extends FleetDevice>(devices: readonly T[
   }));
 }
 
-/** One table of every listed session, with a header, or "" when no device holds any. */
-export function formatEverywhere(results: readonly DeviceSessions[]): string {
+/** One table of every listed session, with a header (`p` colors it for a terminal), or "" when no device holds any. */
+export function formatEverywhere(results: readonly DeviceSessions[], p: Paint = plain): string {
   const rows = results.flatMap((result) => result.state !== "listed" ? [] : result.sessions.map((session) => [
     result.device, session.name, session.exit ? describeExit(session.exit) : "running", `${session.cols}x${session.rows}`,
     String(session.viewers), printable(session.title || session.command || "(login shell)"),
   ]));
   if (!rows.length) return "";
-  const table = [["DEVICE", "NAME", "STATUS", "SIZE", "ATTACHED", "TITLE OR COMMAND"], ...rows];
-  const widths = table.reduce((max, row) => row.map((cell, index) => Math.max(cell.length, max[index] ?? 0)), [] as number[]);
-  return table.map((row) => row.map((cell, index) => index === row.length - 1 ? cell : cell.padEnd(widths[index]!)).join("  ")).join("\n");
+  return columns([["DEVICE", "NAME", "STATUS", "SIZE", "ATTACHED", "TITLE OR COMMAND"], ...rows], p, (cell, column) => column === 2 && cell === "running" ? "green" : undefined);
 }
 
 /** A line for each device that could not be listed, and a summary when nothing was listed at all. */

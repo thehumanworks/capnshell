@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
 import { errorMessage } from "../errors.js";
+import { columns, paint } from "../color.js";
 import { ensureIdentity, type Identity, type PublicKey } from "../identity.js";
 import { inMesh, listMeshes, readMesh, type MeshState } from "../mesh.js";
 import { peerNamePattern } from "../peer-files.js";
@@ -460,6 +461,5 @@ export async function listSecrets(mesh: string | undefined, options: { json?: bo
   if (options.json) { console.log(JSON.stringify(rows, null, 2)); return; }
   if (!rows.length) { console.error(`This device holds no secrets${mesh === undefined ? "" : ` in ${mesh}`}. Set one with: cns secret set MESH NAME.`); return; }
   const table = [["MESH", "NAME", "READ BY", "SET BY", "SET (UTC)"], ...rows.map((row) => [row.mesh, row.name, row.for ?? "all members", row.setBy, row.setAt.slice(0, 16).replace("T", " ")])];
-  const widths = table[0]!.map((_, column) => Math.max(...table.map((cells) => cells[column]!.length)));
-  for (const cells of table) console.log(cells.map((cell, column) => column === cells.length - 1 ? cell : cell.padEnd(widths[column]!)).join("  "));
+  console.log(columns(table, paint(process.stdout)));
 }

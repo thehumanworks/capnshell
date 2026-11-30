@@ -1,4 +1,5 @@
 import { isPrivateAddress } from "./addresses.js";
+import { plain, type Paint } from "./color.js";
 import { isRelayAddress } from "./relay-hub.js";
 import { describeVersion } from "./version.js";
 import { describeWorker, redeployAdvice, type WorkerCheck } from "./worker-versions.js";
@@ -60,8 +61,8 @@ function hostOf(url: string): string {
   try { return new URL(url).hostname; } catch { return url; }
 }
 
-/** Judge the facts: a report, the lines `cns doctor` prints, and its exit status. */
-export function selfCheck(facts: SelfFacts): { report: SelfReport; lines: string[]; exitCode: number } {
+/** Judge the facts: a report, the lines `cns doctor` prints (`p` colors them for a terminal), and its exit status. */
+export function selfCheck(facts: SelfFacts, p: Paint = plain): { report: SelfReport; lines: string[]; exitCode: number } {
   const problems: string[] = [];
   const warnings: string[] = [];
   const lines: string[] = [];
@@ -147,9 +148,9 @@ export function selfCheck(facts: SelfFacts): { report: SelfReport; lines: string
   }
 
   if (problems.length || warnings.length) lines.push("");
-  for (const problem of problems) lines.push(`Problem: ${problem}`);
-  for (const warning of warnings) lines.push(`Warning: ${warning}`);
-  if (!problems.length) lines.push(warnings.length ? "Ready for paired devices, with the warnings above." : "Ready for paired devices.");
+  for (const problem of problems) lines.push(`${p.red("Problem:")} ${problem}`);
+  for (const warning of warnings) lines.push(`${p.yellow("Warning:")} ${warning}`);
+  if (!problems.length) lines.push(p.green(warnings.length ? "Ready for paired devices, with the warnings above." : "Ready for paired devices."));
 
   return {
     report: { version: facts.self.version, identity, daemon: reportDaemon, relay, addresses, reachableBeyondNetwork, paired: facts.paired, workers, problems, warnings },

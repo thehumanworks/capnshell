@@ -9,6 +9,7 @@ import { connectFirst, connectSecure, rpcSession, type SecureChannel } from "../
 import { dialAddresses, isRelayAddress } from "../relay-hub.js";
 import { builtInRelay } from "../relay-config.js";
 import { registrationWord } from "../relay-registration.js";
+import { columns, paint } from "../color.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { ensureIdentity, fingerprint as fingerprintOf, identityPath, loadIdentity } from "../identity.js";
 import { allPrivate } from "../addresses.js";
@@ -196,7 +197,7 @@ async function report(control: ControlConnection, verb: string, state?: string):
     // What runs it now: a daemon started without its service, as after the service failed, is not the service's.
     const service = status.service ? installedService(daemonStatePath(state)) : undefined;
     const version = reportedVersion(status.version);
-    console.log(`${verb} as ${status.identity?.fingerprint} (${version ? `cns ${version}, ` : ""}pid ${status.pid}${service ? `, ${describeService(service.kind)}` : ""}), listening at ${status.url}.`);
+    console.log(`${paint(process.stdout).green(verb)} as ${status.identity?.fingerprint} (${version ? `cns ${version}, ` : ""}pid ${status.pid}${service ? `, ${describeService(service.kind)}` : ""}), listening at ${status.url}.`);
     if (status.addresses?.length) console.log(`Reachable at ${status.addresses.join(", ")}.`);
     if (status.relay) console.log(`Relay: ${status.relay}, ${registrationWord(status.relayRegistered)}.`);
     const paired = listPeers();
@@ -204,7 +205,7 @@ async function report(control: ControlConnection, verb: string, state?: string):
       ? `Paired devices: ${paired.map((peer) => `${peer.name}${peers.some((connected) => connected.peer?.daemon && connected.peer.fingerprint === peer.fingerprint) ? " (online)" : ""}`).join(", ")}.`
       : "No paired devices yet. Run cns pair here and type the code it shows on the other device.");
     const drift = driftWarning(status, state);
-    if (drift) console.error(`Warning: ${drift}`);
+    if (drift) console.error(`${paint(process.stderr).yellow("Warning:")} ${drift}`);
   } finally { control.close(); }
 }
 
@@ -250,7 +251,7 @@ export async function restart(options: RestartOptions): Promise<void> {
   const plan = restartPlan(status.service, installed?.kind);
   // A drop-in that pins another cns, or one systemd has not loaded as it is, comes back with every restart; say so before the device is cut off.
   const facts = restartFacts(status, state, installed);
-  if (facts.installed?.overrides?.length || facts.installed?.reload) console.error(`Warning: ${restartAdvice(facts)}`);
+  if (facts.installed?.overrides?.length || facts.installed?.reload) console.error(`${paint(process.stderr).yellow("Warning:")} ${restartAdvice(facts)}`);
   const hint = sessionsHint(facts);
   const inside = runsUnder(status.pid);
   const log = path.join(path.dirname(state), "restart.log");
@@ -365,7 +366,7 @@ async function restartNow(statePath: string | undefined, delayMs: number, reload
     }
   }
   started ??= await awaitControl(state, undefined, service && !detached ? serviceFailure(service, state) : undefined);
-  try { console.error(`Restarted the daemon (pid ${(await started.remote.status()).pid}).`); } finally { started.close(); }
+  try { console.error(paint(process.stderr).green(`Restarted the daemon (pid ${(await started.remote.status()).pid}).`)); } finally { started.close(); }
 }
 
 /** What decides whether the daemon at `state` keeps its named sessions across a restart, for restartAdvice and sessionsHint. */
@@ -456,7 +457,7 @@ async function install(options: UpOptions): Promise<boolean> {
   // which may run through that daemon for a paired device, and leave the device without a daemon.
   await installService(file, undefined, !running);
   const where = kind === "schtasks" ? `named ${taskName()}, defined in ${file.path}` : `at ${file.path}`;
-  console.error(`Installed ${describeService(kind)} ${where}. It starts the daemon at login and restarts it if it fails; cns stop stops it until the next cns up or login.`);
+  console.error(`${paint(process.stderr).green(`Installed ${describeService(kind)} ${where}.`)} It starts the daemon at login and restarts it if it fails; cns stop stops it until the next cns up or login.`);
   console.error(`Its log: ${serviceLog(kind, state)}.`);
   if (kind === "systemd") {
     if (lingering() === false) console.error(`systemd stops user services when you log out. To keep the daemon running without a login, run: loginctl enable-linger ${os.userInfo().username}`);
@@ -630,7 +631,7 @@ async function inviteAndWait(options: PairOptions): Promise<void> {
     let decision: Decision;
     try { decision = await control.remote.decide(created.id, { accept: true, name, granted }) as Decision; }
     catch (error) { process.exitCode = 3; throw error; }
-    console.log(`Paired with ${decision.name} (${fingerprint}). It may use this machine's: ${describeGrants(decision.granted ?? [])}. This machine may use its: ${describeGrants(proposal.offers)}.`);
+    console.log(`${paint(process.stdout).green(`Paired with ${decision.name}`)} (${fingerprint}). It may use this machine's: ${describeGrants(decision.granted ?? [])}. This machine may use its: ${describeGrants(proposal.offers)}.`);
   } finally {
     hosted?.close();
     prompt?.close();
@@ -711,7 +712,7 @@ async function acceptInvite(text: string, options: PairOptions): Promise<void> {
     } catch (error) {
       throw new Error(`The other device saved the pairing, but this device could not: ${errorMessage(error)}. Remove this device there with cns peer remove, then pair again.`);
     }
-    console.log(`Paired with ${name} (${peerFingerprint}). This device may use its: ${describeGrants(decision.granted ?? [])}. It may use this device's: ${describeGrants(offers)}.`);
+    console.log(`${paint(process.stdout).green(`Paired with ${name}`)} (${peerFingerprint}). This device may use its: ${describeGrants(decision.granted ?? [])}. It may use this device's: ${describeGrants(offers)}.`);
     if (control && daemonRuns) await control.remote.dial(name);
   } finally {
     channel?.close();
@@ -770,10 +771,11 @@ export async function status(options: StatusOptions): Promise<void> {
   }
   console.log(`This device: ${identity ? identity.fingerprint : "no identity yet (cns identity or cns up creates one)"}`);
   console.log(`This cns:    ${CNS_VERSION} (${selfPath()})`);
-  if (!daemon) console.log("Daemon:      not running (cns up starts it)");
+  const p = paint(process.stdout);
+  if (!daemon) console.log(`Daemon:      ${p.yellow("not running")} (cns up starts it)`);
   else {
     console.log(`Daemon:      ${describeVersion((daemon.version as string | null) ?? undefined)}, pid ${daemon.pid} at ${daemon.url}${(daemon.addresses as string[]).length ? `, reachable at ${(daemon.addresses as string[]).join(", ")}` : ""}`);
-    if (drift) console.log(`             Warning: ${drift}`);
+    if (drift) console.log(`             ${p.yellow("Warning:")} ${drift}`);
     if (daemon.relay) console.log(`Relay:       ${daemon.relay} (${registrationWord(daemon.relayRegistered)})`);
   }
   console.log(`Paired:      ${paired.length} device${paired.length === 1 ? "" : "s"}${paired.length ? `: ${paired.map((peer) => peer.name).join(", ")}` : ""}`);
@@ -869,7 +871,7 @@ async function doctorSelf(options: DoctorOptions): Promise<void> {
   const { report, lines, exitCode } = selfCheck({
     identity, identityPath: identityPath(), self: { version: CNS_VERSION, executable: selfPath() }, daemon, paired: peers.length, ...relay ? { relay } : {},
     ...installed?.kind === "systemd" ? { lingering: lingering() } : {}, onPath: cnsOnPath(), workers: await workers,
-  });
+  }, paint(process.stdout));
   if (options.json) console.log(JSON.stringify(report, null, 2));
   else console.log(lines.join("\n"));
   if (exitCode) process.exitCode = exitCode;
@@ -907,12 +909,13 @@ export async function doctor(name: string | undefined, options: DoctorOptions, h
   lines.push(`${name}: paired device ${entry.fingerprint}`, `  This device may use its:  ${describeGrants(entry.grants.outgoing)}`, `  It may use this device's: ${describeGrants(entry.grants.incoming)}`);
   const accessLine = lines.length - 2;
   const control = await daemonIfRunning(options.state);
+  const p = paint(process.stdout);
   let linked = false;
   if (control) {
     let via: string | undefined;
     try { via = (await standingLinks(control)).get(entry.fingerprint)?.via; } finally { control.close(); }
     linked = via !== undefined;
-    lines.push(`  Daemon link: ${via ? `online (${via})` : "offline"}`);
+    lines.push(`  Daemon link: ${via ? `${p.green("online")} (${via})` : p.yellow("offline")}`);
   } else lines.push("  Daemon link: no daemon running here (cns up)");
   report.link = control ? (linked ? "online" : "offline") : "no-daemon";
   const attempts: Array<{ address: string; result: string; detail?: string }> = [];
@@ -954,7 +957,7 @@ export async function doctor(name: string | undefined, options: DoctorOptions, h
     } finally { clearTimeout(timer); }
   }
   report.attempts = attempts;
-  for (const attempt of attempts) lines.push(`  ${attempt.address}${isRelayAddress(attempt.address) ? (entry.addresses.includes(attempt.address) ? " [relay]" : " [built-in relay]") : ""}: ${attempt.result}${attempt.detail ? ` (${attempt.detail})` : ""}`);
+  for (const attempt of attempts) lines.push(`  ${attempt.address}${isRelayAddress(attempt.address) ? (entry.addresses.includes(attempt.address) ? " [relay]" : " [built-in relay]") : ""}: ${attempt.result === "ok" ? p.green("ok") : p.red(attempt.result)}${attempt.detail ? ` (${attempt.detail})` : ""}`);
   // A relay that answers 404 or closes the link may be one deployed before what this cns needs.
   const relayHint = relayFailure && await hints(relayFailure.error, [relayFailure.address]);
   if (relayHint) { report.relayAdvice = relayHint; lines.push(`  ${relayHint}`); }
@@ -1075,8 +1078,7 @@ export async function peers(options: PeersOptions): Promise<void> {
   const table = [["NAME", "STATUS", "CONNECTION", "VERSION", "ACCESS", ...meshes ? ["MESH"] : [], "FINGERPRINT"], ...rows.map((row) => [
     row.name, row.revoked ? "removed" : row.status, row.connection ?? "-", row.status === "online" ? row.version ?? "older" : "-", describeGrants(row.access), ...meshes ? [row.mesh ?? "-"] : [], row.fingerprint,
   ])];
-  const widths = table.reduce((max, row) => row.map((cell, index) => Math.max(cell.length, max[index] ?? 0)), [] as number[]);
-  console.log(table.map((row) => row.map((cell, index) => index === row.length - 1 ? cell : cell.padEnd(widths[index]!)).join("  ")).join("\n"));
+  console.log(columns(table, paint(process.stdout), (cell, column) => column !== 1 ? undefined : cell === "online" ? "green" : cell === "removed" ? "red" : "dim"));
   // A mesh member's access is learned over its first link, and cns mesh allow, not cns peer grant, widens it.
   const blocked = rows.flatMap((row) => !row.access.length && row.mesh === null && !row.revoked ? [row.name] : []);
   if (blocked.length) console.error(`\n${noAccessHint(blocked)}`);
