@@ -15,7 +15,7 @@ import { CNS_VERSION } from "./version.js";
 
 /**
  * `skills` reads this device's agent skills and nothing else; `files` can read them too, so
- * `all` leaves it out. It also keeps `all`, the default request when pairing, readable by a
+ * `all` leaves it out. It also keeps `all`, the default request and grant when pairing, readable by a
  * cns from before skills.
  */
 export const PERMISSIONS = ["shell", "files", "skills", "sessions:list", "sessions:create", "sessions:view", "sessions:control", "sessions:kill"] as const;

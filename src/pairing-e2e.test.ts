@@ -204,7 +204,7 @@ test("two devices pair, run commands within their grants, and refuse everyone el
   assert.equal((await cli(reader, ["peer", "remove", "studio"])).code, 0);
   const second = { accepting: await cli(reader, ["pair", readerInvite.invite, "--yes", "--name", "studio", "--request", "files"]), inviting: await readerInvite.finished() };
   assert.equal(second.accepting.code, 0, second.accepting.stderr);
-  assert.match(second.inviting.stdout, /It may use this machine's: files\. This machine may use its: none\./);
+  assert.match(second.inviting.stdout, /It may use this machine's: files\. This machine may use its: shell, files, sessions\./);
   const denied = await cli(reader, ["run", "studio", "--", "printf x"]);
   assert.equal(denied.code, 4, denied.stderr);
   assert.match(denied.stderr, /^Permission denied: shell not granted to reader\. To allow it, run on studio: cns peer grant reader shell$/m);
@@ -246,13 +246,13 @@ test("two devices pair, run commands within their grants, and refuse everyone el
     assert.equal((await cli(reader, ["stop", "--state", reader.state])).code, 0);
   }
 
-  // --yes alone grants nothing; the invited device saves the other under the name the invite suggests.
+  // --yes alone grants all and --grant none nothing; the invited device saves the other under the name the invite suggests.
   const guest = await device("guest");
-  const third = await pairWith(guest, ["--name", "guest"], []);
+  const third = await pairWith(guest, ["--name", "guest", "--grant", "none"], []);
   const inviterName = suggestedName(os.hostname());
   assert.equal(third.accepting.code, 0, third.accepting.stderr);
-  assert.match(third.accepting.stdout, new RegExp(`^Paired with ${inviterName} \\([a-z2-7-]+\\)\\. This device may use its: none\\. It may use this device's: none\\.$`, "m"));
-  assert.match(third.inviting.stdout, /Paired with guest \([a-z2-7-]+\)\. It may use this machine's: none\. This machine may use its: none\./);
+  assert.match(third.accepting.stdout, new RegExp(`^Paired with ${inviterName} \\([a-z2-7-]+\\)\\. This device may use its: none\\. It may use this device's: shell, files, sessions\\.$`, "m"));
+  assert.match(third.inviting.stdout, /Paired with guest \([a-z2-7-]+\)\. It may use this machine's: none\. This machine may use its: shell, files, sessions\./);
   assert.equal((await cli(guest, ["run", inviterName, "--", "printf x"])).code, 4);
   const refusedCopy = await cli(guest, ["cp", `${inviterName}:note.txt`, path.join(guest.dir, "note.txt")]);
   assert.equal(refusedCopy.code, 4, refusedCopy.stderr);
@@ -270,21 +270,22 @@ test("two devices pair, run commands within their grants, and refuse everyone el
   assert.deepEqual(JSON.parse(guestAfter.stdout)[0].access, ["shell"]);
   assert.equal((await cli(guest, ["peers", "--state", guest.state])).stderr, "");
 
-  // At a terminal, the accepting side asks what the other device may use, until the answer is valid.
+  // At a terminal, the accepting side asks what the other device may use, until the answer is valid; Enter answers all.
+  // --yes alone on the inviting side grants all that was asked.
   const asked = await device("asked");
-  const askedInvite = await startInvite(["--name", "asked", "--grant", "all"]);
+  const askedInvite = await startInvite(["--name", "asked"]);
   const accepting = inTerminal(t, ["pair", askedInvite.invite, "--state", asked.state], asked.env);
   await accepting.waitFor("Pair with it?");
   accepting.write("y\r");
   await accepting.waitFor("Save it as");
   accepting.write("\r");
-  await accepting.waitFor(`What may ${inviterName} use on this device?`);
+  await accepting.waitFor(`What may ${inviterName} use on this device? all, none,`);
   accepting.write("root\r");
-  await accepting.waitFor("Answer none, shell");
-  accepting.write("shell\r");
+  await accepting.waitFor("Answer all, none, shell");
+  accepting.write("\r");
   assert.equal(await accepting.exited, 0, accepting.output);
-  assert.match(accepting.output, new RegExp(`It may use this device's: shell\\.`));
-  assert.match((await askedInvite.finished()).stdout, /Paired with asked \([a-z2-7-]+\)\. It may use this machine's: shell, files, sessions\. This machine may use its: shell\./);
+  assert.match(accepting.output, new RegExp(`It may use this device's: shell, files, sessions\\.`));
+  assert.match((await askedInvite.finished()).stdout, /Paired with asked \([a-z2-7-]+\)\. It may use this machine's: shell, files, sessions\. This machine may use its: shell, files, sessions\./);
 
   // A device studio never paired with is refused before anything is exported, and a URL is no target.
   process.env.CNS_CONFIG_DIR = stranger.dir;

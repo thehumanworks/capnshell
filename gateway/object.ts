@@ -13,7 +13,7 @@ import { LegacySessions } from "../src/mcp/legacy-sessions.js";
 import { openList, openLists, type MemberList } from "../src/mesh.js";
 import { createMcpServer, TOOL_NAMES, type CopyLimits, type ToolCall, type ToolName } from "../src/mcp/server.js";
 import { decisionSchema, decodeInvite, type PairingApi } from "../src/pairing.js";
-import { expandGrants, type Permission } from "../src/peers.js";
+import { expandGrants, PRESETS, type Permission } from "../src/peers.js";
 import { DEFAULT_RELAY } from "../src/relay-config.js";
 import { connectFirst, rpcSession } from "../src/secure.js";
 import { plain } from "../src/terminal.js";
@@ -71,8 +71,8 @@ export const CONSENT_MS = 10 * 60 * 1000;
 const PROPOSAL_WAIT_MS = 10 * 60 * 1000;
 /** Audit entries kept; older ones are dropped. */
 const MAX_AUDIT = 10_000;
-/** What `cns gateway pair` asks a device for unless told otherwise: commands, files and sessions of its own, never others' sessions. */
-export const DEFAULT_REQUESTS: readonly Permission[] = ["shell", "files", "sessions:create"];
+/** What the gateway asks a device for when `cns gateway pair` names nothing: all, as cns pair asks for. A newer cns names all itself. */
+export const DEFAULT_REQUESTS: readonly Permission[] = PRESETS.all;
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 /**

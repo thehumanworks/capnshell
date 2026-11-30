@@ -44,7 +44,10 @@ test("mesh members reach each other as far as each allows, and the admin's list 
   const joined = await mesh(laptop, ["join", "home", "--via", "hub", "--allow", "shell"]);
   assert.equal(joined.code, 0, joined.output);
   assert.match(joined.stdout, /Joined the mesh home, run by hub\. Other members: studio\.\nMembers may use here: shell\./);
-  assert.equal((await mesh(studio, ["join", "home", "--via", "hub", "--allow", "all"])).code, 0);
+  // Without --allow, members may use all here.
+  const allowsAll = await mesh(studio, ["join", "home", "--via", "hub"]);
+  assert.equal(allowsAll.code, 0, allowsAll.output);
+  assert.match(allowsAll.stdout, /\nMembers may use here: shell, files, sessions\.\n$/);
   const again = await mesh(studio, ["join", "home", "--via", "hub"]);
   assert.match(again.stderr, /already has a mesh named home/);
   // Only the admin changes who is in it.
@@ -148,14 +151,11 @@ test("a mesh bot token makes a machine nobody sits at a member that others reach
   assert.equal((await mesh(hub, ["add", "home", "laptop"])).code, 0);
   assert.equal((await mesh(laptop, ["join", "home", "--via", "hub", "--allow", "shell"])).code, 0);
 
-  // The admin says what members may use on the bot, and prints the token alone on stdout.
-  const unsaid = await mesh(hub, ["token", "home", "ci"]);
-  assert.equal(unsaid.code, 1);
-  assert.match(unsaid.stderr, /Say what other members may use on the bot: --allow/);
-  const minted = await mesh(hub, ["token", "home", "ci", "--allow", "shell"]);
+  // Without --allow, members may use all on the bot; the token is alone on stdout.
+  const minted = await mesh(hub, ["token", "home", "ci"]);
   assert.equal(minted.code, 0, minted.output);
   assert.match(minted.stdout, /^cnsbot1:[A-Za-z0-9_-]+\n$/);
-  assert.match(minted.stderr, /Token for ci \(fingerprint [a-z2-7-]+\), a member of home \(version 3\)\. Members may use there: shell\./);
+  assert.match(minted.stderr, /Token for ci \(fingerprint [a-z2-7-]+\), a member of home \(version 3\)\. Members may use there: shell, files, sessions\./);
   const token = minted.stdout.trim();
   // hub keeps the bot's public key only, and members learn of the bot from hub.
   assert.ok(!(await readFile(path.join(hub.dir, "peers", "ci"), "utf8")).includes(token.slice(20, 60)));

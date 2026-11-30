@@ -126,9 +126,10 @@ function checkBotName(state: MeshState, bot: string): void {
 }
 
 /**
- * `cns mesh token NAME BOT --allow GRANTS`: a token that makes a machine nobody sits at a
- * member of the mesh, as BOT (mesh-token.ts). The token goes to stdout, once, so it can be
- * piped into a secret store; this device keeps only the bot's public key.
+ * `cns mesh token NAME BOT [--allow GRANTS]`: a token that makes a machine nobody sits at a
+ * member of the mesh, as BOT (mesh-token.ts); members may use all on it unless --allow says
+ * less. The token goes to stdout, once, so it can be piped into a secret store; this device
+ * keeps only the bot's public key.
  *
  * With --code, the token goes instead to the machine that types the short code this shows,
  * with `cns mesh join --code CODE`, through the relay as a pairing invite does
@@ -138,8 +139,7 @@ function checkBotName(state: MeshState, bot: string): void {
 export async function botToken(name: string, bot: string, options: StateOption & { allow?: string; limit?: string; code?: boolean; expires?: string }): Promise<void> {
   const { identity } = ensureIdentity();
   const state = adminOf(name, identity.publicKey);
-  if (options.allow === undefined) throw new Error("Say what other members may use on the bot: --allow none, shell, files, sessions, all, or permissions.");
-  const allow = grantsFrom(options.allow);
+  const allow = grantsFrom(options.allow ?? "all");
   const limit = options.limit === undefined ? undefined : grantsFrom(options.limit);
   checkBotName(state, bot);
   // Check what can fail before a code is shown.
@@ -256,11 +256,14 @@ export async function removeMembers(name: string, devices: string[], options: St
   if (!live) console.log("Start this device's daemon so members get the new list: cns up.");
 }
 
-/** `cns mesh join NAME --via ADMIN`: take part in a mesh that a device paired with this one runs. With --code, become a bot instead (joinByCode). */
+/**
+ * `cns mesh join NAME --via ADMIN`: take part in a mesh that a device paired with this one runs,
+ * letting members use all here unless --allow says less. With --code, become a bot instead (joinByCode).
+ */
 export async function joinMesh(name: string | undefined, options: StateOption & { via?: string; allow?: string; code?: string[] }): Promise<void> {
   if (options.code !== undefined) { await joinByCode(name, { ...options, code: options.code }); return; }
   if (name === undefined || options.via === undefined) throw new Error("Say which mesh and its admin: cns mesh join NAME --via DEVICE. For a code from cns mesh token --code: cns mesh join --code CODE.");
-  const allow = grantsFrom(options.allow);
+  const allow = grantsFrom(options.allow ?? "all");
   checkRoom(name);
   const expect = resolvePeer(options.via);
   if (getPeer(options.via)?.mesh !== undefined) throw new Error(`${options.via} is here as a mesh member. Join through the mesh's admin, a device paired with this one directly.`);

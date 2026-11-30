@@ -14,7 +14,9 @@ until a person on it paired with the other device, or joined a mesh, and chose w
   `cns peer remove` (with or without `--everywhere`), `cns mesh join|allow|add|remove|delete|token`
   or `cns gateway approve` only when the user asks for that change. Otherwise give them the
   exact command to run.
-- Ask for the narrowest grant that does the job.
+- Ask for the narrowest grant that does the job. Pairing, `cns mesh join` and `cns mesh token`
+  give the other side `all` unless `--grant` or `--allow` says less, so pass one when the user
+  wants less.
 - Pairing needs a person on both devices to compare fingerprints. Use `--yes` only after they
   have, and say so.
 - A bot token (`cns mesh token`) is a credential. Never print it into a transcript.
@@ -118,7 +120,7 @@ those networks until it is removed: `cns peer remove NAME --everywhere`.
 
 ```sh
 studio $ cns pair                          # shows a code such as 42-orbit-canyon-velvet, waits
-laptop $ cns pair 42-orbit-canyon-velvet   # both show fingerprints and ask what to allow
+laptop $ cns pair 42-orbit-canyon-velvet   # both show fingerprints and ask what to allow (Enter: all)
 ```
 
 `cns pair --long` prints a `cns1:` invite for pairing without the relay. Both daemons must
@@ -133,7 +135,7 @@ laptop $ cns mesh join home --via hub --allow shell
 studio $ cns mesh join home --via hub --allow files
 ```
 
-`--allow` (default none) is what members may use on the joining device; the admin's
+`--allow` (default `all`) is what members may use on the joining device; the admin's
 `cns mesh add home laptop --limit GRANTS` narrows one member further. A CI runner joins with
 a token, written to a new private file on the admin:
 `(umask 077; set -C; cns mesh token home ci --allow none >ci.token)`. Move it securely, then
