@@ -325,7 +325,7 @@ export interface MeshTokenArgs {
 }
 
 export interface MeshTokenFlags extends GlobalFlags {
-  /** Required: what other members may use on the bot: none, shell, files, sessions, all, or permissions */
+  /** What other members may use on the bot: all, none, shell, files, sessions, or permissions (default: all) */
   allow?: string;
   /** The most the bot may use on other members, whatever they allow */
   limit?: string;
@@ -359,7 +359,7 @@ export interface MeshJoinArgs {
 export interface MeshJoinFlags extends GlobalFlags {
   /** The device that runs the mesh, by its name here */
   via?: string;
-  /** What members may use on this device: none, shell, files, sessions, all, or permissions (default: none) */
+  /** What members may use on this device: all, none, shell, files, sessions, or permissions (default: all) */
   allow?: string;
   /** The code cns mesh token --code shows on the admin: this machine, new to cns, becomes that bot */
   code?: string;
@@ -525,7 +525,7 @@ export interface GatewayPairFlags extends GlobalFlags {
   json?: boolean;
   /** The gateway's name for the device (default: the name it suggests) */
   name?: string;
-  /** What the gateway asks to use there (default: shell,files,sessions:create) */
+  /** What the gateway asks to use there: all, shell, files, sessions, or permissions (default: all) */
   request?: string;
 }
 
@@ -621,9 +621,9 @@ export interface PairArgs {
 export interface PairFlags extends GlobalFlags {
   /** Save the other device under this name */
   name?: string;
-  /** With an invite: what to ask for on the other device: shell, files, sessions, all, or permissions (default: all) */
+  /** With an invite: what to ask for on the other device: all, shell, files, sessions, or permissions (default: all) */
   request?: string;
-  /** What the other device may do here: none, shell, files, sessions, all, or permissions. Without --grant either side asks, and --yes alone grants nothing; the inviting device grants at most what was requested */
+  /** What the other device may do here: all, none, shell, files, sessions, or permissions (default: all). Without --grant either side asks, and Enter or --yes answers all; the inviting device grants at most what was requested */
   grant?: string;
   /** How long a code or invite stays valid (default: 5) */
   expires?: string;

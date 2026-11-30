@@ -284,7 +284,7 @@ cmd "peer" help="Manage paired devices: their names, grants and addresses" {
     }
 }
 cmd "mesh" help="Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it" {
-    long_help "Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it\n\nOn the device that runs it:  cns mesh create home\n                             cns mesh add home laptop studio     (devices paired with this one)\nOn each of those:            cns mesh join home --via NAME --allow shell\n                             (NAME: its name for the device that runs the mesh)\nEvery member then reaches every other one, without pairing with each, as far as each allows:\n--allow, or later cns mesh allow, sets what members may use on that device, and the admin's\ncns mesh add --limit narrows it for one member. The member list is signed by the device that runs\nthe mesh, and devices pass the newest one to each other over their encrypted links."
+    long_help "Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it\n\nOn the device that runs it:  cns mesh create home\n                             cns mesh add home laptop studio     (devices paired with this one)\nOn each of those:            cns mesh join home --via NAME\n                             (NAME: its name for the device that runs the mesh)\nEvery member then reaches every other one, without pairing with each, as far as each allows:\nall, unless join's --allow, or later cns mesh allow, says less on that device. The admin's\ncns mesh add --limit narrows it for one member. The member list is signed by the device that runs\nthe mesh, and devices pass the newest one to each other over their encrypted links."
     cmd "create" help="Start a mesh that this device runs" {
         flag "-S --state" help="Local daemon state file" {
             arg "<path>"
@@ -304,7 +304,7 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
     }
     cmd "token" help="Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT" {
         long_help "Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT\n\nThe token goes to stdout, once; store it as a secret. On the bot's machine, set CNS_TOKEN to it:\nany cns command there first makes the machine the bot, and CNS_TOKEN=... cns up runs it as a member\nthe others reach. For a mounted secret, use cns up --token-file PATH instead of CNS_TOKEN.\nThe token works again on a new machine, one machine at a time. To revoke it\nand free its name on this device: cns mesh remove NAME BOT --unpair.\n\nTo type it by hand instead, on a machine with no other way in:\nOn this device:       cns mesh token home box --allow shell --code   (shows a code and waits)\nOn the bot's machine: cns mesh join --code 42-orbit-canyon-velvet, then cns up\nThe code works once, through the relay, like a pairing code. Three wrong tries end it, and\nnothing is added to the mesh until the right code is typed."
-        flag "-a --allow" help="Required: what other members may use on the bot: none, shell, files, sessions, all, or permissions" {
+        flag "-a --allow" help="What other members may use on the bot: all, none, shell, files, sessions, or permissions (default: all)" {
             arg "<grants>"
         }
         flag "-l --limit" help="The most the bot may use on other members, whatever they allow" {
@@ -332,7 +332,7 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
         flag "-v --via" help="The device that runs the mesh, by its name here" {
             arg "<device>"
         }
-        flag "-a --allow" help="What members may use on this device: none, shell, files, sessions, all, or permissions (default: none)" {
+        flag "-a --allow" help="What members may use on this device: all, none, shell, files, sessions, or permissions (default: all)" {
             arg "<grants>"
         }
         flag "-c --code" help="The code cns mesh token --code shows on the admin: this machine, new to cns, becomes that bot" {
@@ -467,7 +467,7 @@ cmd "gateway" help="Administer the gateway that lets Claude's connectors reach d
         flag "-n --name" help="The gateway's name for the device (default: the name it suggests)" {
             arg "<name>"
         }
-        flag "-r --request" help="What the gateway asks to use there (default: shell,files,sessions:create)" {
+        flag "-r --request" help="What the gateway asks to use there: all, shell, files, sessions, or permissions (default: all)" {
             arg "<grants>"
         }
         arg "<code>…" var=#true var_min=1
@@ -551,10 +551,10 @@ cmd "pair" help="Pair this device with another: show a pairing code, or type the
     flag "-n --name" help="Save the other device under this name" {
         arg "<name>"
     }
-    flag "-r --request" help="With an invite: what to ask for on the other device: shell, files, sessions, all, or permissions (default: all)" {
+    flag "-r --request" help="With an invite: what to ask for on the other device: all, shell, files, sessions, or permissions (default: all)" {
         arg "<grants>"
     }
-    flag "-g --grant" help="What the other device may do here: none, shell, files, sessions, all, or permissions. Without --grant either side asks, and --yes alone grants nothing; the inviting device grants at most what was requested" {
+    flag "-g --grant" help="What the other device may do here: all, none, shell, files, sessions, or permissions (default: all). Without --grant either side asks, and Enter or --yes answers all; the inviting device grants at most what was requested" {
         arg "<grants>"
     }
     flag "-e --expires" help="How long a code or invite stays valid (default: 5)" {
