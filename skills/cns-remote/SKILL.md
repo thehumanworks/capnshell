@@ -34,6 +34,8 @@ tar czf - src | cns run studio -- 'tar xzf - -C /srv/app'
 - There is no deadline by default. Pass `--timeout MS` for anything that could hang (exit 124).
 - stdout and stderr stream back unchanged, with no size limit, and the exit status is the
   command's. Filter big output on the device (`| tail -50` inside the quotes).
+- A device that is not paired: when the user gives you a code that `cns serve` shows there,
+  `cns run 42-orbit-canyon-velvet -n -- 'uname -a'` runs one command with it, once (cns-access).
 
 ## Several devices at once
 
@@ -308,7 +310,7 @@ process.
 | --- | --- |
 | 0 / other | The remote command's own status (`run`) |
 | 1 | cns error, `screen --until` saw the program end, or `run` on several devices did not exit 0 on all |
-| 3 | The device's identity changed or it no longer accepts this one: stop, see cns-troubleshoot |
+| 3 | The device's identity changed or it no longer accepts this one: stop, see cns-troubleshoot. With a code: it was wrong, used or expired; ask for a new one |
 | 4 | Permission denied: the message names the grant and the command to run on the device |
 | 5 | `cns doctor`: no address answered |
 | 124 | `--timeout` passed |

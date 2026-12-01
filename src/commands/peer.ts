@@ -19,6 +19,7 @@ import { ensureIdentity, fingerprint, type Identity, type PublicKey } from "../i
 import { GrantedShell, type GrantHolder } from "../granted-shell.js";
 import { createInvite, decisionSchema, PairingApi, suggestedName } from "../pairing.js";
 import { InviteBook } from "../invites.js";
+import { createOneOff, DECLINED_ONE_OFF, ONE_OFF_IDLE_MS, OneOffApi, OneOffBook } from "../one-off.js";
 import { advertisedSchema, describeGrants, explainDenial, findPairedPeer, getPeer, heldGrantsSchema, isRevoked, lanSchema, learnAddresses, listPeers, revokedDevices, savePairedPeer, updatePairedPeer, type LanCard, type PeerEntry } from "../peers.js";
 import { removePeerFile } from "../peer-files.js";
 import { lanCards } from "../wake.js";
@@ -74,7 +75,7 @@ interface Session {
   peer?: { name: string; publicKey: PublicKey; daemon: boolean };
   /** What the paired device may do here, shared with its GrantedShell so additions apply live. */
   grants?: GrantHolder;
-  /** A device that arrived with an invite and may only propose a pairing; not a peer to select. */
+  /** A device that arrived with an invite or a one-off code, which may only propose a pairing or ask to run one command; not a peer to select. */
   pairing?: boolean;
   /** When the link was made, to tell two daemons dialing at once from a link that has gone stale. */
   since: number;
@@ -164,6 +165,8 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     daemon && !entry.gateway && grants.current.length ? lanCards() : [];
   /** Invites handed out and not yet settled (invites.ts). */
   const invites = new InviteBook();
+  /** One-off codes cns serve handed out and not yet ended (one-off.ts). */
+  const oneOffs = new OneOffBook();
   const links = new Map<string, { stop: () => void; publicKey: PublicKey }>();
   /** The standing daemon link to a paired device, if any, answered yet or not; one command's connection does not count. */
   const linkTo = (publicKey: PublicKey) => [...sessions.values()].find((session) => session.peer?.publicKey === publicKey && session.peer.daemon);
@@ -267,6 +270,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     for (const channel of relayAnswers.values()) channel?.close("The daemon is stopping");
     relayAnswers.clear();
     invites.endAll();
+    oneOffs.endAll();
     for (const session of sessions.values()) remove(session);
     const kept = holders?.kept ?? [];
     ptys[Symbol.dispose]();
@@ -715,7 +719,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       if (stale.length) announce(`Forgot sandboxes offline too long: ${stale.map(({ name }) => name).join(", ")}.`);
     } catch (error) { announce(`Sandboxes: ${errorMessage(error)}`); }
   }
-  const secretFor = (id: string) => invites.secretFor(id);
+  const secretFor = (id: string) => invites.secretFor(id) ?? oneOffs.secretFor(id);
   /** What an invited device gets instead of a shell: one chance to propose a pairing. */
   function pairingFor(inviteId: string, peer: PublicKey): PairingApi {
     // A device that leaves before the decision would never save its side: end the invite instead.
@@ -726,6 +730,51 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       const { accept, granted, reason } = await decided;
       return { accept, ...granted ? { granted } : {}, ...reason ? { reason } : {} };
     }, () => invites.left(inviteId, peer));
+  }
+  /**
+   * What a device that proved a one-off code gets instead of a shell: one call that asks to run one
+   * command, which runs once cns serve allows it, as this device's user, in a shell of its own with
+   * the audit log's entries of a paired device's command. `hangUp` ends the connection: when no
+   * command arrives in time, and after the command ended.
+   */
+  function oneOffFor(id: string, peer: PublicKey, hangUp: (reason: string) => void): OneOffApi {
+    const owner = fingerprint(peer);
+    let shell: GrantedShell | undefined;
+    /** Why the code ended while its command ran, which ended the command. */
+    let endedBy: string | undefined;
+    const idle = setTimeout(() => hangUp("No command arrived in time."), ONE_OFF_IDLE_MS);
+    idle.unref?.();
+    return new OneOffApi(async (request, sink, input) => {
+      clearTimeout(idle);
+      // While the command waits for cns serve, the device hears why the code ended from this call.
+      const stop = (why: string) => {
+        endedBy = why;
+        shell?.[Symbol.dispose]();
+      };
+      announce(`One-off code: ${request.name} (${owner}) asks to run a command; waiting for cns serve to decide.`);
+      try {
+        if (!(await oneOffs.ask(id, peer, request, stop))) throw new Error(DECLINED_ONE_OFF);
+        // The label holds a space, so the name the device gave itself never reads as a paired device's in the audit log.
+        shell = new GrantedShell(new ShellApi(ptys, { owner }), ["shell"], `one-off ${request.name}`, owner, undefined, undefined, undefined, undefined, audit);
+        let result;
+        try { result = await shell.exec(sink, request.command, { ...request.cwd === undefined ? {} : { cwd: request.cwd }, ...request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs } }, input); }
+        catch (error) {
+          oneOffs.finished(id, error instanceof Error ? error : new Error(errorMessage(error)));
+          throw error;
+        }
+        if (endedBy) throw new Error(`${endedBy} The command was ended.`);
+        oneOffs.finished(id, result);
+        return result;
+      } finally {
+        shell?.[Symbol.dispose]();
+        // Time for the answer to reach the device, which closes the connection itself once it has it.
+        setTimeout(() => hangUp("The one-off command ended."), 2000).unref?.();
+      }
+    }, () => {
+      clearTimeout(idle);
+      oneOffs.left(id, peer);
+      shell?.[Symbol.dispose]();
+    });
   }
   const pairing: PairingController | undefined = daemon ? {
     identity: () => ({ publicKey: identity.publicKey, fingerprint: identity.fingerprint }),
@@ -772,6 +821,14 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     },
     async forget(publicKey) { forget(publicKey); },
     cancel: (id) => invites.cancel(id),
+    async oneOff(ttlMs) {
+      const code = createOneOff(identity.publicKey, advertised(), ttlMs, suggestedName(os.hostname()));
+      oneOffs.open(code.id, code.secret, code.expiresAt, ttlMs);
+      return { id: code.id, text: code.text, expiresAt: code.expiresAt };
+    },
+    awaitOneOff: (id) => oneOffs.awaitAsk(id),
+    decideOneOff: (id, allow) => oneOffs.decide(id, allow),
+    cancelOneOff: (id) => oneOffs.cancel(id),
     queue: queue!,
     forwards: forwards!,
   } : undefined;
@@ -963,7 +1020,8 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
         channel.close("Duplicate link");
         return undefined;
       }
-      const offered = invite ? { local: pairingFor(invite.id, peer), name: undefined, grants: undefined } : offerTo(peer, mode === "daemon");
+      const offered = !invite ? offerTo(peer, mode === "daemon")
+        : { local: oneOffs.phase(invite.id) ? oneOffFor(invite.id, peer, (reason) => channel.close(reason)) : pairingFor(invite.id, peer), name: undefined, grants: undefined };
       if (outcome === "replace") remove(held!);
       const remote = rpcSession<ShellApi>(channel, offered.local);
       const session = register({ close: (reason) => channel.close(reason), outbound: false, via }, offered.local, remote, address,

@@ -584,6 +584,17 @@ cmd "pair" help="Pair this device with another: show a pairing code, or type the
     }
     arg "[code]…" help="The code the other device shows, such as 42-orbit-canyon-velvet, or a cns1:... invite" required=#false var=#true
 }
+cmd "serve" help="Let one device that is not paired with this one run one command here, by a code that works once" {
+    long_help "Let one device that is not paired with this one run one command here, by a code that works once\n\nOn this device:          cns serve                                      (shows a code and waits)\nOn the other device:     cns run 42-orbit-canyon-velvet -- uname -a\ncns serve shows the other device's fingerprint and the command, and asks before running it as\nyour user, in your shell, from your home folder unless --cwd says otherwise. Output, input and\nthe exit status reach the other device as with cns run. Then cns serve says how it ended and\nexits. Nothing is saved on either device: no pairing, no grant.\nThe code works for one command, while cns serve waits, for 5 minutes unless --expires says\notherwise. Three wrong tries, Ctrl-C or a declined command end it; Ctrl-C also ends a command\nthat is running. The short code goes through the relay built into cns, which cannot read the\ncommand or its output. Without the relay, cns serve --long prints a whole code to paste with\ncns run 'cnsrun1:...' -- command. cns serve uses this device's daemon, and starts it if needed.\nExit 0 once the command ran, whatever its status; 3 when the code ended unused or was declined."
+    flag "-e --expires" help="How long the code stays valid (default: 5, at most 60)" {
+        arg "<minutes>"
+    }
+    flag "-l --long" help="Print the whole cnsrun1: code to paste instead of a short one, for use without the relay or from scripts"
+    flag "-y --yes" help="Run the command without asking: whoever has the code runs what they choose"
+    flag "-S --state" help="Local daemon state file" {
+        arg "<path>"
+    }
+}
 cmd "peers" help="List paired devices with their status" {
     flag "-j --json" help="Print the list as JSON"
     flag "-S --state" help="Local daemon state file" {

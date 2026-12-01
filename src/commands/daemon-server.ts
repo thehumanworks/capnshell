@@ -5,6 +5,7 @@ import Bun from "bun";
 import { newBunWebSocketRpcSession, RpcTarget, type BunWebSocketTransport } from "capnweb";
 import type { ConnectionController, PeerController } from "../console.js";
 import type { Decision, Proposal } from "../pairing.js";
+import { MAX_ONE_OFF_MS, type Asked, type Ran } from "../one-off.js";
 import type { KeptForwards } from "../kept-forwards.js";
 import type { CommandQueue } from "../queue.js";
 import type { AccessOptions, GlobOptions, PtyOptions, PtySessionOptions, PtySink, ReadFileOptions, RenameOptions, RunOptions, ShellApi, WriteAtOptions } from "../shell.js";
@@ -35,6 +36,14 @@ export interface PairingController {
   meshChanged(): Promise<void>;
   /** End an invite nobody will decide on, telling a waiting device so. */
   cancel(id: string): void;
+  /** A one-off code's ticket, with which one device that is not paired may ask to run one command (one-off.ts), valid for `ttlMs`. */
+  oneOff(ttlMs: number): Promise<{ id: string; text: string; expiresAt: number }>;
+  /** Resolves once a device has proved the code and asked to run its command. */
+  awaitOneOff(id: string): Promise<Asked>;
+  /** Allow or decline that command; allowing resolves once it has ended, with how. */
+  decideOneOff(id: string, allow: boolean): Promise<Ran | undefined>;
+  /** End a code nobody will decide on, and its command if it runs. */
+  cancelOneOff(id: string): void;
   /** The commands queued with cns run --when-online or --at, which the daemon runs (queue.ts). */
   queue: Pick<CommandQueue, "add" | "list" | "cancel">;
   /** The forwards cns forward --keep hands the daemon, which it keeps (kept-forwards.ts). */
@@ -78,6 +87,8 @@ export class ControlApi extends RpcTarget {
   #pairing: PairingController | undefined;
   /** Invites made through this control connection that are not decided yet. */
   #invites = new Set<string>();
+  /** One-off codes made through this control connection whose command has not ended. */
+  #oneOffs = new Set<string>();
   #closed = new AbortController();
   /** Close this control connection, as the daemon does when a link it lent over it ends. */
   #hangUp: (reason: string) => void;
@@ -113,6 +124,19 @@ export class ControlApi extends RpcTarget {
     const result = await this.#paired().decide(id, decision);
     this.#invites.delete(id);
     return result;
+  }
+  /** cns serve: a one-off code, which ends when this control connection closes. */
+  async oneOff(ttlMs: number) {
+    if (typeof ttlMs !== "number" || !(ttlMs > 0 && ttlMs <= MAX_ONE_OFF_MS)) throw new TypeError(`A one-off code lasts up to ${MAX_ONE_OFF_MS} ms.`);
+    const created = await this.#paired().oneOff(ttlMs);
+    this.#oneOffs.add(created.id);
+    return created;
+  }
+  awaitOneOff(id: string) { return this.#paired().awaitOneOff(id); }
+  async decideOneOff(id: string, allow: boolean) {
+    // Kept until the command ends, so that closing this connection while it runs ends it.
+    try { return await this.#paired().decideOneOff(id, allow === true); }
+    finally { this.#oneOffs.delete(id); }
   }
   dial(name: string) { return this.#paired().dial(name); }
   refresh(name: string) { return this.#paired().refresh(name); }
@@ -177,6 +201,9 @@ export class ControlApi extends RpcTarget {
     // A cns pair that went away leaves nobody to decide: end its invites, so no device waits for an answer.
     for (const id of this.#invites) this.#pairing?.cancel(id);
     this.#invites.clear();
+    // A cns serve that went away ends its code, and the command it allowed.
+    for (const id of this.#oneOffs) this.#pairing?.cancelOneOff(id);
+    this.#oneOffs.clear();
   }
 }
 

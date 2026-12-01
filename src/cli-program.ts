@@ -77,7 +77,10 @@ export function createCli(): AnyCommand {
   }, async (config) => {
     const { sessionsEverywhere } = await import("./commands/sessions-everywhere.js");
     process.exitCode = await sessionsEverywhere(config);
-  }, act);
+  }, act, async (config) => {
+    const { runByCode } = await import("./commands/one-off-cli.js");
+    process.exitCode = await runByCode(config);
+  });
 
   const find = Command.make("find", {
     pattern: operand("pattern", "Part of the file's name, or a glob such as '*.pdf' or 'report-202?.*'"),
@@ -518,6 +521,27 @@ export function createCli(): AnyCommand {
   }, act(async ({ code, options }) => { const { pair } = await import("./commands/pairing-cli.js"); await pair(code.length ? code : undefined, options); })).pipe(
     describe("Pair this device with another: show a pairing code, or type the code the other device shows", "On the device you want to reach:  cns pair                        (shows a code and waits)\nOn the other device:              cns pair 42-orbit-canyon-velvet\nThe code works once, through the relay built into cns; the first four letters of each word are\nenough. Three wrong tries end it. Without the relay, cns pair --long prints an invite to paste\nwith cns pair 'cns1:...'. Both sides show the other's fingerprint and ask before saving anything."));
 
+  const serve = Command.make("serve", {
+    expires: text("expires", "e", "minutes", "How long the code stays valid (default: 5, at most 60)"),
+    long: toggle("long", "l", "Print the whole cnsrun1: code to paste instead of a short one, for use without the relay or from scripts"),
+    yes: toggle("yes", "y", "Run the command without asking: whoever has the code runs what they choose"),
+    state: stateFlag(),
+  }, act(async (options) => { const { serve } = await import("./commands/one-off-cli.js"); await serve(options); })).pipe(
+    describe("Let one device that is not paired with this one run one command here, by a code that works once", [
+      "On this device:          cns serve                                      (shows a code and waits)",
+      "On the other device:     cns run 42-orbit-canyon-velvet -- uname -a",
+      "cns serve shows the other device's fingerprint and the command, and asks before running it as",
+      "your user, in your shell, from your home folder unless --cwd says otherwise. Output, input and",
+      "the exit status reach the other device as with cns run. Then cns serve says how it ended and",
+      "exits. Nothing is saved on either device: no pairing, no grant.",
+      "The code works for one command, while cns serve waits, for 5 minutes unless --expires says",
+      "otherwise. Three wrong tries, Ctrl-C or a declined command end it; Ctrl-C also ends a command",
+      "that is running. The short code goes through the relay built into cns, which cannot read the",
+      "command or its output. Without the relay, cns serve --long prints a whole code to paste with",
+      "cns run 'cnsrun1:...' -- command. cns serve uses this device's daemon, and starts it if needed.",
+      "Exit 0 once the command ran, whatever its status; 3 when the code ended unused or was declined.",
+    ].join("\n")));
+
   const devices = Command.make("peers", { json: toggle("json", "j", "Print the list as JSON"), state: stateFlag() },
     act(async (options) => { const { peers } = await import("./commands/pairing-cli.js"); await peers(options); })).pipe(describe("List paired devices with their status"));
 
@@ -825,7 +849,7 @@ export function createCli(): AnyCommand {
     Command.withSubcommands([
       ...peer, find, daemon, mcp, peers, mesh, secret, skills, gateway,
       start("up", "Run this device as a paired peer: start its daemon, or report the running one (also cns daemon start)"),
-      pair, devices, audit, queue, status, doctor, upgrade, wake, forward, proxy, mount, identity, ui, attach,
+      pair, serve, devices, audit, queue, status, doctor, upgrade, wake, forward, proxy, mount, identity, ui, attach,
       stop("stop", `Stop the local daemon and its peer connections${keeps} (also cns daemon stop)`),
       completion, helpCommand(["cns"]),
     ]),

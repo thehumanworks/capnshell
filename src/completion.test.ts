@@ -73,7 +73,7 @@ test("commands and options come from the program, without hidden ones", async ()
   const top = await at([""]);
   for (const name of ["run", "shell", "cp", "sessions", "peer", "completion", "help"]) assert.ok(top.includes(name), name);
   assert.ok(!top.includes("__complete"));
-  assert.deepEqual(await at(["s"]), ["screen", "secret", "sessions", "shell", "skills", "status", "stop"]);
+  assert.deepEqual(await at(["s"]), ["screen", "secret", "serve", "sessions", "shell", "skills", "status", "stop"]);
   assert.deepEqual(await at(["peer", "re"]), ["remove", "revoke"]);
   assert.deepEqual(await at(["cp", "-"]), ["--help", "--no-target-directory", "--no-wake", "--recursive"]);
   assert.deepEqual(await at(["forward", "-"]), ["--device", "--help", "--json", "--keep", "--list", "--local", "--no-wake", "--state", "--stop"]);
