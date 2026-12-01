@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { generateIdentity, fingerprint, type PublicKey } from "./identity.js";
-import { applyMeshes, droppedBy, firstList, listsFor, memberGrants, newerLists, nextList, openList, planMesh, signList, writeMesh, type Member, type MemberList, type MeshState } from "./mesh.js";
+import { answerJoin, applyMeshes, droppedBy, firstList, listsFor, MAX_MEMBERS, memberGrants, newerLists, nextList, openList, planMesh, signList, writeMesh, type Member, type MemberList, type MeshState } from "./mesh.js";
 import { peerNames } from "./peer-files.js";
 import { savePairedPeer, type PeerEntry, type Permission } from "./peers.js";
 
@@ -139,6 +139,41 @@ test("applying a mesh leaves a member alone when a newer cns saved its record", 
     if (previous === undefined) delete process.env.CNS_CONFIG_DIR; else process.env.CNS_CONFIG_DIR = previous;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the admin lists a device paired with it that asks to join, as cns mesh add would, and only in a mesh it runs", () => {
+  const list = homeList(2, [member(laptop.publicKey, "laptop")]);
+  const states = [stateOf(list, [])];
+  const asks = (peer: PeerEntry, mesh: unknown = "home", self: PublicKey = admin.publicKey, given = states) => answerJoin({ self, mesh, states: given, peer, now: NOW + 1000 });
+  const studioHere = record("studio", studio.publicKey, { addresses: ["ws://192.0.2.7:47381"], grants: { incoming: ["shell", "files"], outgoing: [] } });
+
+  // studio is listed under the admin's name for it, with the addresses saved for it and no limit, one version up.
+  const joined = asks(studioHere);
+  assert.ok("list" in joined && joined.added);
+  assert.equal(joined.list.version, 3);
+  assert.equal(joined.list.v, 1);
+  assert.deepEqual(joined.list.members.at(-1), { key: studio.publicKey, name: "studio", addresses: ["ws://192.0.2.7:47381"] });
+  assert.equal(joined.list.issuedAt, new Date(NOW + 1000).toISOString());
+  // Asking again once listed changes nothing.
+  const again = asks(record("laptop", laptop.publicKey));
+  assert.ok("list" in again && !again.added);
+  assert.equal(again.list, list);
+
+  // Only the admin of that mesh lists anyone, and only in a mesh it has.
+  assert.deepEqual(asks(studioHere, "lab"), { refuse: "This device runs no mesh named lab." });
+  assert.deepEqual(asks(studioHere, "home", laptop.publicKey), { refuse: "This device runs no mesh named home." });
+  assert.deepEqual(asks(studioHere, "../home"), { refuse: "That is not a mesh name." });
+  assert.deepEqual(asks(studioHere, { mesh: "home" }), { refuse: "That is not a mesh name." });
+  // A device known here only through a mesh joins through its own pairing with the admin.
+  assert.match((asks(record("studio", studio.publicKey, { mesh: "lab" })) as { refuse: string }).refuse, /Only a device paired with the admin directly joins through it, and this device knows studio through the mesh lab\./);
+  // A name the list holds for another device or a token is not taken over.
+  assert.match((asks(record("laptop", stranger.publicKey)) as { refuse: string }).refuse, /already lists another member or token named laptop/);
+  // A full mesh takes no one more.
+  const full = homeList(2, Array.from({ length: MAX_MEMBERS - 1 }, () => generateIdentity()).map((identity, index) => member(identity.publicKey, `m${index}`)));
+  assert.deepEqual(asks(studioHere, "home", admin.publicKey, [stateOf(full, [])]), { refuse: `The mesh home has ${MAX_MEMBERS} members, as many as it may.` });
+  // At most 16 addresses go in the list, as it holds no more.
+  const many = asks(record("studio", studio.publicKey, { addresses: Array.from({ length: 20 }, (_, index) => `ws://192.0.2.${index + 1}:47381`) }));
+  assert.ok("list" in many && many.list.members.at(-1)!.addresses!.length === 16);
 });
 
 test("a device takes only a newer list its mesh's admin signed, for a mesh it is in", () => {

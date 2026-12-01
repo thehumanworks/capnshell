@@ -80,7 +80,7 @@ export async function createMesh(name: string, options: StateOption): Promise<vo
   const list = firstList(name, { key: identity.publicKey, name: suggestedName(os.hostname()) }, Date.now(), lastVersion(name));
   writeMesh({ name, admin: identity.publicKey, allow: [], signed: signList(list, identity) });
   await settle(options, identity.publicKey);
-  console.log(`${paint(process.stdout).green(`Created the mesh ${name}`)}, run by this device. Add devices paired with this one: cns mesh add ${name} DEVICE.`);
+  console.log(`${paint(process.stdout).green(`Created the mesh ${name}`)}, run by this device. A device paired with this one that may use its shell joins with cns mesh join ${name} --via NAME, where NAME is its name for this device. To add others, or limit one: cns mesh add ${name} DEVICE.`);
 }
 
 /**
@@ -345,22 +345,41 @@ export async function joinMesh(name: string | undefined, options: StateOption & 
   if (getPeer(options.via)?.mesh !== undefined) throw new Error(`${options.via} is here as a mesh member. Join through the mesh's admin, a device paired with this one directly.`);
   const { identity } = ensureIdentity();
   const connection = await connectDevice(expect, AbortSignal.timeout(JOIN_MS));
-  let answer: unknown;
+  const remote = connection.remote as unknown as { meshes(offered: unknown): Promise<unknown>; joinMesh(mesh: string): Promise<unknown> };
+  const listed = (offered: unknown) => openLists(offered).find(({ list }) => list.mesh === name && list.admin === expect.publicKey && list.members.some((member) => member.key === identity.publicKey));
+  let found: ReturnType<typeof listed>;
+  let asked = false;
   try {
-    answer = await (connection.remote as unknown as { meshes(offered: unknown): Promise<unknown> }).meshes(listsFor(expect.publicKey, listMeshes()));
-  } catch (error) {
-    throw new Error(`${options.via} did not answer with its meshes: ${errorMessage(error)}. Its cns may be older than meshes; upgrade it there.`, { cause: error });
+    let answer: unknown;
+    try { answer = await remote.meshes(listsFor(expect.publicKey, listMeshes())); }
+    catch (error) { throw new Error(`${options.via} did not answer with its meshes: ${errorMessage(error)}. Its cns may be older than meshes; upgrade it there.`, { cause: error }); }
+    found = listed(answer);
+    // Not listed yet: ask the admin to list this device, which it does for a device that may use its shell.
+    if (!found) {
+      asked = true;
+      let joined: unknown;
+      try { joined = await remote.joinMesh(name); }
+      catch (error) { throw new Error(joinRefused(name, options.via, errorMessage(error)), { cause: error }); }
+      found = listed([joined]);
+      if (!found) throw new Error(`${options.via} did not answer with a list of the mesh ${name} that holds this device. On ${options.via}, run: cns mesh add ${name} DEVICE, where DEVICE is its name for this device, then join again.`);
+    }
   } finally { connection.close(); }
-  const found = openLists(answer).find(({ list }) => list.mesh === name && list.admin === expect.publicKey);
-  if (!found?.list.members.some((member) => member.key === identity.publicKey)) {
-    throw new Error(`${options.via} runs no mesh ${name} with this device in it. On ${options.via}, run: cns mesh add ${name} DEVICE, where DEVICE is its name for this device.`);
-  }
   writeMesh({ name, admin: expect.publicKey, allow, signed: found.signed });
   await settle(options, identity.publicKey);
   const here = new Map(listPeers(() => {}).map((peer) => [peer.publicKey, peer.name]));
   const others = found.list.members.filter((member) => member.key !== identity.publicKey && member.key !== expect.publicKey).map((member) => here.get(member.key) ?? member.name);
-  console.log(`${paint(process.stdout).green(`Joined the mesh ${name}`)}, run by ${options.via}. Other members: ${others.length ? others.join(", ") : "none yet"}.`);
+  console.log(`${paint(process.stdout).green(`Joined the mesh ${name}`)}, run by ${options.via}${asked ? `, which listed this device (version ${found.list.version})` : ""}. Other members: ${others.length ? others.join(", ") : "none yet"}.`);
   console.log(`Members may use here: ${describeGrants(allow)}.${allow.length ? "" : ` To let them, run: cns mesh allow ${name} shell (or files, sessions, all).`}`);
+}
+
+/** Why the admin `via` did not list this device in the mesh `name` when asked (GrantedShell.joinMesh), and what to run instead. */
+function joinRefused(name: string, via: string, reason: string): string {
+  const add = `On ${via}, run: cns mesh add ${name} DEVICE, where DEVICE is its name for this device, then join again.`;
+  if (/^Permission denied: shell not granted/.test(reason)) return `${via} lists a device in its mesh by itself only when that device may use its shell, and this one may not. ${add}`;
+  if (/^This device runs no mesh named /.test(reason)) return `${via} runs no mesh named ${name}. cns mesh list on ${via} shows its meshes.`;
+  // A cns from before this answers with no such call.
+  if (/is not a function/.test(reason)) return `${via} runs no mesh ${name} with this device in it, and its cns is too old to list this device when asked. ${add} Or upgrade cns there (cns upgrade ${via}), then join again.`;
+  return `${via} did not list this device in the mesh ${name}: ${reason} ${add}`;
 }
 
 /**

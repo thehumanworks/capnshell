@@ -25,7 +25,9 @@ grants, and without changing the handshake, the relay or the gateway.
   `cns mesh join NAME --via ADMIN`, which fetches the list from the admin over that
   pairing. The admin's key is therefore one this device's person already confirmed,
   and joining needs no new code or secret. The device keeps the admin's key with the
-  mesh and never takes a list signed by another key.
+  mesh and never takes a list signed by another key. Since cns 2.34.0 a device that may
+  use the admin's shell is listed when it joins, without `cns mesh add` first
+  ([ADR 0023](0023-joining-without-add.md)).
 - **Records, not a new kind of peer.** A member saves every other member as a paired
   device record marked `mesh: NAME`. Handshakes, links, grants, commands and the
   daemon's dial loops then work as for any paired device. A device paired directly, or

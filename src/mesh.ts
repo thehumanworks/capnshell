@@ -345,6 +345,34 @@ export function listsFor(peer: PublicKey, states: readonly MeshState[], records:
     .slice(0, MAX_MESHES).map((state) => state.signed);
 }
 
+/** What answerJoin decides: refuse the device, or the list that holds it, which `added` says is a new version to sign. */
+export type JoinAnswer = { refuse: string } | { list: MemberList; added: boolean };
+
+/**
+ * What the admin answers a device paired with it that asks to join its mesh `mesh` with
+ * `cns mesh join` before any `cns mesh add` listed it (docs/adr/0023-joining-without-add.md):
+ * the next version of the list with the device in it, under this device's name for it and
+ * with the addresses saved for it, as `cns mesh add` would list it. The caller has checked that
+ * the device may use this device's shell, with which it could run cns mesh add here itself, so
+ * this lets it do nothing it could not do already. `peer` is this device's record of the
+ * device, found by the key it authenticated with. Only a direct pairing joins this way: not a
+ * mesh's record of a member or sandbox. A device listed already gets the list as it is.
+ */
+export function answerJoin({ self, mesh, states, peer, now }: { self: PublicKey; mesh: unknown; states: readonly MeshState[]; peer: PeerEntry; now: number }): JoinAnswer {
+  const name = nameSchema.safeParse(mesh);
+  if (!name.success) return { refuse: "That is not a mesh name." };
+  const state = states.find((candidate) => candidate.name === name.data && candidate.admin === self);
+  if (!state) return { refuse: `This device runs no mesh named ${name.data}.` };
+  if (peer.mesh !== undefined) return { refuse: `Only a device paired with the admin directly joins through it, and this device knows ${peer.name} through the mesh ${peer.mesh}.` };
+  if (state.list.members.some((member) => member.key === peer.publicKey)) return { list: state.list, added: false };
+  if (state.list.members.length >= MAX_MEMBERS) return { refuse: `The mesh ${state.name} has ${MAX_MEMBERS} members, as many as it may.` };
+  if (state.list.members.some((member) => member.name === peer.name) || state.list.tokens?.some((token) => token.name === peer.name)) {
+    return { refuse: `The mesh ${state.name} already lists another member or token named ${peer.name}, this device's name for the device that asks.` };
+  }
+  const member: Member = { key: peer.publicKey, name: peer.name, ...peer.addresses.length ? { addresses: peer.addresses.slice(0, 16) } : {} };
+  return { list: nextList(state.list, (members) => [...members, member], now), added: true };
+}
+
 /** What admitSandbox decides: refuse the sandbox, or save it, replacing an offline sandbox of the same token that had its name. */
 export type Admission =
   | { refuse: string }

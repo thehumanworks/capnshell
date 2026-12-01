@@ -171,6 +171,32 @@ test("any paired device may ask where this device is reachable and what it may d
   assert.deepEqual(granted.lan(), []);
 });
 
+test("a peer joins a mesh this device runs only with the shell grant, recorded, and a fork asks the same", { skip: windows }, async (t) => {
+  const entries: AuditEntry[] = [];
+  const asked: unknown[] = [];
+  const join = (mesh: unknown) => { asked.push(mesh); return { text: "list", sig: "sig" }; };
+  const make = (grants: string[]) => {
+    const shell = new GrantedShell(new ShellApi(), expandGrants(grants), "laptop", "fp", () => [], () => [], () => [], undefined, (entry) => entries.push(entry), () => [], join);
+    t.after(() => shell[Symbol.dispose]());
+    return shell;
+  };
+  // Files alone cannot run cns mesh add here, so they do not join either: nothing is asked.
+  assert.throws(() => make(["files"]).joinMesh("home"), /^Error: Permission denied: shell not granted to laptop\.$/);
+  assert.deepEqual(asked, []);
+  const full = make(["shell"]);
+  assert.deepEqual(full.joinMesh("home"), { text: "list", sig: "sig" });
+  const fork = full.fork();
+  t.after(() => fork[Symbol.dispose]());
+  assert.deepEqual(fork.joinMesh("lab"), { text: "list", sig: "sig" });
+  assert.deepEqual(asked, ["home", "lab"]);
+  assert.deepEqual(entries.map((entry) => [entry.action, entry.target, entry.peer, entry.fingerprint, /^Permission denied/.test(entry.error ?? "")]),
+    [["mesh.join", "home", "laptop", "fp", true], ["mesh.join", "home", "laptop", "fp", false], ["mesh.join", "lab", "laptop", "fp", false]]);
+  // A shell that is not a daemon's lists nobody.
+  const plain = new GrantedShell(new ShellApi(), expandGrants(["shell"]), "laptop");
+  t.after(() => plain[Symbol.dispose]());
+  assert.throws(() => plain.joinMesh("home"), /daemon is not running/);
+});
+
 test("a granted shell records what the peer does, by name and fingerprint, with secret names and never their values", { skip: windows }, async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "cns-audited-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
