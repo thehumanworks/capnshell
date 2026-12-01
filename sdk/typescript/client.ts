@@ -28,7 +28,7 @@ export class Cns {
   readonly mcp: Mcp;
   /** Manage paired devices: their names, grants and addresses */
   readonly peer: Peer;
-  /** Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it */
+  /** Let a group of devices all reach each other: one device runs the mesh, the others join with its token or through their pairing with it */
   readonly mesh: Mesh;
   /** Keep secrets, such as API keys, that every member of a mesh can read, or one member only */
   readonly secret: Secret;
@@ -688,18 +688,18 @@ export class PeerList {
   }
 }
 
-/** Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it */
+/** Let a group of devices all reach each other: one device runs the mesh, the others join with its token or through their pairing with it */
 export class Mesh {
   private runner: CliRunner;
   /** Start a mesh that this device runs */
   readonly create: MeshCreate;
   /** Put devices paired with this one in the mesh, or change the limit of ones in it; one that may use this device's shell can join without it */
   readonly add: MeshAdd;
-  /** Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT */
+  /** Show the mesh's join token, which lets any device join with nothing else online; or with BOT, a token for a machine nobody sits at */
   readonly token: MeshToken;
   /** Take devices out of the mesh; the other members drop them */
   readonly remove: MeshRemove;
-  /** Take part in a mesh run by a paired device, which lists this one if it may use its shell, or join as a bot with a code */
+  /** Take part in a mesh: with its token and nothing else online, through a paired admin, or as a bot with a code */
   readonly join: MeshJoin;
   /** Set what every member of the mesh may use on this device; none takes it all away */
   readonly allow: MeshAllow;
@@ -788,14 +788,14 @@ export class MeshAdd {
   }
 }
 
-/** Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT */
+/** Show the mesh's join token, which lets any device join with nothing else online; or with BOT, a token for a machine nobody sits at */
 export class MeshToken {
   private runner: CliRunner;
 
   constructor(runner: CliRunner) {
     this.runner = runner;
   }
-  /** mesh token [FLAGS] <name> <bot> */
+  /** mesh token [FLAGS] <name> [bot] */
   async exec(args: MeshTokenArgs, flags?: MeshTokenFlags): Promise<CliResult> {
     const cmdArgs: string[] = ["mesh", "token"];
     cmdArgs.push(...this.buildFlagArgs(flags));
@@ -815,6 +815,8 @@ export class MeshToken {
     if (flags.expires !== undefined) { result.push("--expires", String(flags.expires)); }
     if (flags.reusable) { result.push("--reusable"); }
     if (flags.forgetAfter !== undefined) { result.push("--forget-after", String(flags.forgetAfter)); }
+    if (flags.rotate) { result.push("--rotate"); }
+    if (flags.revoke) { result.push("--revoke"); }
     if (flags.state !== undefined) { result.push("--state", String(flags.state)); }
     return result;
   }
@@ -846,7 +848,7 @@ export class MeshRemove {
   }
 }
 
-/** Take part in a mesh run by a paired device, which lists this one if it may use its shell, or join as a bot with a code */
+/** Take part in a mesh: with its token and nothing else online, through a paired admin, or as a bot with a code */
 export class MeshJoin {
   private runner: CliRunner;
 
@@ -869,6 +871,8 @@ export class MeshJoin {
     if (flags.via !== undefined) { result.push("--via", String(flags.via)); }
     if (flags.allow !== undefined) { result.push("--allow", String(flags.allow)); }
     if (flags.code !== undefined) { result.push("--code", String(flags.code)); }
+    if (flags.token !== undefined) { result.push("--token", String(flags.token)); }
+    if (flags.name !== undefined) { result.push("--name", String(flags.name)); }
     if (flags.state !== undefined) { result.push("--state", String(flags.state)); }
     return result;
   }

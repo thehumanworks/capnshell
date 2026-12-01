@@ -321,7 +321,7 @@ export interface MeshAddFlags extends GlobalFlags {
 
 export interface MeshTokenArgs {
   name: string;
-  bot: string;
+  bot?: string;
 }
 
 export interface MeshTokenFlags extends GlobalFlags {
@@ -339,6 +339,10 @@ export interface MeshTokenFlags extends GlobalFlags {
   reusable?: boolean;
   /** With --reusable: how long members keep a sandbox after its last link ends (default: 60) */
   forgetAfter?: string;
+  /** With no BOT: replace the mesh's join token; devices it let in stay */
+  rotate?: boolean;
+  /** With no BOT: end the mesh's join token; devices it let in stay */
+  revoke?: boolean;
   /** Local daemon state file */
   state?: string;
 }
@@ -369,6 +373,10 @@ export interface MeshJoinFlags extends GlobalFlags {
   allow?: string;
   /** The code cns mesh token --code shows on the admin: this machine, new to cns, becomes that bot */
   code?: string;
+  /** The mesh's join token, from cns mesh token NAME on its admin; - reads it from stdin, or a hidden prompt at a terminal. No other device need be online */
+  token?: string;
+  /** With --token: this device's name in the mesh (default: its hostname's) */
+  name?: string;
   /** Local daemon state file */
   state?: string;
 }

@@ -2,8 +2,8 @@ import os from "node:os";
 import { errorMessage } from "../errors.js";
 import { paint } from "../color.js";
 import { ensureIdentity, fingerprint, loadIdentity, newKeyPair, type PublicKey } from "../identity.js";
-import { mintBotToken, mintReusableToken, startAsBot } from "../mesh-token.js";
-import { applyMeshes, endMesh, firstList, FORGET_AFTER_MINUTES, lastVersion, listMeshes, listsFor, MAX_FORGET_AFTER_MINUTES, memberGrants, MAX_MESHES, MAX_TOKENS, nextList, TOKENS_SINCE, openLists, readMesh, removeMesh, signList, tokenOf, writeMesh, type Member, type MeshState, type TokenEntry } from "../mesh.js";
+import { joinWithToken, mintBotToken, mintJoinToken, mintReusableToken, startAsBot } from "../mesh-token.js";
+import { applyMeshes, endMesh, firstList, FORGET_AFTER_MINUTES, JOIN_TOKEN_NAME, lastVersion, listMeshes, listsFor, MAX_FORGET_AFTER_MINUTES, memberGrants, MAX_MESHES, MAX_TOKENS, newJoinToken, nextList, readJoinToken, removeJoinToken, TOKENS_SINCE, openLists, readMesh, removeMesh, signList, tokenOf, withoutMembers, writeJoinToken, writeMesh, type Member, type MeshState, type TokenEntry } from "../mesh.js";
 import { meshFiles, peerNamePattern } from "../peer-files.js";
 import { DEFAULT_INVITE_MS, MAX_INVITE_MS, suggestedName } from "../pairing.js";
 import { botTokenForCode, hostCode, MAX_WRONG_CODES, PairingCodeError, parseCode } from "../pairing-code.js";
@@ -11,6 +11,7 @@ import { builtInRelay } from "../relay-config.js";
 import { describeGrants, expandGrants, getPeer, listPeers, permissionsOf, resolvePeer, revokedDevices, savePairedPeer, type Permission } from "../peers.js";
 import { heldSecrets } from "../secrets.js";
 import { connectDevice } from "./connect-device.js";
+import { promptHidden } from "./secret-cli.js";
 import { connectControl } from "./daemon.js";
 import { unpair } from "./pairing-cli.js";
 
@@ -140,7 +141,10 @@ function checkBotName(state: MeshState, bot: string): void {
  * (pairing-code.ts). Nothing is saved here until a machine proves it knows the code, so a
  * code that expires or is typed wrong three times leaves the mesh as it was.
  */
-export async function botToken(name: string, bot: string, options: StateOption & { allow?: string; grant?: string; limit?: string; code?: boolean; expires?: string; reusable?: boolean; forgetAfter?: string }): Promise<void> {
+export async function botToken(name: string, bot: string | undefined, options: StateOption & { allow?: string; grant?: string; limit?: string; code?: boolean; expires?: string; reusable?: boolean; forgetAfter?: string; rotate?: boolean; revoke?: boolean }): Promise<void> {
+  if (bot === undefined) { await joinToken(name, options); return; }
+  if (options.rotate || options.revoke) throw new Error(`--rotate and --revoke are for the mesh's join token: cns mesh token ${name} --rotate. To revoke a bot or a reusable token: cns mesh remove ${name} ${bot}.`);
+  if (bot === JOIN_TOKEN_NAME) throw new Error(`${JOIN_TOKEN_NAME} is the name of the mesh's join token, which cns mesh token ${name} shows. Name the bot or token otherwise.`);
   if (options.reusable) { await reusableToken(name, bot, options); return; }
   if (options.forgetAfter !== undefined) throw new Error("--forget-after goes with --reusable: a bot made by a one-bot token is a member until it is removed.");
   const { identity } = ensureIdentity();
@@ -237,6 +241,75 @@ export async function botToken(name: string, bot: string, options: StateOption &
   ].join("\n"));
 }
 
+/**
+ * `cns mesh token NAME [--limit GRANTS] [--rotate | --revoke]`: the mesh's join token, made the first
+ * time and shown again after (docs/adr/0025-joining-with-a-token.md). Any device that has it joins
+ * with `cns mesh join --token`, with no other device online. --rotate replaces it and --revoke ends
+ * it: new joins stop, and the devices this device has listed stay. This device keeps the token's
+ * private key beside its identity, as only it can use the token's place in the list anyway.
+ */
+async function joinToken(name: string, options: StateOption & { allow?: string; grant?: string; limit?: string; code?: boolean; expires?: string; reusable?: boolean; forgetAfter?: string; rotate?: boolean; revoke?: boolean }): Promise<void> {
+  if (options.allow !== undefined) throw new Error(`Each device that joins decides what members may use on it: cns mesh join --token - --allow GRANTS there. Members may use all unless it says less.`);
+  if (options.grant !== undefined) throw new Error(`Devices that join with the token get on this device what cns mesh allow ${name} GRANTS sets here: nothing until you set it. cns peer grant DEVICE GRANTS changes one.`);
+  if (options.code || options.expires !== undefined || options.reusable || options.forgetAfter !== undefined) throw new Error(`--code, --expires, --reusable and --forget-after are for a bot's or sandboxes' token: cns mesh token ${name} BOT ... The mesh's join token is printed, and kept here.`);
+  if (options.rotate && options.revoke) throw new Error("Give --rotate or --revoke, not both: --rotate replaces the token, --revoke ends it.");
+  const { identity } = ensureIdentity();
+  const state = adminOf(name, identity.publicKey);
+  const limit = options.limit === undefined ? undefined : grantsFrom(options.limit);
+  const current = readJoinToken(state);
+  const named = state.list.tokens?.find((token) => token.name === JOIN_TOKEN_NAME);
+  if (named && !current) throw new Error(`The mesh ${name} lists a token named ${JOIN_TOKEN_NAME} whose key this device does not keep, such as a reusable token made under that name. Revoke it first: cns mesh remove ${name} ${JOIN_TOKEN_NAME}.`);
+  if (!current && state.list.members.some((member) => member.name === JOIN_TOKEN_NAME)) throw new Error(`The mesh ${name} lists a member named ${JOIN_TOKEN_NAME}, the name its join token takes. Remove that member first.`);
+  const joined = (token: { adopted: readonly string[] }) => state.list.members.filter((member) => token.adopted.includes(member.key)).map((member) => member.name);
+  if (options.revoke) {
+    if (!current) throw new Error(`The mesh ${name} has no join token.`);
+    const list = nextList(state.list, (members) => members, Date.now(), (tokens) => tokens.filter((token) => token.key !== current.key));
+    writeMesh({ ...state, signed: signList(list, identity) });
+    removeJoinToken(name);
+    const live = await settle(options, identity.publicKey);
+    const stay = joined(current);
+    console.log(`Revoked the join token of the mesh ${name} (version ${list.version}). Members admit no new device with it, and drop any device that joined with it that this device has not listed yet.`);
+    console.log(stay.length ? `Devices that joined with it and stay in the mesh: ${stay.join(", ")}. Remove any you do not know: cns mesh remove ${name} DEVICE.` : "No device this device listed joined with it.");
+    if (!live) console.log("Start this device's daemon so members get the new list: cns up.");
+    return;
+  }
+  if (current && limit && !options.rotate) throw new Error(`The join token's limit is set when it is made. To make a new one with this limit: cns mesh token ${name} --rotate --limit ${options.limit}.`);
+  if (current && !options.rotate) {
+    console.log(mintJoinToken(current.sk, state.signed, await advertisedHere(options)));
+    console.error([
+      `The join token of the mesh ${name}, with its member list as of version ${state.list.version}.`,
+      ...joinTokenNotes(name, state, current.entry.limit),
+    ].join("\n"));
+    return;
+  }
+  if (!current && (state.list.tokens?.length ?? 0) >= MAX_TOKENS) throw new Error(`The mesh ${name} lists ${MAX_TOKENS} reusable tokens, as many as it may. Revoke one first: cns mesh remove ${name} TOKEN.`);
+  const made = newJoinToken(state.list, Date.now(), limit);
+  const signed = signList(made.list, identity);
+  writeMesh({ ...state, signed });
+  writeJoinToken(name, made.token);
+  const live = await settle(options, identity.publicKey);
+  console.log(mintJoinToken(made.token.sk, signed, await advertisedHere(options)));
+  const stay = current ? joined(current) : [];
+  console.error([
+    current
+      ? `A new join token for the mesh ${name} (version ${made.list.version}). The old one no longer works.${stay.length ? ` Devices that joined with it stay: ${stay.join(", ")}.` : ""}`
+      : `The join token of the mesh ${name} (version ${made.list.version}).`,
+    ...joinTokenNotes(name, { ...state, list: made.list }, made.list.tokens!.find((token) => token.name === JOIN_TOKEN_NAME)!.limit),
+    `Members on a cns older than ${TOKENS_SINCE} cannot read this list and leave the mesh: upgrade them (cns upgrade --all), then run cns mesh join there again.`,
+    ...live ? [] : ["Start this device's daemon so members get the new list: cns up."],
+  ].join("\n"));
+}
+
+/** What `cns mesh token NAME` says beside the join token: who it lets in, with what, and how to end it. */
+function joinTokenNotes(name: string, state: MeshState, limit: readonly Permission[] | undefined): string[] {
+  return [
+    `On a device to join, with nothing else online: cns mesh join --token - --name DEVICE, and paste the token.`,
+    `Anyone who has it joins, and gets on each member what that member allows members (all, unless cns mesh allow there says less)${limit ? `, at most ${describeGrants([...limit])}` : ""}. On this device they get: ${describeGrants(memberGrants(state.allow, limit))}; cns mesh allow ${name} GRANTS here changes that.`,
+    `Keep it like a password. This device keeps it too, and lists each device that joins with it the first time they meet.`,
+    `To replace it: cns mesh token ${name} --rotate. To end it: cns mesh token ${name} --revoke. Devices listed already stay either way.`,
+  ];
+}
+
 /** Where members reach this device, as its running daemon advertises it; none without a daemon, when the relay finds it. */
 async function advertisedHere(options: StateOption): Promise<string[]> {
   try {
@@ -297,6 +370,7 @@ export async function removeMembers(name: string, devices: string[], options: St
     const revoked = new Set(tokens.map((token) => token.key));
     const list = nextList(state.list, (members) => members, Date.now(), (entries) => entries.filter((token) => !revoked.has(token.key)));
     writeMesh({ ...state, signed: signList(list, identity) });
+    if (tokens.some((token) => token.key === readJoinToken(state)?.key)) removeJoinToken(name);
     const live = await settle(options, identity.publicKey);
     console.log(`Revoked the token${tokens.length === 1 ? "" : "s"} ${tokens.map((token) => token.name).join(", ")} of the mesh ${name} (version ${list.version}). Members drop every sandbox ${tokens.length === 1 ? "it" : "they"} made when they get this list, and admit no new one.`);
     if (!live) console.log("Start this device's daemon so members get the new list: cns up.");
@@ -321,10 +395,15 @@ export async function removeMembers(name: string, devices: string[], options: St
       if (other) throw new Error(`${peer.name} is also listed in the mesh ${other.name}. Remove it from ${name} without --unpair to keep its pairing.`);
     }
   }
-  const list = nextList(state.list, (members) => members.filter((member) => !keys.includes(member.key)), Date.now());
+  // A device that joined with the join token holds a certificate of it: the token is replaced with it (withoutMembers).
+  const joinToken = readJoinToken(state);
+  const { list, token } = withoutMembers(state, new Set(keys), joinToken, Date.now());
   writeMesh({ ...state, signed: signList(list, identity) });
+  if (token) writeJoinToken(name, token);
+  else if (joinToken) writeJoinToken(name, { ...joinToken, adopted: joinToken.adopted.filter((key) => !keys.includes(key)) });
   const live = await settle(options, identity.publicKey);
   console.log(`Removed ${devices.join(", ")} from the mesh ${name} (version ${list.version}). The other members drop ${keys.length === 1 ? "it" : "them"} when they get this list.`);
+  if (token) console.log(`${keys.length === 1 ? "It" : "One of them"} joined with the mesh's join token and could join again with it, so the token was replaced: the old one no longer works. Devices listed already stay. To show the new one: cns mesh token ${name}.`);
   for (const peer of paired) {
     if (options.unpair) { await unpair(peer.name, peer.publicKey, options.state); console.log(`Removed ${peer.name}.`); }
     else console.log(`Still paired with this device: ${peer.name}. To unpair: cns peer remove ${peer.name}.`);
@@ -336,9 +415,15 @@ export async function removeMembers(name: string, devices: string[], options: St
  * `cns mesh join NAME --via ADMIN`: take part in a mesh that a device paired with this one runs,
  * letting members use all here unless --allow says less. With --code, become a bot instead (joinByCode).
  */
-export async function joinMesh(name: string | undefined, options: StateOption & { via?: string; allow?: string; code?: string[] }): Promise<void> {
+export async function joinMesh(name: string | undefined, options: StateOption & { via?: string; allow?: string; code?: string[]; token?: string; name?: string }): Promise<void> {
+  if (options.token !== undefined) {
+    if (options.via !== undefined || options.code !== undefined) throw new Error("Join with one of --token, --via or --code.");
+    await joinByToken(name, { ...options, token: options.token });
+    return;
+  }
+  if (options.name !== undefined) throw new Error("--name goes with --token: the device's name in a mesh it joins with the mesh's token. Joining --via the admin, the admin names it.");
   if (options.code !== undefined) { await joinByCode(name, { ...options, code: options.code }); return; }
-  if (name === undefined || options.via === undefined) throw new Error("Say which mesh and its admin: cns mesh join NAME --via DEVICE. For a code from cns mesh token --code: cns mesh join --code CODE.");
+  if (name === undefined || options.via === undefined) throw new Error("Say which mesh and its admin: cns mesh join NAME --via DEVICE. With the mesh's token: cns mesh join --token - --name DEVICE. For a code from cns mesh token --code: cns mesh join --code CODE.");
   const allow = grantsFrom(options.allow ?? "all");
   checkRoom(name);
   const expect = resolvePeer(options.via);
@@ -370,6 +455,60 @@ export async function joinMesh(name: string | undefined, options: StateOption & 
   const others = found.list.members.filter((member) => member.key !== identity.publicKey && member.key !== expect.publicKey).map((member) => here.get(member.key) ?? member.name);
   console.log(`${paint(process.stdout).green(`Joined the mesh ${name}`)}, run by ${options.via}${asked ? `, which listed this device (version ${found.list.version})` : ""}. Other members: ${others.length ? others.join(", ") : "none yet"}.`);
   console.log(`Members may use here: ${describeGrants(allow)}.${allow.length ? "" : ` To let them, run: cns mesh allow ${name} shell (or files, sessions, all).`}`);
+}
+
+/** The most of stdin a token is read from: a token is at most MAX_TOKEN_CHARS, with room for line wrapping. */
+const MAX_TOKEN_INPUT = 64 * 1024;
+
+/** The token `--token` names: the value itself, or with `-`, typed at a hidden prompt at a terminal, else all of stdin. */
+async function tokenText(value: string): Promise<string> {
+  if (value !== "-") return value;
+  if (process.stdin.isTTY) return Buffer.from(await promptHidden("Mesh token (hidden; paste it, then Enter): ")).toString("utf8");
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    chunks.push(chunk as Buffer);
+    size += (chunk as Buffer).length;
+    if (size > MAX_TOKEN_INPUT) throw new Error("stdin holds more than a token (over 64 KiB). Give only what cns mesh token NAME prints.");
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * `cns mesh join [NAME] --token TOKEN|- [--name DEVICE] [--allow GRANTS]`: put this device in the
+ * mesh whose join token it is given, under DEVICE (default: the name this machine's hostname
+ * suggests), with no other device online (mesh-token.ts joinWithToken). Members may use all here
+ * unless --allow says less. Its daemon then reaches the members as they come online.
+ */
+async function joinByToken(name: string | undefined, options: StateOption & { allow?: string; token: string; name?: string }): Promise<void> {
+  const allow = grantsFrom(options.allow ?? "all");
+  const joined = joinWithToken(await tokenText(options.token), { mesh: name, name: options.name, allow });
+  const { list } = joined;
+  const mesh = list.mesh;
+  const { identity } = ensureIdentity();
+  if (joined.status === "member" || joined.status === "waiting") {
+    console.log(joined.status === "member"
+      ? `This device is a member of the mesh ${mesh} already, as ${joined.name}. Nothing changed; cns mesh allow ${mesh} GRANTS changes what members may use here.`
+      : `This device joined the mesh ${mesh} as ${joined.name} already, with this token; ${joined.admin}, which runs it, lists it the first time they are both online. Nothing changed; cns mesh allow ${mesh} GRANTS changes what members may use here.`);
+    return;
+  }
+  const live = await settle(options, identity.publicKey);
+  if (live) {
+    try {
+      const control = await connectControl(options.state);
+      try { await control.remote.dial(joined.admin); } finally { control.close(); }
+    } catch { /* The daemon dials it at its next start. */ }
+  }
+  const here = new Map(listPeers(() => {}).map((peer) => [peer.publicKey, peer.name]));
+  const others = list.members.filter((member) => member.key !== identity.publicKey).map((member) => here.get(member.key) ?? member.name);
+  const green = paint(process.stdout).green;
+  if (joined.status === "listed") console.log(`${green(`Joined the mesh ${mesh}`)} as ${joined.name}, which it lists already. Members: ${others.join(", ")}.`);
+  else {
+    console.log(`${green(`Joined the mesh ${mesh}`)} as ${joined.name}${joined.status === "again" ? ", with this token" : ""}. Members: ${others.join(", ")}.`);
+    console.log(`No other device had to be online. This device reaches each member when both are online, and ${joined.admin}, which runs the mesh, lists it the first time they meet; until then members do not dial it.`);
+  }
+  console.log(`Members may use here: ${describeGrants(allow)}.${allow.length ? "" : ` To let them, run: cns mesh allow ${mesh} shell (or files, sessions, all).`}`);
+  console.log(live ? `cns mesh list ${mesh} shows the members; cns peers shows which are linked.` : "Start this device's daemon so it reaches them: cns up.");
 }
 
 /** Why the admin `via` did not list this device in the mesh `name` when asked (GrantedShell.joinMesh), and what to run instead. */
@@ -460,6 +599,9 @@ export async function leaveMesh(name: string, options: StateOption): Promise<voi
   removeMesh(name);
   await settle(options, identity.publicKey);
   console.log(`Left the mesh ${name}.${state ? ` ${adminName(state)} still lists this device; to have the other members drop it too, run there: cns mesh remove ${name} DEVICE.` : ""}`);
+  // Joining with a token paired this device with the admin; leaving the mesh does not unpair.
+  const pairing = state && listPeers(() => {}).find((peer) => peer.publicKey === state!.admin && peer.mesh === undefined);
+  if (pairing) console.log(`This device is still paired with ${pairing.name}, which runs the mesh, and lets it use: ${describeGrants(pairing.grants.incoming)}. To unpair: cns peer remove ${pairing.name}.`);
 }
 
 /**
@@ -517,15 +659,22 @@ export function listMeshesCommand(name: string | undefined, options: { json?: bo
   if (options.json) { console.log(JSON.stringify(rows, null, 2)); return; }
   if (!rows.length) { console.error("This device is in no mesh. Start one with cns mesh create NAME, or join one with cns mesh join NAME --via DEVICE."); return; }
   for (const row of rows) {
-    const allowed = row.admin !== "this device" ? `; members may use here: ${describeGrants(row.allow)}` : row.tokens.length || row.allow.length ? `; sandboxes may use here: ${describeGrants(row.allow)}` : "";
+    const joins = row.tokens.some((token) => token.name === JOIN_TOKEN_NAME);
+    const allowed = row.admin !== "this device" ? `; members may use here: ${describeGrants(row.allow)}` : row.tokens.length || row.allow.length ? `; ${joins ? "devices that join with its token, and sandboxes," : "sandboxes"} may use here: ${describeGrants(row.allow)}` : "";
     console.log(`${row.name}: run by ${row.admin}, version ${row.version}${allowed}`);
     for (const member of row.members) {
       console.log(`  ${member.name}${member.admin ? " (admin)" : member.gateway ? " (gateway)" : ""}${member.revoked ? " (revoked)" : ""}\t${member.fingerprint}${member.limit ? `\tlimited to ${describeGrants(member.limit)}` : ""}`);
     }
-    if (row.sandbox) console.log(`  this device, as the sandbox ${row.sandbox.name} of the token ${row.sandbox.token ?? "(revoked)"}`);
+    // The join token goes by its name in the list, which only the admin's cns mesh token gives it.
+    if (row.sandbox?.token === JOIN_TOKEN_NAME) console.log(`  this device, as ${row.sandbox.name}: joined with the mesh's token; ${row.admin} lists it the first time they are both online`);
+    else if (row.sandbox) console.log(`  this device, as the sandbox ${row.sandbox.name} of the token ${row.sandbox.token ?? "(revoked)"}`);
     for (const token of row.tokens) {
-      console.log(`  token ${token.name}\t${token.fingerprint}\tforgets sandboxes ${token.forgetAfterMinutes} min offline${token.limit ? `\tlimited to ${describeGrants(token.limit)}` : ""}`);
+      if (token.name === JOIN_TOKEN_NAME) console.log(`  token ${token.name}\t${token.fingerprint}\tthe mesh's join token${row.admin === "this device" ? ` (cns mesh token ${row.name} shows it)` : ""}${token.limit ? `\tlimited to ${describeGrants(token.limit)}` : ""}`);
+      else console.log(`  token ${token.name}\t${token.fingerprint}\tforgets sandboxes ${token.forgetAfterMinutes} min offline${token.limit ? `\tlimited to ${describeGrants(token.limit)}` : ""}`);
     }
-    for (const sandbox of row.sandboxes) console.log(`  sandbox ${sandbox.name} (token ${sandbox.token ?? "?"})\t${sandbox.fingerprint}\tlast seen ${sandbox.seen}`);
+    for (const sandbox of row.sandboxes) {
+      if (sandbox.token === JOIN_TOKEN_NAME) console.log(`  guest ${sandbox.name} (joined with the mesh's token, not listed yet)\t${sandbox.fingerprint}\tlast seen ${sandbox.seen}`);
+      else console.log(`  sandbox ${sandbox.name} (token ${sandbox.token ?? "?"})\t${sandbox.fingerprint}\tlast seen ${sandbox.seen}`);
+    }
   }
 }

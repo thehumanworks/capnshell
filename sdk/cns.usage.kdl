@@ -283,8 +283,8 @@ cmd "peer" help="Manage paired devices: their names, grants and addresses" {
         arg "[command]…" required=#false var=#true
     }
 }
-cmd "mesh" help="Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it" {
-    long_help "Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it\n\nOn the device that runs it:  cns mesh create home\nOn each device paired with it: cns mesh join home --via NAME\n                             (NAME: its name for the device that runs the mesh)\nJoining lists the device in the mesh when it may use the shell of the device that runs it, as\na pairing gives by default. For one that may not, first run there: cns mesh add home DEVICE.\nEvery member then reaches every other one, without pairing with each, as far as each allows:\nall, unless join's --allow, or later cns mesh allow, says less on that device. The admin's\ncns mesh add --limit narrows it for one member. The member list is signed by the device that runs\nthe mesh, and devices pass the newest one to each other over their encrypted links."
+cmd "mesh" help="Let a group of devices all reach each other: one device runs the mesh, the others join with its token or through their pairing with it" {
+    long_help "Let a group of devices all reach each other: one device runs the mesh, the others join with its token or through their pairing with it\n\nOn the device that runs it:  cns mesh create home\n                             cns mesh token home   (prints the mesh's join token)\nOn each device to join:      cns mesh join --token - --name laptop   (paste it; nothing else need be online)\nOr on a device paired with it: cns mesh join home --via NAME\n                             (NAME: its name for the device that runs the mesh)\nJoining lists the device in the mesh when it may use the shell of the device that runs it, as\na pairing gives by default. For one that may not, first run there: cns mesh add home DEVICE.\nEvery member then reaches every other one, without pairing with each, as far as each allows:\nall, unless join's --allow, or later cns mesh allow, says less on that device. The admin's\ncns mesh add --limit narrows it for one member. The member list is signed by the device that runs\nthe mesh, and devices pass the newest one to each other over their encrypted links."
     cmd "create" help="Start a mesh that this device runs" {
         flag "-S --state" help="Local daemon state file" {
             arg "<path>"
@@ -302,8 +302,8 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
         arg "<name>"
         arg "<devices>…" var=#true var_min=1
     }
-    cmd "token" help="Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT" {
-        long_help "Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT\n\nThe token goes to stdout, once; store it as a secret. On the bot's machine, set CNS_TOKEN to it:\nany cns command there first makes the machine the bot, and CNS_TOKEN=... cns up runs it as a member\nthe others reach. For a mounted secret, use cns up --token-file PATH instead of CNS_TOKEN.\nThe token works again on a new machine, one machine at a time. To revoke it\nand free its name on this device: cns mesh remove NAME BOT --unpair.\n\nTo type it by hand instead, on a machine with no other way in:\nOn this device:       cns mesh token home box --allow shell --code   (shows a code and waits)\nOn the bot's machine: cns mesh join --code 42-orbit-canyon-velvet, then cns up\nThe code works once, through the relay, like a pairing code. Three wrong tries end it, and\nnothing is added to the mesh until the right code is typed.\n\nFor sandboxes and other machines a script starts, --reusable makes one token for all of them:\nOn this device:  cns mesh token home sandbox --reusable\nIn each sandbox: CNS_TOKEN=<token> CNS_NAME=SANDBOX_ID cns up\nEach makes its own key and joins under its own name, while this device may be off. Members forget\none after 60 minutes offline (--forget-after); it comes back when it starts again. Members on an\nolder cns leave the mesh, so upgrade them first. To revoke the token and its sandboxes:\ncns mesh remove home sandbox."
+    cmd "token" help="Show the mesh's join token, which lets any device join with nothing else online; or with BOT, a token for a machine nobody sits at" {
+        long_help "Show the mesh's join token, which lets any device join with nothing else online; or with BOT, a token for a machine nobody sits at\n\nWith no BOT, the mesh's join token goes to stdout: made the first time, shown again after, with\nthe newest member list. On a device to join: cns mesh join --token - --name DEVICE, and paste it.\nIt needs no other device online. Members let it in by the token and this device lists it the first\ntime they meet. Anyone with the token joins, and gets on each member what that member allows\nmembers (all unless cns mesh allow says less), within --limit; on this device, what cns mesh allow\nsets here, nothing until then. Keep it like a password. --rotate replaces it and --revoke ends it;\ndevices this device listed stay either way. Removing a device that joined with it replaces it too.\n\nWith BOT, the token goes to stdout, once; store it as a secret. On the bot's machine, set CNS_TOKEN to it:\nany cns command there first makes the machine the bot, and CNS_TOKEN=... cns up runs it as a member\nthe others reach. For a mounted secret, use cns up --token-file PATH instead of CNS_TOKEN.\nThe token works again on a new machine, one machine at a time. To revoke it\nand free its name on this device: cns mesh remove NAME BOT --unpair.\n\nTo type it by hand instead, on a machine with no other way in:\nOn this device:       cns mesh token home box --allow shell --code   (shows a code and waits)\nOn the bot's machine: cns mesh join --code 42-orbit-canyon-velvet, then cns up\nThe code works once, through the relay, like a pairing code. Three wrong tries end it, and\nnothing is added to the mesh until the right code is typed.\n\nFor sandboxes and other machines a script starts, --reusable makes one token for all of them:\nOn this device:  cns mesh token home sandbox --reusable\nIn each sandbox: CNS_TOKEN=<token> CNS_NAME=SANDBOX_ID cns up\nEach makes its own key and joins under its own name, while this device may be off. Members forget\none after 60 minutes offline (--forget-after); it comes back when it starts again. Members on an\nolder cns leave the mesh, so upgrade them first. To revoke the token and its sandboxes:\ncns mesh remove home sandbox."
         flag "-a --allow" help="What other members may use on the bot: all, none, shell, files, sessions, or permissions (default: all)" {
             arg "<grants>"
         }
@@ -321,11 +321,13 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
         flag "-F --forget-after" help="With --reusable: how long members keep a sandbox after its last link ends (default: 60)" {
             arg "<minutes>"
         }
+        flag "-R --rotate" help="With no BOT: replace the mesh's join token; devices it let in stay"
+        flag "-X --revoke" help="With no BOT: end the mesh's join token; devices it let in stay"
         flag "-S --state" help="Local daemon state file" {
             arg "<path>"
         }
         arg "<name>"
-        arg "<bot>"
+        arg "[bot]" required=#false
     }
     cmd "remove" help="Take devices out of the mesh; the other members drop them" {
         flag "-u --unpair" help="Also remove their direct pairings on this admin, end their links and free their names"
@@ -335,7 +337,8 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
         arg "<name>"
         arg "<devices>…" var=#true var_min=1
     }
-    cmd "join" help="Take part in a mesh run by a paired device, which lists this one if it may use its shell, or join as a bot with a code" {
+    cmd "join" help="Take part in a mesh: with its token and nothing else online, through a paired admin, or as a bot with a code" {
+        long_help "Take part in a mesh: with its token and nothing else online, through a paired admin, or as a bot with a code\n\nWith the mesh's join token, which cns mesh token NAME shows on the device that runs it:\n  cns mesh join --token - --name laptop      (paste the token; a mesh name, if given, is checked)\nNo other device need be online. This device reaches the members as they come online, and the\nadmin lists it the first time they meet. Through the admin, a device paired with this one:\n  cns mesh join home --via NAME              (the admin lists this device if it may use its shell)\nEither way, members may use all here unless --allow, or later cns mesh allow, says less."
         flag "-v --via" help="The device that runs the mesh, by its name here" {
             arg "<device>"
         }
@@ -344,6 +347,12 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
         }
         flag "-c --code" help="The code cns mesh token --code shows on the admin: this machine, new to cns, becomes that bot" {
             arg "<code>"
+        }
+        flag "-t --token" help="The mesh's join token, from cns mesh token NAME on its admin; - reads it from stdin, or a hidden prompt at a terminal. No other device need be online" {
+            arg "<token>"
+        }
+        flag "-n --name" help="With --token: this device's name in the mesh (default: its hostname's)" {
+            arg "<name>"
         }
         flag "-S --state" help="Local daemon state file" {
             arg "<path>"

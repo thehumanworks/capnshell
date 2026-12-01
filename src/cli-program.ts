@@ -258,9 +258,11 @@ export function createCli(): AnyCommand {
 
   const meshCommands = () => import("./commands/mesh-cli.js");
   const meshName = operand("name");
-  const mesh = Command.make("mesh").pipe(describe("Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it", [
+  const mesh = Command.make("mesh").pipe(describe("Let a group of devices all reach each other: one device runs the mesh, the others join with its token or through their pairing with it", [
       "On the device that runs it:  cns mesh create home",
-      "On each device paired with it: cns mesh join home --via NAME",
+      "                             cns mesh token home   (prints the mesh's join token)",
+      "On each device to join:      cns mesh join --token - --name laptop   (paste it; nothing else need be online)",
+      "Or on a device paired with it: cns mesh join home --via NAME",
       "                             (NAME: its name for the device that runs the mesh)",
       "Joining lists the device in the mesh when it may use the shell of the device that runs it, as",
       "a pairing gives by default. For one that may not, first run there: cns mesh add home DEVICE.",
@@ -281,7 +283,7 @@ export function createCli(): AnyCommand {
     }, act(async ({ name, devices, options }) => { await (await meshCommands()).addMembers(name, devices, options); })).pipe(
       describe("Put devices paired with this one in the mesh, or change the limit of ones in it; one that may use this device's shell can join without it")),
     Command.make("token", {
-      name: meshName, bot: operand("bot"),
+      name: meshName, bot: optionalOperand("bot"),
       options: {
         allow: text("allow", "a", "grants", "What other members may use on the bot: all, none, shell, files, sessions, or permissions (default: all)"),
         grant: text("grant", "g", "grants", "What the bot may use on this device, the admin: none, shell, files, sessions, all, or permissions (default: none). Not with --reusable: cns mesh allow NAME GRANTS here sets what sandboxes may use"),
@@ -290,10 +292,12 @@ export function createCli(): AnyCommand {
         expires: text("expires", "e", "minutes", "With --code: how long the code stays valid (default: 5)"),
         reusable: toggle("reusable", "r", "A token any number of machines use at once, each under its own name (CNS_NAME), such as sandboxes; BOT names the token"),
         forgetAfter: text("forget-after", "F", "minutes", "With --reusable: how long members keep a sandbox after its last link ends (default: 60)"),
+        rotate: toggle("rotate", "R", "With no BOT: replace the mesh's join token; devices it let in stay"),
+        revoke: toggle("revoke", "X", "With no BOT: end the mesh's join token; devices it let in stay"),
         state: stateFlag(),
       },
     }, act(async ({ name, bot, options }) => { await (await meshCommands()).botToken(name, bot, options); })).pipe(
-      describe("Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT", "The token goes to stdout, once; store it as a secret. On the bot's machine, set CNS_TOKEN to it:\nany cns command there first makes the machine the bot, and CNS_TOKEN=... cns up runs it as a member\nthe others reach. For a mounted secret, use cns up --token-file PATH instead of CNS_TOKEN.\nThe token works again on a new machine, one machine at a time. To revoke it\nand free its name on this device: cns mesh remove NAME BOT --unpair.\n\nTo type it by hand instead, on a machine with no other way in:\nOn this device:       cns mesh token home box --allow shell --code   (shows a code and waits)\nOn the bot's machine: cns mesh join --code 42-orbit-canyon-velvet, then cns up\nThe code works once, through the relay, like a pairing code. Three wrong tries end it, and\nnothing is added to the mesh until the right code is typed.\n\nFor sandboxes and other machines a script starts, --reusable makes one token for all of them:\nOn this device:  cns mesh token home sandbox --reusable\nIn each sandbox: CNS_TOKEN=<token> CNS_NAME=SANDBOX_ID cns up\nEach makes its own key and joins under its own name, while this device may be off. Members forget\none after 60 minutes offline (--forget-after); it comes back when it starts again. Members on an\nolder cns leave the mesh, so upgrade them first. To revoke the token and its sandboxes:\ncns mesh remove home sandbox.")),
+      describe("Show the mesh's join token, which lets any device join with nothing else online; or with BOT, a token for a machine nobody sits at", "With no BOT, the mesh's join token goes to stdout: made the first time, shown again after, with\nthe newest member list. On a device to join: cns mesh join --token - --name DEVICE, and paste it.\nIt needs no other device online. Members let it in by the token and this device lists it the first\ntime they meet. Anyone with the token joins, and gets on each member what that member allows\nmembers (all unless cns mesh allow says less), within --limit; on this device, what cns mesh allow\nsets here, nothing until then. Keep it like a password. --rotate replaces it and --revoke ends it;\ndevices this device listed stay either way. Removing a device that joined with it replaces it too.\n\nWith BOT, the token goes to stdout, once; store it as a secret. On the bot's machine, set CNS_TOKEN to it:\nany cns command there first makes the machine the bot, and CNS_TOKEN=... cns up runs it as a member\nthe others reach. For a mounted secret, use cns up --token-file PATH instead of CNS_TOKEN.\nThe token works again on a new machine, one machine at a time. To revoke it\nand free its name on this device: cns mesh remove NAME BOT --unpair.\n\nTo type it by hand instead, on a machine with no other way in:\nOn this device:       cns mesh token home box --allow shell --code   (shows a code and waits)\nOn the bot's machine: cns mesh join --code 42-orbit-canyon-velvet, then cns up\nThe code works once, through the relay, like a pairing code. Three wrong tries end it, and\nnothing is added to the mesh until the right code is typed.\n\nFor sandboxes and other machines a script starts, --reusable makes one token for all of them:\nOn this device:  cns mesh token home sandbox --reusable\nIn each sandbox: CNS_TOKEN=<token> CNS_NAME=SANDBOX_ID cns up\nEach makes its own key and joins under its own name, while this device may be off. Members forget\none after 60 minutes offline (--forget-after); it comes back when it starts again. Members on an\nolder cns leave the mesh, so upgrade them first. To revoke the token and its sandboxes:\ncns mesh remove home sandbox.")),
     Command.make("remove", {
       name: meshName, devices: operands("devices", undefined, 1),
       options: { unpair: toggle("unpair", "u", "Also remove their direct pairings on this admin, end their links and free their names"), state: stateFlag() },
@@ -305,6 +309,8 @@ export function createCli(): AnyCommand {
         via: text("via", "v", "device", "The device that runs the mesh, by its name here"),
         allow: text("allow", "a", "grants", "What members may use on this device: all, none, shell, files, sessions, or permissions (default: all)"),
         code: text("code", "c", "code", "The code cns mesh token --code shows on the admin: this machine, new to cns, becomes that bot"),
+        token: text("token", "t", "token", "The mesh's join token, from cns mesh token NAME on its admin; - reads it from stdin, or a hidden prompt at a terminal. No other device need be online"),
+        name: text("name", "n", "name", "With --token: this device's name in the mesh (default: its hostname's)"),
         state: stateFlag(),
       },
     }, act(async ({ name, words, options: { code, ...options } }) => {
@@ -312,7 +318,7 @@ export function createCli(): AnyCommand {
       if (code !== undefined) { await (await meshCommands()).joinMesh(undefined, { ...options, code: [code, ...name === undefined ? [] : [name], ...words] }); return; }
       if (words.length) throw new Error(`mesh join takes one mesh: cns mesh join ${name} --via DEVICE.`);
       await (await meshCommands()).joinMesh(name, options);
-    })).pipe(describe("Take part in a mesh run by a paired device, which lists this one if it may use its shell, or join as a bot with a code", undefined, "[options] [name]")),
+    })).pipe(describe("Take part in a mesh: with its token and nothing else online, through a paired admin, or as a bot with a code", "With the mesh's join token, which cns mesh token NAME shows on the device that runs it:\n  cns mesh join --token - --name laptop      (paste the token; a mesh name, if given, is checked)\nNo other device need be online. This device reaches the members as they come online, and the\nadmin lists it the first time they meet. Through the admin, a device paired with this one:\n  cns mesh join home --via NAME              (the admin lists this device if it may use its shell)\nEither way, members may use all here unless --allow, or later cns mesh allow, says less.", "[options] [name]")),
     Command.make("allow", { name: meshName, grants: operands("grants", undefined, 1), options: { state: stateFlag() } },
       act(async ({ name, grants, options }) => { await (await meshCommands()).allowMembers(name, grants, options); })).pipe(
       describe("Set what every member of the mesh may use on this device; none takes it all away", "On the device that runs the mesh, it sets what the mesh's sandboxes (cns mesh token --reusable) may\nuse there, within each token's --limit; nothing until it is set. Members and bots reach that device\nthrough their pairings with it, which cns peer grant changes.")),

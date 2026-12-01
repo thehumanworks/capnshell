@@ -2,8 +2,8 @@ import { createPrivateKey, sign as signBytes } from "node:crypto";
 import { z } from "zod";
 import { signedCertSchema, type SignedCert } from "./auth.js";
 import { errorMessage } from "./errors.js";
-import { fingerprint, verify, type Identity, type PublicKey } from "./identity.js";
-import { endedMeshFiles, meshFiles, peerNamePattern, removePeerFile, validatePeerUrl } from "./peer-files.js";
+import { fingerprint, newKeyPair, verify, type Identity, type PublicKey } from "./identity.js";
+import { endedMeshFiles, joinTokenFiles, meshFiles, peerNamePattern, removePeerFile, validatePeerUrl } from "./peer-files.js";
 import { expandGrants, grantsSchema, listPeers, publicKeySchema, revokedDevices, savePairedPeer, UnreadablePeer, updatePairedPeer, type PairedPeer, type PeerEntry, type Permission } from "./peers.js";
 import { pruneSecrets } from "./secrets.js";
 
@@ -33,6 +33,15 @@ import { pruneSecrets } from "./secrets.js";
  * token, and saves it as a record of the mesh marked `sandbox`. Members never dial sandboxes, and
  * forget one that has had no link to them for the token's time (staleSandboxes); it comes back
  * when it dials again. Removing the token from the list ends every sandbox of it.
+ *
+ * A mesh's join token (docs/adr/0025-joining-with-a-token.md) is a reusable token too, listed
+ * under JOIN_TOKEN_NAME, whose private key the admin keeps (readJoinToken) so it can show it
+ * again. A device with an identity of its own joins with it (`cns mesh join --token`), with no
+ * other device online: it signs a certificate for its own key and is a guest of the members it
+ * reaches, as a sandbox is. The first time it reaches the admin, the admin lists it as a member
+ * (adoptGuest), and from then on it is one like any other, whatever becomes of the token. A
+ * device's certificate stays good while the list holds the token, so removing a device that
+ * joined with it replaces the token (withoutMembers).
  */
 
 export const MESH_PROTOCOL = "cns-mesh-list-1";
@@ -46,6 +55,8 @@ export const MAX_SANDBOXES = 64;
 /** Minutes a device keeps a sandbox that has had no link to it, unless its token says otherwise. */
 export const FORGET_AFTER_MINUTES = 60;
 export const MAX_FORGET_AFTER_MINUTES = 7 * 24 * 60;
+/** The name a mesh's join token has in its member list: cns mesh token NAME, with no bot named. */
+export const JOIN_TOKEN_NAME = "join";
 /** The first cns that reads a list of v 3, which names a reusable token: older members leave a mesh that lists one. */
 export const TOKENS_SINCE = "2.31.0";
 const MAX_LIST_CHARS = 64 * 1024;
@@ -280,8 +291,9 @@ export function planMesh({ self, mesh, allow, list, records, unreadable = [], re
     const gateway = member.gateway ? { gateway: true as const } : {};
     if (existing) {
       if (existing.mesh !== mesh) continue;
-      // A member that became the gateway, or stopped being it, gets a new record under its name.
-      if (existing.gateway !== member.gateway) {
+      // A member that became the gateway, or stopped being it, gets a new record under its name, and
+      // so does a device that joined with a token and that the admin has listed since (adoptGuest).
+      if (existing.gateway !== member.gateway || existing.sandbox) {
         plan.remove.push({ name: existing.name, publicKey: existing.publicKey });
         plan.create.push({ name: existing.name, record: { publicKey: member.key, addresses: member.addresses ?? [], pairedAt: existing.pairedAt, grants: { incoming, outgoing: [] }, mesh, ...gateway } });
         continue;
@@ -373,6 +385,119 @@ export function answerJoin({ self, mesh, states, peer, now }: { self: PublicKey;
   return { list: nextList(state.list, (members) => [...members, member], now), added: true };
 }
 
+/** What this device, a mesh's admin, keeps of the mesh's join token: its key, and the devices listed because they showed a certificate of it. */
+const joinTokenFileSchema = z.strictObject({
+  version: z.literal(1),
+  /** The token's public key, as the list holds it. */
+  key: publicKeySchema,
+  /** The token's private key: PKCS#8 Ed25519, base64url, as a bot token holds one. */
+  sk: z.string().regex(/^[A-Za-z0-9_-]+$/).refine((value) => Buffer.from(value, "base64url").length === 48),
+  /** The devices this device listed because they showed a certificate of this key (adoptGuest): removing one replaces the token. */
+  adopted: z.array(publicKeySchema).max(MAX_MEMBERS),
+});
+export type JoinToken = z.infer<typeof joinTokenFileSchema>;
+
+/** The join token of the mesh `name`, which this device runs, while the list still holds it; undefined when it has none. */
+export function readJoinToken(state: Pick<MeshState, "name" | "list">): (JoinToken & { entry: TokenEntry }) | undefined {
+  const content = joinTokenFiles.read(state.name);
+  if (content === undefined) return undefined;
+  const file = joinTokenFileSchema.parse(JSON.parse(content));
+  const entry = tokenOf(state.list, file.key);
+  return entry ? { ...file, entry } : undefined;
+}
+
+/** Save the join token of a mesh this device runs, replacing the one it had. */
+export function writeJoinToken(name: string, token: JoinToken): void {
+  const content = JSON.stringify(joinTokenFileSchema.parse({ version: 1, key: token.key, sk: token.sk, adopted: token.adopted }), null, 2) + "\n";
+  if (joinTokenFiles.exists(name)) joinTokenFiles.rewrite(name, content);
+  else joinTokenFiles.create(name, content);
+}
+
+/** Forget the join token of a mesh this device runs. */
+export function removeJoinToken(name: string): void {
+  if (joinTokenFiles.exists(name)) joinTokenFiles.remove(name);
+}
+
+/** A new key for a mesh's join token, as the entry the list holds, with `limit`, and as this device keeps it. */
+function freshJoinToken(limit: readonly Permission[] | undefined): { entry: TokenEntry; token: JoinToken } {
+  const keys = newKeyPair();
+  return { entry: { key: keys.publicKey, name: JOIN_TOKEN_NAME, ...limit ? { limit: [...limit] } : {} }, token: { version: 1, key: keys.publicKey, sk: keys.privateKey, adopted: [] } };
+}
+/** `tokens` with `entry` in place of the join token, if they hold one. */
+const swapJoinToken = (tokens: TokenEntry[], entry: TokenEntry) => [...tokens.filter((token) => token.name !== JOIN_TOKEN_NAME), entry];
+
+/** The next version of `list` with a new join token, in place of the one it holds if any, limited by `limit` or else as the old one was. */
+export function newJoinToken(list: MemberList, now: number, limit?: Permission[]): { list: MemberList; token: JoinToken } {
+  const { entry, token } = freshJoinToken(limit ?? list.tokens?.find((candidate) => candidate.name === JOIN_TOKEN_NAME)?.limit);
+  return { list: nextList(list, (members) => members, now, (tokens) => swapJoinToken(tokens, entry)), token };
+}
+
+/**
+ * The next list of a mesh this device runs, without the members `keys`. A device listed because it
+ * joined with the join token still holds a certificate of it, which members would take again the
+ * next time it dials them, so when one of them goes, the token is replaced in the same version:
+ * `token` is then the new one to save. Devices listed already stay; one that has joined with the old
+ * token but that this device has not listed yet must join again with the new one.
+ */
+export function withoutMembers(state: Pick<MeshState, "name" | "list">, keys: ReadonlySet<PublicKey>, joinToken: JoinToken | undefined, now: number): { list: MemberList; token?: JoinToken } {
+  const members = (list: Member[]) => list.filter((member) => !keys.has(member.key));
+  const old = joinToken && tokenOf(state.list, joinToken.key);
+  if (!old || !joinToken.adopted.some((key) => keys.has(key))) return { list: nextList(state.list, members, now) };
+  const { entry, token } = freshJoinToken(old.limit);
+  return { list: nextList(state.list, members, now, (tokens) => swapJoinToken(tokens, entry)), token };
+}
+
+/** What adoptGuest decides: refuse the device, or list it (`added`) and save a pairing with it when this device has no record of it (`pair`). */
+export type Adoption = { mesh: string } & (
+  | { refuse: string }
+  | { list: MemberList; added: boolean; name: string; pair?: { name: string; record: Omit<PairedPeer, "version">; replace?: string } });
+
+/**
+ * What this device does with `peer`, which showed `cert` in the handshake, when it is the admin of
+ * the certificate's mesh and the certificate is of the mesh's join token (`joinToken`): the device
+ * joined with `cns mesh join --token`, maybe while nobody was online, and this is the first time
+ * it reaches the admin, or one of the next. Undefined for any other certificate, which the caller
+ * then treats as a sandbox's (admitSandbox).
+ *
+ * The admin lists the device as `cns mesh add` would: under the name it chose, or name-2 and so on
+ * when another member or token has that name, within the token's limit. It saves a pairing with
+ * it when it has no record of it, granted what it lets the mesh's tokens use here (the admin's
+ * `cns mesh allow`, nothing until it is set), as a bot's pairing gets nothing unless --grant says
+ * so; a sandbox's record of it is replaced. A device listed already is only let in. A device
+ * removed here (`revoked`), or a mesh at MAX_MEMBERS, is refused, saying what to do.
+ */
+export function adoptGuest({ self, peer, cert, states, joinToken, records, unreadable = [], revoked = new Set(), now }: {
+  self: PublicKey; peer: PublicKey; cert: SignedCert; states: readonly MeshState[]; joinToken: (state: MeshState) => (JoinToken & { entry: TokenEntry }) | undefined;
+  records: readonly PeerEntry[]; unreadable?: readonly SavedKey[]; revoked?: ReadonlySet<string>; now: number;
+}): Adoption | undefined {
+  let body: Cert;
+  try { body = openCert(cert); } catch { return undefined; }
+  const state = states.find((candidate) => candidate.name === body.mesh && candidate.admin === body.admin && candidate.admin === self);
+  const token = state && joinToken(state);
+  if (!state || !token || token.key !== body.token) return undefined;
+  if (body.key !== peer) return { mesh: state.name, refuse: "The certificate is for another device." };
+  if (revoked.has(fingerprint(peer))) return { mesh: state.name, refuse: `This device was removed from the admin of the mesh ${state.name} (cns peer remove), so the admin does not list it. Pair with the admin again, or ask its person to.` };
+  if (unreadable.some((record) => record.publicKey === peer)) return { mesh: state.name, refuse: "The admin has a record of this device that its cns cannot read. Upgrade cns there." };
+  const listed = state.list.members.find((member) => member.key === peer);
+  const record = records.find((candidate) => candidate.publicKey === peer);
+  // A sandbox's record of it, as an older cns saved one, gives way to a pairing; any other record stays as it is.
+  const pairing = (name: string) => ({ publicKey: peer, addresses: [], pairedAt: new Date(now).toISOString(), grants: { incoming: memberGrants(state.allow, token.entry.limit), outgoing: [] } });
+  let pair: { name: string; record: Omit<PairedPeer, "version">; replace?: string } | undefined;
+  if (!record) {
+    const taken = new Set([...records.map((candidate) => candidate.name), ...unreadable.map((candidate) => candidate.name)]);
+    let name = body.name;
+    for (let n = 2; taken.has(name); n++) name = `${body.name.slice(0, 60)}-${n}`;
+    pair = { name, record: pairing(name) };
+  } else if (record.sandbox) pair = { name: record.name, record: pairing(record.name), replace: record.name };
+  if (listed) return { mesh: state.name, list: state.list, added: false, name: listed.name, ...pair ? { pair } : {} };
+  if (state.list.members.length >= MAX_MEMBERS) return { mesh: state.name, refuse: `The mesh ${state.name} has ${MAX_MEMBERS} members, as many as it may, so its admin cannot list this device. Ask its person to remove one.` };
+  const names = new Set([...state.list.members.map((member) => member.name), ...(state.list.tokens ?? []).map((entry) => entry.name)]);
+  let name = body.name;
+  for (let n = 2; names.has(name); n++) name = `${body.name.slice(0, 60)}-${n}`;
+  const member: Member = { key: peer, name, ...token.entry.limit ? { limit: token.entry.limit } : {} };
+  return { mesh: state.name, list: nextList(state.list, (members) => [...members, member], now), added: true, name, ...pair ? { pair } : {} };
+}
+
 /** What admitSandbox decides: refuse the sandbox, or save it, replacing an offline sandbox of the same token that had its name. */
 export type Admission =
   | { refuse: string }
@@ -399,18 +524,18 @@ export function admitSandbox({ self, peer, cert, states, records, unreadable = [
   if (!state || !inMesh(state, self)) return { refuse: `This device is not in the mesh ${body.mesh}.` };
   if (revoked.has(fingerprint(state.admin))) return { refuse: `The admin of the mesh ${body.mesh} was removed from this device, so it admits none of its sandboxes.` };
   const token = tokenOf(state.list, body.token);
-  if (!token) return { refuse: `The mesh ${body.mesh} no longer lists the token this sandbox joined with. Ask its admin for a new one.` };
+  if (!token) return { refuse: `The mesh ${body.mesh} no longer lists the token this device joined with. Ask its admin for the current one (cns mesh token ${body.mesh} there, for a device that joined with the mesh's token).` };
   if (revoked.has(fingerprint(peer))) return { refuse: "This sandbox was removed from this device (cns peer remove)." };
   if (state.list.members.some((member) => member.key === peer) || unreadable.some((record) => record.publicKey === peer)) return { refuse: "This device has a record of the sandbox's key that it cannot use as a sandbox's." };
   const { name } = body;
   if (state.list.members.some((member) => member.name === name) || state.list.tokens?.some((entry) => entry.name === name)) {
-    return { refuse: `${name} is the name of a member of the mesh ${body.mesh}. Start the sandbox under another name (CNS_NAME).` };
+    return { refuse: `${name} is the name of a member of the mesh ${body.mesh}. Join under another name: cns mesh join --token - --name OTHER, or CNS_NAME for a sandbox.` };
   }
   let replace: { name: string; publicKey: PublicKey } | undefined;
   const holder = records.find((record) => record.name === name);
   if (holder || unreadable.some((record) => record.name === name)) {
-    if (!holder || holder.mesh !== state.name || holder.sandbox?.token !== token.key) return { refuse: `This device already has a device named ${name}. Start the sandbox under another name (CNS_NAME).` };
-    if (online(holder.publicKey)) return { refuse: `Another sandbox named ${name} is online here. Start this one under another name (CNS_NAME), or stop the other.` };
+    if (!holder || holder.mesh !== state.name || holder.sandbox?.token !== token.key) return { refuse: `This device already has a device named ${name}. Join under another name: cns mesh join --token - --name OTHER, or CNS_NAME for a sandbox. The mesh's admin lists it under a free name when they meet.` };
+    if (online(holder.publicKey)) return { refuse: `Another device named ${name} that joined with this token is online here. Join under another name (cns mesh join --token - --name OTHER, or CNS_NAME for a sandbox), or stop the other.` };
     replace = { name, publicKey: holder.publicKey };
   }
   const kept = records.filter((record) => record.mesh === state.name && record.sandbox?.token === token.key && record.publicKey !== replace?.publicKey).length;
@@ -444,6 +569,8 @@ export function readMesh(name: string): MeshState | undefined {
   if (!file.cert) return state;
   const sandbox = openCert(file.cert);
   if (sandbox.mesh !== name || sandbox.admin !== file.admin) throw new Error("Its sandbox certificate is for another mesh.");
+  // A device that joined with a token and that the admin has listed since is a member: its certificate is no longer shown or used.
+  if (state.list.members.some((member) => member.key === sandbox.key)) return state;
   return { ...state, cert: file.cert, sandbox };
 }
 
@@ -485,9 +612,10 @@ export function endMesh(state: Pick<MeshState, "name" | "list">): void {
   removeMesh(state.name);
 }
 
-/** Forget a mesh here. Its records go at the next applyMeshes. */
+/** Forget a mesh here, and its join token if this device runs it. Its records go at the next applyMeshes. */
 export function removeMesh(name: string): void {
   if (meshFiles.exists(name)) meshFiles.remove(name);
+  if (joinTokenFiles.exists(name)) joinTokenFiles.remove(name);
 }
 
 /** Every saved record this cns can read, and those it cannot, for planMesh. */
