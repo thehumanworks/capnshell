@@ -184,8 +184,12 @@ test("a device that proved a code gets one call, which asks to run one command",
   assert.equal(closed, 1);
 });
 
-/** What cns run makes of `argv` when it names a one-off code, with this test's own configuration and no paired device. */
-async function parseRun(t: test.TestContext, argv: string[], saved: string[] = []) {
+/**
+ * This test's own configuration, with no paired device, until the test ends; and what cns run makes
+ * of `argv` when it names a one-off code. Each test sets the configuration once, so the hook that
+ * puts it back restores what the next test file expects.
+ */
+async function codeRuns(t: test.TestContext) {
   const dir = await mkdtemp(path.join(TEST_TMP, "cns-one-off-"));
   makePrivateDirectory(dir);
   const before = process.env.CNS_CONFIG_DIR;
@@ -194,26 +198,33 @@ async function parseRun(t: test.TestContext, argv: string[], saved: string[] = [
     if (before === undefined) delete process.env.CNS_CONFIG_DIR; else process.env.CNS_CONFIG_DIR = before;
     await rm(dir, { recursive: true, force: true });
   });
-  for (const name of saved) savePairedPeer(name, { publicKey: "K".repeat(43), addresses: [], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: ["shell"] } });
-  let config: CodeRunConfig | undefined;
-  const root = Command.make("cns").pipe(Command.withSubcommands(peerCommands(() => { throw new Error("A paired device's command."); }, undefined, undefined, (parsed) => { config = parsed; })));
-  runSync(root, ["run", ...argv], { version: "", output: silent, missingValue });
-  return config;
+  return {
+    save(name: string) { savePairedPeer(name, { publicKey: "K".repeat(43), addresses: [], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: ["shell"] } }); },
+    parse(argv: string[]): CodeRunConfig | undefined {
+      let config: CodeRunConfig | undefined;
+      const root = Command.make("cns").pipe(Command.withSubcommands(peerCommands(() => { throw new Error("A paired device's command."); }, undefined, undefined, (parsed) => { config = parsed; })));
+      runSync(root, ["run", ...argv], { version: "", output: silent, missingValue });
+      return config;
+    },
+  };
 }
 
 test("cns run takes a code, typed with dashes or spaces, with the options that apply to a device that is not paired", async (t) => {
-  assert.deepEqual(await parseRun(t, ["42-orbit-canyon-velvet", "--", "uname", "-a"]), { code: "42-orbit-canyon-velvet", command: "uname -a", stdin: true });
-  assert.deepEqual(await parseRun(t, ["42", "ORBI", "cany", "velv", "-n", "--cwd", "/srv", "--timeout", "500", "--", "make"]),
+  const { save, parse } = await codeRuns(t);
+  assert.deepEqual(parse(["42-orbit-canyon-velvet", "--", "uname", "-a"]), { code: "42-orbit-canyon-velvet", command: "uname -a", stdin: true });
+  assert.deepEqual(parse(["42", "ORBI", "cany", "velv", "-n", "--cwd", "/srv", "--timeout", "500", "--", "make"]),
     { code: "42-ORBI-cany-velv", command: "make", cwd: "/srv", timeoutMs: 500, stdin: false });
-  assert.deepEqual(await parseRun(t, [`${ONE_OFF_PREFIX}eyJ2IjoxfQ`, "--", "true"]), { code: `${ONE_OFF_PREFIX}eyJ2IjoxfQ`, command: "true", stdin: true });
+  assert.deepEqual(parse([`${ONE_OFF_PREFIX}eyJ2IjoxfQ`, "--", "true"]), { code: `${ONE_OFF_PREFIX}eyJ2IjoxfQ`, command: "true", stdin: true });
   for (const [argv, message] of [
     [["42-orbit-canyon-velvet", "true"], /run requires -- before its command: cns run 42-orbit-canyon-velvet -- command\./],
     [["42-orbit-canyon-velvet", "--secret", "KEY", "--", "true"], /--secret needs a paired device/],
     [["42-orbit-canyon-velvet", "--at", "18:00", "--", "true"], /--at needs a paired device/],
     [["42-orbit-canyon-velvet", "--", " "], /Command must contain 1-8192 characters\./],
-  ] as const) await assert.rejects(parseRun(t, [...argv]), message);
-  // A paired device of that name is the device, and a name not shaped as a code never is one.
-  await assert.rejects(parseRun(t, ["42-orbit-canyon-velvet", "--", "true"], ["42-orbit-canyon-velvet"]), /A paired device's command\./);
-  await assert.rejects(parseRun(t, ["studio", "--", "true"]), /No paired device is saved as studio\./);
-  await assert.rejects(parseRun(t, ["42-orbit-canyon", "--", "true"]), /No paired device is saved as 42-orbit-canyon\./);
+    // A name not shaped as a code is a paired device's, or none.
+    [["studio", "--", "true"], /No paired device is saved as studio\./],
+    [["42-orbit-canyon", "--", "true"], /No paired device is saved as 42-orbit-canyon\./],
+  ] as const) assert.throws(() => parse([...argv]), message);
+  // A paired device of that name is the device.
+  save("42-orbit-canyon-velvet");
+  assert.throws(() => parse(["42-orbit-canyon-velvet", "--", "true"]), /A paired device's command\./);
 });
