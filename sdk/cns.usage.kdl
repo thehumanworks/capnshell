@@ -284,14 +284,14 @@ cmd "peer" help="Manage paired devices: their names, grants and addresses" {
     }
 }
 cmd "mesh" help="Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it" {
-    long_help "Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it\n\nOn the device that runs it:  cns mesh create home\n                             cns mesh add home laptop studio     (devices paired with this one)\nOn each of those:            cns mesh join home --via NAME\n                             (NAME: its name for the device that runs the mesh)\nEvery member then reaches every other one, without pairing with each, as far as each allows:\nall, unless join's --allow, or later cns mesh allow, says less on that device. The admin's\ncns mesh add --limit narrows it for one member. The member list is signed by the device that runs\nthe mesh, and devices pass the newest one to each other over their encrypted links."
+    long_help "Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it\n\nOn the device that runs it:  cns mesh create home\nOn each device paired with it: cns mesh join home --via NAME\n                             (NAME: its name for the device that runs the mesh)\nJoining lists the device in the mesh when it may use the shell of the device that runs it, as\na pairing gives by default. For one that may not, first run there: cns mesh add home DEVICE.\nEvery member then reaches every other one, without pairing with each, as far as each allows:\nall, unless join's --allow, or later cns mesh allow, says less on that device. The admin's\ncns mesh add --limit narrows it for one member. The member list is signed by the device that runs\nthe mesh, and devices pass the newest one to each other over their encrypted links."
     cmd "create" help="Start a mesh that this device runs" {
         flag "-S --state" help="Local daemon state file" {
             arg "<path>"
         }
         arg "<name>"
     }
-    cmd "add" help="Put devices paired with this one in the mesh, or change the limit of ones in it" {
+    cmd "add" help="Put devices paired with this one in the mesh, or change the limit of ones in it; one that may use this device's shell can join without it" {
         flag "-l --limit" help="The most each may use on other members, whatever they allow: shell, files, sessions, all, or permissions" {
             arg "<grants>"
         }
@@ -335,7 +335,7 @@ cmd "mesh" help="Let a group of devices all reach each other: one device runs th
         arg "<name>"
         arg "<devices>…" var=#true var_min=1
     }
-    cmd "join" help="Take part in a mesh run by a paired device that added this one, or join as a bot with a code" {
+    cmd "join" help="Take part in a mesh run by a paired device, which lists this one if it may use its shell, or join as a bot with a code" {
         flag "-v --via" help="The device that runs the mesh, by its name here" {
             arg "<device>"
         }
