@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import os from "node:os";
 import { z } from "zod";
 import { ensureIdentity, fingerprint, loadIdentity, PUBLIC_KEY_BYTES, type PublicKey } from "./identity.js";
-import { applyMeshes, listMeshes, MAX_MESHES, openList, readMesh, signCert, signedListSchema, tokenOf, writeMesh, type MemberList, type SignedList, type TokenEntry } from "./mesh.js";
+import { applyMeshes, JOIN_TOKEN_NAME, listMeshes, MAX_MESHES, openList, readMesh, signCert, signedListSchema, tokenOf, writeMesh, type MemberList, type SignedList, type TokenEntry } from "./mesh.js";
 import { peerFileExists, peerNamePattern } from "./peer-files.js";
 import { suggestedName } from "./pairing.js";
 import { advertisedSchema, findPairedPeer, grantsSchema, listPeers, revokedDevices, savePairedPeer, updatePairedPeer, type Permission } from "./peers.js";
@@ -26,10 +26,15 @@ import { advertisedSchema, findPairedPeer, grantsSchema, listPeers, revokedDevic
  * identity but a key the mesh lists as a token. Any number of machines use it at once: each
  * makes its own identity, named by CNS_NAME or its hostname, and a certificate for it signed
  * with the token (startAsSandbox), which members check when it dials them.
+ *
+ * A mesh's join token (`cns mesh token NAME`, docs/adr/0025-joining-with-a-token.md) is a reusable
+ * token for devices people use: `cns mesh join --token` puts this device in the mesh with its own
+ * identity (joinWithToken), with no other device online, and the admin lists it when they meet.
  */
 
 export const BOT_TOKEN_PREFIX = "cnsbot1:";
 export const REUSABLE_TOKEN_PREFIX = "cnsbot2:";
+export const JOIN_TOKEN_PREFIX = "cnsjoin1:";
 /** Longer tokens do not fit in a Windows environment variable with room to spare. */
 export const MAX_TOKEN_CHARS = 30_000;
 
@@ -47,6 +52,8 @@ const tokenSchema = z.strictObject({
 
 /** A reusable token: the same fields, with the token's private key in place of a bot's. */
 const reusableSchema = tokenSchema.extend({ v: z.literal(2) });
+/** A mesh's join token: a reusable token without `allow`, which each joining device chooses for itself. */
+const joinSchema = tokenSchema.omit({ allow: true }).extend({ v: z.literal(3) });
 
 export interface BotToken {
   keys: { publicKey: PublicKey; privateKey: string };
@@ -57,6 +64,8 @@ export interface BotToken {
 }
 /** A reusable token, and its entry in the list it carries. */
 export interface ReusableToken extends BotToken { entry: TokenEntry }
+/** A mesh's join token, and its entry in the list it carries. */
+export type JoinToken = Omit<ReusableToken, "allow">;
 
 /** A token as `cns mesh token` prints it. */
 export function mintBotToken(privateKey: string, signed: SignedList, adminAddresses: readonly string[], allow: readonly Permission[]): string {
@@ -66,6 +75,15 @@ export function mintBotToken(privateKey: string, signed: SignedList, adminAddres
 /** A reusable token as `cns mesh token --reusable` prints it. */
 export function mintReusableToken(privateKey: string, signed: SignedList, adminAddresses: readonly string[], allow: readonly Permission[]): string {
   return minted(2, privateKey, signed, adminAddresses, allow);
+}
+
+/** A mesh's join token as `cns mesh token NAME` prints it. */
+export function mintJoinToken(privateKey: string, signed: SignedList, adminAddresses: readonly string[]): string {
+  const body = { v: 3, sk: privateKey, list: signed, admin: adminAddresses };
+  const text = JOIN_TOKEN_PREFIX + Buffer.from(JSON.stringify(body)).toString("base64url");
+  if (text.length > MAX_TOKEN_CHARS) throw new Error(`The token would be ${text.length} characters, more than an environment variable safely holds. Remove members or addresses from the mesh, then try again.`);
+  checkedJoin(body, (why) => new Error(`Cannot issue a join token: ${why}`));
+  return text;
 }
 
 function minted(v: 1 | 2, privateKey: string, signed: SignedList, adminAddresses: readonly string[], allow: readonly Permission[]): string {
@@ -98,6 +116,20 @@ function checkedReusable(value: unknown, invalid: (why: string) => Error): Reusa
   const entry = tokenOf(list, publicKey);
   if (!entry) throw invalid("the token's key is not listed as a token in the signed member list.");
   return { keys: { publicKey, privateKey: body.sk }, signed: body.list, list, adminAddresses: body.admin, allow: body.allow, entry };
+}
+
+/** A join token's fields, key and signature, checked as checkedReusable checks a reusable token's, and its key listed as the mesh's join token. */
+function checkedJoin(value: unknown, invalid: (why: string) => Error): JoinToken {
+  const parsed = joinSchema.safeParse(value);
+  if (!parsed.success) throw invalid(`the token fields do not match the ${JOIN_TOKEN_PREFIX.slice(0, -1)} format.`);
+  const body = parsed.data;
+  const publicKey = publicKeyOf(body.sk, invalid);
+  let list: MemberList;
+  try { list = openList(body.list); }
+  catch { throw invalid("the signed member list is invalid or its admin signature did not verify."); }
+  const entry = tokenOf(list, publicKey);
+  if (!entry || entry.name !== JOIN_TOKEN_NAME) throw invalid("the token's key is not listed as the mesh's join token in the signed member list.");
+  return { keys: { publicKey, privateKey: body.sk }, signed: body.list, list, adminAddresses: body.admin, entry };
 }
 
 /** Both ends check the same fields, key and signature. Never include token data or a raw parser error in a diagnostic. */
@@ -139,22 +171,26 @@ export function readBotTokenFile(path: string): string {
   } finally { closeSync(fd); }
 }
 
-/** Where a token came from: the environment, --token-file, or a code from `cns mesh token --code` (cns mesh join --code). */
-type TokenSource = "CNS_TOKEN" | "token file" | "code";
-const sourceLabel = (source: TokenSource) => source === "code" ? "token from the code" : source;
+/** Where a token came from: the environment, --token-file, a code from `cns mesh token --code` (cns mesh join --code), or cns mesh join --token. */
+type TokenSource = "CNS_TOKEN" | "token file" | "code" | "--token";
+const sourceLabel = (source: TokenSource) => source === "code" ? "token from the code" : source === "--token" ? "token" : source;
 
 /** A token without its transport formatting (outer quotes and whitespace). */
 function unwrapped(value: string, source: TokenSource): string {
   let text = value.trim();
   if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) text = text.slice(1, -1).trim();
-  if (!text) throw new Error(source === "token file" ? "The token file is empty." : "CNS_TOKEN is set but empty. Set it to the token, or unset it to run as a regular device.");
+  if (!text) throw new Error(source === "token file" ? "The token file is empty." : source === "--token" ? "The token is empty. Give the token that cns mesh token NAME prints on the mesh's admin, or --token - to read it from stdin." : "CNS_TOKEN is set but empty. Set it to the token, or unset it to run as a regular device.");
   return text;
 }
 
 /** The JSON a token of `prefix` carries, allowing only line wrapping inside it. */
 function payload(text: string, prefix: string, source: TokenSource): { body: unknown; invalid: (why: string) => Error } {
   const invalid = (why: string) => new Error(`Invalid ${sourceLabel(source)} (${text.length} characters): ${why}`);
-  if (!text.startsWith(prefix)) throw invalid(`the value must start with ${BOT_TOKEN_PREFIX} or ${REUSABLE_TOKEN_PREFIX} and contain only the token printed by cns mesh token.`);
+  if (!text.startsWith(prefix)) {
+    if (prefix === JOIN_TOKEN_PREFIX) throw invalid(text.startsWith(BOT_TOKEN_PREFIX) || text.startsWith(REUSABLE_TOKEN_PREFIX) ? `that is a token for a bot or sandboxes, which a machine uses with CNS_TOKEN. For this device, use the mesh's join token: cns mesh token NAME on the admin.` : `the value must start with ${JOIN_TOKEN_PREFIX} and contain only the token that cns mesh token NAME prints on the mesh's admin.`);
+    if (text.startsWith(JOIN_TOKEN_PREFIX)) throw invalid("that is a mesh's join token, for a device people use: run cns mesh join --token - and give it the token, rather than set CNS_TOKEN.");
+    throw invalid(`the value must start with ${BOT_TOKEN_PREFIX} or ${REUSABLE_TOKEN_PREFIX} and contain only the token printed by cns mesh token.`);
+  }
   const encoded = text.slice(prefix.length).replace(/[ \t\r\n]+/g, "");
   if (prefix.length + encoded.length > MAX_TOKEN_CHARS) throw invalid("the value is too long to be a cns mesh bot token.");
   if (!base64url.test(encoded)) throw invalid("set it to only the token from stdout, without the instructions from stderr.");
@@ -175,6 +211,12 @@ export function decodeBotToken(value: string, source: TokenSource = "CNS_TOKEN")
 export function decodeReusableToken(value: string, source: TokenSource = "CNS_TOKEN"): ReusableToken {
   const { body, invalid } = payload(unwrapped(value, source), REUSABLE_TOKEN_PREFIX, source);
   return checkedReusable(body, invalid);
+}
+
+/** Read a whole join token, as decodeBotToken reads a bot's. */
+export function decodeJoinToken(value: string, source: TokenSource = "--token"): JoinToken {
+  const { body, invalid } = payload(unwrapped(value, source), JOIN_TOKEN_PREFIX, source);
+  return checkedJoin(body, invalid);
 }
 
 /** Whether a token is a reusable one, by its prefix: decided before anything else is read. */
@@ -261,4 +303,68 @@ export function startAsSandbox(text: string, source: TokenSource = "CNS_TOKEN", 
   const admin = listPeers(() => {}).find((peer) => peer.publicKey === list.admin && peer.mesh === list.mesh);
   if (admin && !admin.addresses.length && token.adminAddresses.length) updatePairedPeer(admin.name, (peer) => ({ ...peer, addresses: token.adminAddresses }));
   return { created, token, name };
+}
+
+/**
+ * What joinWithToken did: joined as a guest under `name` (`joined`), or again with another token or
+ * name (`again`); saved the mesh of a list that holds this device already (`listed`); or nothing,
+ * as this device is a member already (`member`) or joined with this token under this name already
+ * and waits for the admin (`waiting`). `admin` is this device's name for the admin.
+ */
+export interface Joined { token: JoinToken; list: MemberList; name: string; status: "joined" | "again" | "waiting" | "listed" | "member"; admin: string }
+
+/**
+ * Put this device in the mesh a join token is for, with its own identity (made now if it has
+ * none), under `name`, letting members use `allow` here. No other device need be online: this
+ * signs a certificate for this device's key with the token, and saves the mesh with it, a
+ * pairing with the admin and a record of every listed member, which its daemon then dials. The
+ * members take it in as a guest by the certificate, and the admin lists it when they meet
+ * (mesh.ts adoptGuest). The token's private key is not saved.
+ *
+ * A device that joined with an older token, or under another name, and is not listed yet joins
+ * again with this one. A newer list saved here is kept; one that no longer holds this token says
+ * it was revoked. A device the list holds already only saves the mesh, as cns mesh join --via does.
+ */
+export function joinWithToken(text: string, { mesh, name: requested, allow }: { mesh?: string; name?: string; allow: Permission[] }): Joined {
+  const token = decodeJoinToken(text);
+  const { list } = token;
+  if (mesh !== undefined && mesh !== list.mesh) throw new Error(`The token is for the mesh ${list.mesh}, not ${mesh}. Leave out the mesh's name, or check which token you have.`);
+  if (revokedDevices().has(fingerprint(list.admin))) {
+    throw new Error(`The token is for a mesh run by the device with fingerprint ${fingerprint(list.admin)}, which was removed from this device, so it is refused. Get a token from an admin you trust.`);
+  }
+  const name = requested ?? suggestedName(os.hostname());
+  if (!peerNamePattern.test(name)) throw new Error(`--name is ${JSON.stringify(name.slice(0, 80))}, but a name has 1-64 letters, numbers, underscores or hyphens and starts with a letter or number.`);
+  const { identity } = ensureIdentity();
+  const self = identity.publicKey;
+  if (self === list.admin) throw new Error(`This device runs the mesh ${list.mesh}, so it is in it already.`);
+  const existing = readMesh(list.mesh);
+  if (existing && existing.admin !== list.admin) throw new Error(`This device is in another mesh named ${list.mesh}, run by the device with fingerprint ${fingerprint(existing.admin)}. Leave it first: cns mesh leave ${list.mesh}.`);
+  if (!existing && listMeshes().length >= MAX_MESHES) throw new Error(`This device is in ${MAX_MESHES} meshes, as many as it may be. Leave one first: cns mesh leave NAME.`);
+  // Keep the newest list: one saved here may be newer than the token's.
+  const kept = existing && existing.list.version > list.version ? { signed: existing.signed, list: existing.list } : { signed: token.signed, list };
+  const listed = kept.list.members.find((member) => member.key === self);
+  const records = () => listPeers(() => {});
+  if (!listed && !tokenOf(kept.list, token.keys.publicKey)) {
+    throw new Error(`The token was revoked: the newest list of the mesh ${list.mesh} here, version ${kept.list.version}, no longer holds it. Ask the mesh's admin for the current one (cns mesh token ${list.mesh} there).`);
+  }
+  // A member already: nothing to change; cns mesh allow changes what members may use here.
+  const adminHere = () => records().find((record) => record.publicKey === list.admin)?.name ?? "the admin";
+  if (listed && existing) return { token, list: kept.list, name: listed.name, status: "member", admin: adminHere() };
+  if (existing?.sandbox?.key === self && existing.sandbox.token === token.keys.publicKey && existing.sandbox.name === name) return { token, list: kept.list, name, status: "waiting", admin: adminHere() };
+  if (!listed) {
+    const other = kept.list.members.some((member) => member.name === name) ? "member" : kept.list.tokens?.some((entry) => entry.name === name) ? "token" : undefined;
+    if (other) throw new Error(`The mesh ${list.mesh} already has a ${other} named ${name}. Join under another name: cns mesh join --token - --name OTHER.`);
+  }
+  // The admin is a member like the others here: it may use what this device allows members.
+  let admin = records().find((record) => record.publicKey === list.admin)?.name;
+  if (!admin) {
+    const wanted = kept.list.members.find((member) => member.key === list.admin)!.name;
+    admin = wanted;
+    for (let n = 2; peerFileExists(admin); n++) admin = `${wanted.slice(0, 60)}-${n}`;
+    savePairedPeer(admin, { publicKey: list.admin, addresses: token.adminAddresses, pairedAt: new Date().toISOString(), grants: { incoming: allow, outgoing: [] } });
+  }
+  const cert = listed ? undefined : signCert({ mesh: list.mesh, admin: list.admin, token: token.keys.publicKey, key: self, name }, token.keys.privateKey);
+  writeMesh({ name: list.mesh, admin: list.admin, allow, signed: kept.signed, ...cert ? { cert } : {} });
+  applyMeshes(self);
+  return { token, list: kept.list, name: listed?.name ?? name, status: listed ? "listed" : existing ? "again" : "joined", admin };
 }

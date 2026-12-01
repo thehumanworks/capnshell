@@ -93,7 +93,7 @@ test("one reusable token starts any number of sandboxes under their own names, w
   const twin = await devices.device("twin", { CNS_TOKEN: token, CNS_NAME: "sb-1" });
   const clash = await devices.cli(twin, ["run", "laptop", "--", "true"]);
   assert.notEqual(clash.code, 0, clash.output);
-  assert.match(clash.stderr, /Another sandbox named sb-1 is online here/);
+  assert.match(clash.stderr, /Another device named sb-1 that joined with this token is online here/);
   const squatter = await devices.device("squatter", { CNS_TOKEN: token, CNS_NAME: "laptop" });
   const squatted = await devices.cli(squatter, ["run", "laptop", "--", "true"]);
   assert.match(squatted.stderr, /laptop is the name of a member of the mesh home/);
@@ -132,5 +132,5 @@ test("one reusable token starts any number of sandboxes under their own names, w
   const gone = await devices.device("gone", { CNS_TOKEN: token, CNS_NAME: "sb-3" });
   const refused = await devices.cli(gone, ["run", "laptop", "--", "true"]);
   assert.notEqual(refused.code, 0, refused.output);
-  assert.match(refused.stderr, /no longer lists the token this sandbox joined with/);
+  assert.match(refused.stderr, /no longer lists the token this device joined with/);
 });

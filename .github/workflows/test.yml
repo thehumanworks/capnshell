@@ -36,8 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Tests against an older device run releases from history, which a shallow checkout lacks:
-      # cns cp's v2.20.0, and the mesh join's v2.33.0 admin.
-      - run: git fetch --depth=1 origin tag v2.20.0 tag v2.33.0
+      # cns cp's v2.20.0, the mesh join's v2.33.0 admin, and the join token's v2.34.0 member.
+      - run: git fetch --depth=1 origin tag v2.20.0 tag v2.33.0 tag v2.34.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json

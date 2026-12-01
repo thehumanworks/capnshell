@@ -3,7 +3,7 @@ import { AuthError } from "../auth.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { fingerprint, loadIdentity, type Identity, type PublicKey } from "../identity.js";
-import { listMeshes, nextList, signList, writeMesh, type MeshState } from "../mesh.js";
+import { listMeshes, readJoinToken, signList, withoutMembers, writeJoinToken, writeMesh, type MeshState } from "../mesh.js";
 import { peerFileExists, peerNames, removePeerFile } from "../peer-files.js";
 import { describeGrants, grantWords, listPeers, revokedDevices, revokeDevice, savedKey, type PeerEntry } from "../peers.js";
 import { WRANGLER } from "../worker-versions.js";
@@ -255,10 +255,16 @@ export async function removeHere(fp: string, { meshes = false, dryRun = false, s
   await attempt("its meshes", () => { states = listMeshes(); return []; });
   for (const mesh of meshes ? (states ?? []).filter((each) => each.admin === self.publicKey && each.list.members.some((member) => is(member.key))) : []) {
     await attempt(`mesh ${mesh.name}`, () => {
-      const list = nextList(mesh.list, (members) => members.filter((member) => !is(member.key)), Date.now());
-      if (!dryRun) writeMesh({ ...mesh, signed: signList(list, self) });
+      // A device that joined with the mesh's join token could join again with its certificate: the token is replaced with it.
+      const joinToken = readJoinToken(mesh);
+      const { list, token } = withoutMembers(mesh, new Set(mesh.list.members.filter((member) => is(member.key)).map((member) => member.key)), joinToken, Date.now());
+      if (!dryRun) {
+        writeMesh({ ...mesh, signed: signList(list, self) });
+        if (token) writeJoinToken(mesh.name, token);
+      }
+      const replaced = token ? `; it joined with the mesh's join token, so the token ${dryRun ? "would be" : "was"} replaced (cns mesh token ${mesh.name} shows the new one)` : "";
       const secrets = holdsSecrets(self.publicKey, mesh) ? "; it keeps the mesh's secrets it read, so change them at their source" : "";
-      return [here(`mesh ${mesh.name}`, dryRun ? "would remove" : "removed", `${dryRun ? "version" : "its list is now version"} ${list.version}, without it; members drop it when they get that list${secrets}`)];
+      return [here(`mesh ${mesh.name}`, dryRun ? "would remove" : "removed", `${dryRun ? "version" : "its list is now version"} ${list.version}, without it; members drop it when they get that list${replaced}${secrets}`)];
     });
   }
   // A mesh it runs: this device takes no new list of it (newerLists), and none of its secrets go

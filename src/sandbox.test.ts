@@ -91,7 +91,7 @@ test("a member admits a sandbox whose token its list holds, under the name the s
   const other = generateIdentity().publicKey;
   assert.match(refused(admit({ records: [sandboxRecord("sb-1", other, NOW, { sandbox: { token: newKeyPair().publicKey, seen: new Date(NOW).toISOString() } })] })), /already has a device named sb-1/);
   // A sandbox of the same token under that name goes to the new one when it is offline, and is kept when online.
-  assert.match(refused(admit({ records: [sandboxRecord("sb-1", other)], online: (key) => key === other })), /Another sandbox named sb-1 is online here/);
+  assert.match(refused(admit({ records: [sandboxRecord("sb-1", other)], online: (key) => key === other })), /Another device named sb-1 that joined with this token is online here/);
   const replaced = admit({ records: [sandboxRecord("sb-1", other)] });
   assert.ok("name" in replaced);
   assert.deepEqual(replaced.replace, { name: "sb-1", publicKey: other });

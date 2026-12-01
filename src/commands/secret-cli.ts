@@ -170,7 +170,7 @@ async function readValue(name: string): Promise<Uint8Array> {
 }
 
 /** Read a line at the terminal without showing it. Ctrl-C cancels. */
-function promptHidden(question: string): Promise<Uint8Array> {
+export function promptHidden(question: string): Promise<Uint8Array> {
   const input = process.stdin;
   return new Promise((resolve, reject) => {
     const typed: number[] = [];

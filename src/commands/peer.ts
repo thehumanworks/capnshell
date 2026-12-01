@@ -34,7 +34,7 @@ import { findMise } from "../runtime.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { afterDialFailure, dialTurn, keepsOutbound, onDialed, onInbound, redialDelay, settledAt, worthDialing } from "../link-rules.js";
 import { isRegistered, RELAY_PING_MS, startRegistration, stepRegistration, type Registration, type RegistrationEffect, type RegistrationEvent } from "../relay-registration.js";
-import { admitSandbox, answerJoin, applyMeshes, droppedBy, inMesh, listMeshes, listsFor, newerLists, removeMesh, savedCertFor, savedRecords, signList, staleSandboxes, tokenOf, withSandboxes, writeMesh, type MeshState, type SignedList } from "../mesh.js";
+import { admitSandbox, adoptGuest, answerJoin, applyMeshes, droppedBy, inMesh, listMeshes, listsFor, newerLists, readJoinToken, removeMesh, savedCertFor, savedRecords, signList, staleSandboxes, tokenOf, withSandboxes, writeJoinToken, writeMesh, type MeshState, type SignedList } from "../mesh.js";
 import { secretsFor, takeSecrets, type SecretCopy } from "../secrets.js";
 import { secretsHere } from "./secret-cli.js";
 import { auditLog } from "../audit.js";
@@ -459,8 +459,12 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     const dropped = droppedBy(from, identity.publicKey, states, offered);
     for (const state of newer) {
       if (inMesh(state, identity.publicKey)) {
-        writeMesh(state);
-        announce(`The mesh ${state.name} has a new member list, version ${state.list.version}.`);
+        // Listed now after joining with a token: a member, whose certificate is no longer needed (mesh.ts adoptGuest).
+        const adopted = state.cert !== undefined && state.list.members.some((member) => member.key === identity.publicKey);
+        writeMesh(adopted ? { ...state, cert: undefined } : state);
+        announce(adopted
+          ? `The admin of the mesh ${state.name} lists this device now (version ${state.list.version}): it is a member like any other.`
+          : `The mesh ${state.name} has a new member list, version ${state.list.version}.`);
       } else {
         removeMesh(state.name);
         announce(state.sandbox ? `The mesh ${state.name} no longer lists the token this device joined with; left the mesh.` : `The mesh ${state.name}'s admin removed this device from it; left the mesh.`);
@@ -515,8 +519,10 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     const plan = applyMeshes(identity.publicKey);
     for (const { publicKey } of plan.remove) forget(publicKey);
     for (const { name } of plan.update) void pairing?.refresh(name);
-    // Every member, not only new ones: a loop that stopped is started again.
-    for (const entry of listPeers(() => {})) if (entry.mesh !== undefined) dial(entry.name);
+    // Every member, not only new ones: a loop that stopped is started again. That includes the admin
+    // of a mesh this device joined with a token, paired with it then, which lists it once they meet.
+    const guestOf = new Set(listMeshes().filter((state) => state.sandbox?.key === identity.publicKey).map((state) => state.admin));
+    for (const entry of listPeers(() => {})) if (entry.mesh !== undefined || guestOf.has(entry.publicKey)) dial(entry.name);
     if (plan.create.length) announce(`Mesh members saved: ${plan.create.map(({ name }) => name).join(", ")}.`);
     if (plan.remove.length) announce(`Mesh members removed: ${plan.remove.map(({ name }) => name).join(", ")}.`);
     // Lists first, so a device that just joined is a member when it is offered secrets.
@@ -624,9 +630,51 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
    */
   function authorize(peer: PublicKey, invite?: { id: string }, cert?: SignedCert): Refusal | undefined {
     if (invite) return undefined;
+    // A device that joined a mesh this device runs with its join token: listed the first time they meet.
+    if (cert && daemon && !stopping) {
+      const adopted = adopt(peer, cert);
+      if (adopted !== false) return adopted;
+    }
     if (pairedHere(peer)) return undefined;
     if (cert && daemon && !stopping) return admit(peer, cert);
     return { code: "not-paired", reason: "Not paired with this device. Run cns pair on it and type the code it shows here with cns pair CODE." };
+  }
+
+  /**
+   * List a device that showed a certificate of the join token of a mesh this device runs, and pair
+   * with it if this device has no record of it (adoptGuest); false for any other certificate, which
+   * is a sandbox's (admit). The list is read, changed and written with no wait between, as joinFrom's.
+   */
+  function adopt(peer: PublicKey, cert: SignedCert): Refusal | undefined | false {
+    try {
+      const states = listMeshes();
+      const decision = adoptGuest({ self: identity.publicKey, peer, cert, states, joinToken: readJoinToken, ...savedRecords(), revoked: revokedDevices(), now: Date.now() });
+      if (!decision) return false;
+      const { mesh } = decision;
+      if ("refuse" in decision) {
+        refused(`Did not list ${fingerprint(peer)} in the mesh ${mesh}: ${decision.refuse}`);
+        audit({ start: new Date().toISOString(), peer: fingerprint(peer), fingerprint: fingerprint(peer), action: "mesh.join", target: mesh, error: decision.refuse });
+        return decision.refuse;
+      }
+      if (decision.pair) {
+        if (decision.pair.replace) removePeerFile(decision.pair.replace);
+        savePairedPeer(decision.pair.name, decision.pair.record);
+      }
+      if (!decision.added) return undefined;
+      const state = states.find((candidate) => candidate.name === mesh && candidate.admin === identity.publicKey)!;
+      writeMesh({ ...state, signed: signList(decision.list, identity) });
+      const token = readJoinToken(state)!;
+      writeJoinToken(state.name, { ...token, adopted: [...token.adopted.filter((key) => key !== peer), peer].slice(-64) });
+      const here = decision.pair?.name ?? findPairedPeer(peer)?.name ?? fingerprint(peer);
+      audit({ start: new Date().toISOString(), peer: here, fingerprint: fingerprint(peer), action: "mesh.join", target: mesh });
+      announce(`${here} (${fingerprint(peer)}) joined the mesh ${mesh} with its join token; listed it as ${decision.name} (version ${decision.list.version}).${decision.pair ? ` It may use here: ${describeGrants(decision.pair.record.grants.incoming)}.` : ""}`);
+      // After the handshake: the new list goes to every linked device, and this one gets it on its link.
+      setTimeout(meshesChanged, 0);
+      return undefined;
+    } catch (error) {
+      announce(`Mesh join ${fingerprint(peer)}: ${errorMessage(error)}`);
+      return "The mesh's admin could not list this device.";
+    }
   }
 
   /** Save a sandbox that showed its certificate, if admitSandbox lets it in; else the reason it does not. */
