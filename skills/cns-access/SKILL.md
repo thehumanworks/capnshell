@@ -10,7 +10,7 @@ until a person on it paired with the other device, or joined a mesh, and chose w
 
 ## Rules for agents
 
-- Changing access is the user's decision. Run `cns pair`, `cns peer grant`, `cns peer revoke`,
+- Changing access is the user's decision. Run `cns pair`, `cns serve`, `cns peer grant`, `cns peer revoke`,
   `cns peer remove` (with or without `--everywhere`), `cns mesh join|allow|add|remove|delete|token`
   or `cns gateway approve` only when the user asks for that change. Otherwise give them the
   exact command to run.
@@ -125,6 +125,22 @@ laptop $ cns pair 42-orbit-canyon-velvet   # both show fingerprints and ask what
 
 `cns pair --long` prints a `cns1:` invite for pairing without the relay. Both daemons must
 run (`cns up`).
+
+## One command without pairing (a person on each)
+
+```sh
+studio $ cns serve                                       # shows a code and waits; asks before running
+laptop $ cns run 42-orbit-canyon-velvet -- 'uname -a'    # runs once there, as with cns run DEVICE
+```
+
+- For a device the user will not pair with. The code works for one command, for 5 minutes,
+  while `cns serve` waits. Nothing is saved on either device: no pairing, no grant.
+- `cns serve` lets the other device run any command as the user there. Run it only when the
+  user asks, and never with `--yes` unless they say so: the person at `cns serve` should read
+  the command before allowing it.
+- When the user gives you a code, run the command with it as with a device's name. Exit 3:
+  the code was wrong, used or expired, or `cns serve` stopped there; ask for a new code. Exit 4:
+  the command was declined there.
 
 ## Meshes: every member reaches every other
 

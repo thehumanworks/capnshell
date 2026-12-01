@@ -4,6 +4,7 @@ import { z } from "zod";
 import { closeSocket, openSocket } from "./connect.js";
 import { printable } from "./errors.js";
 import { BOT_TOKEN_PREFIX } from "./mesh-token.js";
+import { ONE_OFF_PREFIX } from "./one-off.js";
 import { INVITE_PREFIX } from "./pairing.js";
 import { MAX_ROOM_MESSAGE_BYTES, ROOM_GUEST_MS, roomEndpoint } from "./relay-hub.js";
 import { WORDS } from "./words.js";
@@ -32,9 +33,10 @@ import { WORDS } from "./words.js";
  *   host  -> guest: { t: "invite", tag, nonce, box }    or { t: "wrong", left }
  *
  * The same exchange carries a mesh bot token (mesh-token.ts) from `cns mesh token --code` to
- * `cns mesh join --code`. Its hello says `use: "bot"`, so a code typed into the wrong command
- * stops before it costs a try, and its CPace channel and sealing key are bound to a protocol
- * name of its own, so an exchange for one use is never valid for the other.
+ * `cns mesh join --code`, and a one-off code's ticket (one-off.ts) from `cns serve` to
+ * `cns run CODE`. Their hellos say `use: "bot"` or `use: "run"`, so a code typed into the wrong
+ * command stops before it costs a try, and each use's CPace channel and sealing key are bound to
+ * a protocol name of its own, so an exchange for one use is never valid for another.
  */
 
 export const CODE_WORDS = 3;
@@ -43,11 +45,12 @@ export const MAX_WRONG_CODES = 3;
 /** How often a host pings the relay, so the room's connection stays up while it waits. */
 const ROOM_PING_MS = 25_000;
 
-/** What a code carries: a pairing invite, or a mesh bot token. */
-export type CodeUse = "invite" | "bot";
+/** What a code carries: a pairing invite, a mesh bot token, or a one-off code's ticket. */
+export type CodeUse = "invite" | "bot" | "run";
 const USES = {
   invite: { protocol: "cns-pairing-code-1", prefix: INVITE_PREFIX, what: "an invite", command: "cns pair" },
   bot: { protocol: "cns-bot-code-1", prefix: BOT_TOKEN_PREFIX, what: "a mesh bot token", command: "cns mesh token --code" },
+  run: { protocol: "cns-run-code-1", prefix: ONE_OFF_PREFIX, what: "a one-off code", command: "cns serve" },
 } as const satisfies Record<CodeUse, { protocol: string; prefix: string; what: string; command: string }>;
 
 const DSI = Buffer.from("CPaceRistretto255");
@@ -76,9 +79,11 @@ export function randomWords(): string[] { return Array.from({ length: CODE_WORDS
  */
 export function parseCode(parts: string | readonly string[], use: CodeUse = "invite"): PairingCode {
   const tokens = (typeof parts === "string" ? [parts] : parts).join(" ").trim().toLowerCase().split(/[\s\-_.,]+/).filter(Boolean);
-  const usage = use === "bot"
-    ? "A code is a number and three words, such as 42-orbit-canyon-velvet. Type the code that cns mesh token --code shows on the mesh's admin."
-    : "A pairing code is a number and three words, such as 42-orbit-canyon-velvet. Type the code cns pair shows on the other device.";
+  const usage = {
+    bot: "A code is a number and three words, such as 42-orbit-canyon-velvet. Type the code that cns mesh token --code shows on the mesh's admin.",
+    invite: "A pairing code is a number and three words, such as 42-orbit-canyon-velvet. Type the code cns pair shows on the other device.",
+    run: "A one-off code is a number and three words, such as 42-orbit-canyon-velvet. Type the code cns serve shows on the other device.",
+  }[use];
   if (!tokens.length || !/^[1-9][0-9]{0,5}$/.test(tokens[0]!)) throw new Error(usage);
   const words = tokens.slice(1);
   if (words.length !== CODE_WORDS) throw new Error(usage);
@@ -162,7 +167,7 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
 const bytesOf = (length?: number) => z.string().regex(/^[A-Za-z0-9_-]+$/).max(MAX_ROOM_MESSAGE_BYTES).transform((value) => new Uint8Array(Buffer.from(value, "base64url")))
   .refine((value) => length === undefined || value.length === length);
 // A pairing hello has no `use`, so cns versions from before bot codes still read it.
-const helloSchema = z.strictObject({ t: z.literal("hello"), v: z.literal(1), sid: bytesOf(16), y: bytesOf(POINT_BYTES), use: z.literal("bot").optional() });
+const helloSchema = z.strictObject({ t: z.literal("hello"), v: z.literal(1), sid: bytesOf(16), y: bytesOf(POINT_BYTES), use: z.enum(["bot", "run"]).optional() });
 const replySchema = z.strictObject({ t: z.literal("reply"), y: bytesOf(POINT_BYTES), tag: bytesOf(64) });
 const hostAnswerSchema = z.discriminatedUnion("t", [
   z.strictObject({ t: z.literal("invite"), tag: bytesOf(64), nonce: bytesOf(24), box: bytesOf() }),
@@ -238,13 +243,14 @@ export interface HostEvents {
 }
 
 /**
- * Open a room at `relay` for `text`, a cns1: invite or a cnsbot1: mesh bot token, and return
- * its code; the room serves guests until `text` is delivered or the room is closed.
+ * Open a room at `relay` for `text`, a cns1: invite, a cnsbot1: mesh bot token or a cnsrun1:
+ * one-off code's ticket, and return its code; the room serves guests until `text` is delivered
+ * or the room is closed.
  */
 export async function hostCode(relay: string, text: string, events: HostEvents = {}, signal = AbortSignal.timeout(ROOM_GUEST_MS)): Promise<HostedCode> {
   await sodium.ready;
-  const use: CodeUse | undefined = text.startsWith(INVITE_PREFIX) ? "invite" : text.startsWith(BOT_TOKEN_PREFIX) ? "bot" : undefined;
-  if (!use) throw new Error("Only a cns1: invite or a cnsbot1: mesh bot token can be sent with a code.");
+  const use = (Object.keys(USES) as CodeUse[]).find((candidate) => text.startsWith(USES[candidate].prefix));
+  if (!use) throw new Error("Only a cns1: invite, a cnsbot1: mesh bot token or a cnsrun1: one-off code can be sent with a code.");
   const socket = await openSocket(roomEndpoint(relay), signal);
   const messages = inbox(socket);
   const first = parseJson(relayToHostSchema, await messages.next(signal).catch((error: unknown) => { closeSocket(socket); throw error; }));
@@ -280,7 +286,7 @@ export async function hostCode(relay: string, text: string, events: HostEvents =
           const scalar = sampleScalar();
           const share = scalarMult(scalar, calculateGenerator(prs, ci, sid));
           attempt = { scalar, share, sid };
-          send({ t: "send", m: JSON.stringify({ t: "hello", v: 1, sid: b64(sid), y: b64(share), ...use === "bot" ? { use } : {} }) });
+          send({ t: "send", m: JSON.stringify({ t: "hello", v: 1, sid: b64(sid), y: b64(share), ...use === "invite" ? {} : { use } }) });
           continue;
         }
         // A guest's message: its reply to this attempt's hello, or nothing this side reads.
@@ -329,6 +335,9 @@ export function inviteForCode(relay: string, code: PairingCode, signal?: AbortSi
 /** Join the room of `code` at `relay` and get the mesh bot token it guards. */
 export function botTokenForCode(relay: string, code: PairingCode, signal?: AbortSignal): Promise<string> { return textForCode(relay, code, "bot", signal); }
 
+/** Join the room of `code` at `relay` and get the one-off code's ticket it guards. */
+export function oneOffForCode(relay: string, code: PairingCode, signal?: AbortSignal): Promise<string> { return textForCode(relay, code, "run", signal); }
+
 async function textForCode(relay: string, code: PairingCode, use: CodeUse, signal = AbortSignal.timeout(ROOM_GUEST_MS + 5_000)): Promise<string> {
   await sodium.ready;
   const { command } = USES[use];
@@ -347,11 +356,15 @@ async function textForCode(relay: string, code: PairingCode, use: CodeUse, signa
   try {
     const hello = parseJson(helloSchema, await messages.next(signal).catch(() => undefined));
     if (!hello) return refused();
-    // A code for the other command: leave before answering, so it costs no try.
-    if ((hello.use ?? "invite") !== use) {
-      throw new PairingCodeError("mismatch", use === "bot"
-        ? `Code ${formatCode(code)} is a pairing code. Type it with cns pair ${formatCode(code)} instead.`
-        : `Code ${formatCode(code)} adds a machine to a mesh as a bot. Type it on that machine with cns mesh join --code ${formatCode(code)} instead.`);
+    // A code for another command: leave before answering, so it costs no try.
+    const shown = hello.use ?? "invite";
+    if (shown !== use) {
+      const typed = formatCode(code);
+      throw new PairingCodeError("mismatch", {
+        invite: `Code ${typed} is a pairing code. Type it with cns pair ${typed} instead.`,
+        bot: `Code ${typed} adds a machine to a mesh as a bot. Type it on that machine with cns mesh join --code ${typed} instead.`,
+        run: `Code ${typed} runs one command on the device that shows it. Type it with cns run ${typed} -- COMMAND instead.`,
+      }[shown]);
     }
     const ci = channelId(use, relay, code.room);
     const scalar = sampleScalar();

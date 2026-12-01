@@ -7,7 +7,9 @@ import {
   deviceAndRest, endpointUrl, isLoopback, oneDevice, parseAt, severalDevices, splitRemote,
   type DaemonConfig, type ExpectedPeer, type McpConfig, type PeerConfig, type PeerRole, type SessionsEverywhereConfig,
 } from "./options.js";
-import { resolvePeer } from "./peers.js";
+import { getPeer, resolvePeer } from "./peers.js";
+import { looksLikeOneOffCode } from "./one-off.js";
+import type { CodeRunConfig } from "./commands/one-off-cli.js";
 import { MAX_SCREEN_HISTORY, MAX_TIMEOUT_MS, sessionNameSchema } from "./shell.js";
 import { parseSwitchKey } from "./switcher.js";
 
@@ -155,11 +157,40 @@ export function daemonCommand(run: (config: DaemonConfig) => unknown, subcommand
   return subcommands.length ? Command.withSubcommands(command, subcommands) : command;
 }
 
+/**
+ * Whether cns run takes `name` as a one-off code (one-off.ts): it is shaped as one and no paired
+ * device is saved under it. A record that cannot be read counts as saved, so its error shows.
+ */
+function isOneOffCode(name: string): boolean {
+  if (!looksLikeOneOffCode(name)) return false;
+  // A whole code holds a colon, which no device's name does.
+  if (name.includes(":")) return true;
+  try { return getPeer(name) === undefined; } catch { return false; }
+}
+
+/** The one-off code cns run was given in place of a device: one word, or the number and words typed with spaces, as cns pair takes them. */
+function typedCode(before: string[]): string | undefined {
+  const typed = before.length === 1 ? before[0]! : before.length === 1 + 3 ? before.join("-") : undefined;
+  return typed !== undefined && isOneOffCode(typed) ? typed : undefined;
+}
+
+/**
+ * cns run CODE: the command and the options that apply to a device that is not paired. The ones
+ * that need a paired device are refused, and CNS_CWD, set for paired devices, does not apply.
+ */
+function oneOffRun(code: string, flags: PeerFlags, command: string): CodeRunConfig {
+  const paired = ([["secret", "--secret"], ["whenOnline", "--when-online"], ["at", "--at"], ["all", "--all"]] as const).find(([option]) => flags[option] !== undefined && flags[option] !== false);
+  if (paired) throw new Error(`${paired[1]} needs a paired device; a one-off code runs one command at once, with no mesh secrets.`);
+  const { cwd, timeout, noStdin } = peerOptionsSchema.parse({ cwd: flags.cwd, timeout: flags.timeout, noStdin: flags.noStdin });
+  return { code, command, ...cwd === undefined ? {} : { cwd }, ...timeout === undefined ? {} : { timeoutMs: timeout }, stdin: !noStdin };
+}
+
 /** The commands that reach one paired device: run, shell, cp, open, sessions, keys, screen and kill. */
 export function peerCommands(
   run: (config: PeerConfig) => unknown,
   everywhere: (config: SessionsEverywhereConfig) => unknown = () => { throw new Error("sessions requires a paired device's name."); },
   act: Act = handler,
+  byCode: (config: CodeRunConfig) => unknown = () => { throw new Error("cns run takes a one-off code here only from the command line."); },
 ): AnyCommand[] {
   const device = "The paired device's name, as cns pair saved it";
   const session = (description: string) => text("session", "s", "name", description);
@@ -179,6 +210,15 @@ export function peerCommands(
     const words = invocation.rest ?? [];
     const operands = first === undefined ? [] : [first, ...rest];
     const before = operands.slice(0, operands.length - words.length);
+    // cns run CODE -- command: one command on a device that showed a code with cns serve.
+    // Without --, every word is an operand: the first may still be a code, which then says how to give the command.
+    const code = role === "run" && options.device === undefined ? typedCode(delimited ? before : before.slice(0, 1)) : undefined;
+    if (code !== undefined) {
+      if (!delimited) throw new Error(`run requires -- before its command: cns run ${code} -- command.`);
+      const command = words.join(" ");
+      if (!command.trim() || command.length > 8192) throw new Error("Command must contain 1-8192 characters.");
+      return byCode(oneOffRun(code, options, command));
+    }
     if (options.device !== undefined && before.length) throw new Error(`With --device, give no DEVICE argument: cns ${role} --device ${options.device} -- command.`);
     const all = options.all === true;
     if (all && (before.length || options.device !== undefined)) throw new Error("Name the devices or give --all, not both: cns run studio,nas -- command, or cns run --all -- command.");

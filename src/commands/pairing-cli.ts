@@ -43,7 +43,7 @@ export interface PeersOptions { json?: boolean; state?: string }
 export interface StatusOptions { json?: boolean; state?: string }
 export interface DoctorOptions { json?: boolean; state?: string; fix?: boolean; dryRun?: boolean }
 
-interface Prompt {
+export interface Prompt {
   /** --yes: every question takes its default. */
   yes: boolean;
   ask(question: string, fallback: string): Promise<string>;
@@ -52,9 +52,9 @@ interface Prompt {
 }
 
 /** Ask on the terminal; without one, only --yes can answer. Close it, or stdin keeps the process alive. */
-function prompter(yes: boolean | undefined): Prompt {
+export function prompter(yes: boolean | undefined, notATerminal = "Pairing asks for confirmation on a terminal. Pass --yes to accept without asking."): Prompt {
   if (yes) return { yes: true, ask: async (_question, fallback) => fallback, confirm: async () => true, close() {} };
-  if (!process.stdin.isTTY) throw new Error("Pairing asks for confirmation on a terminal. Pass --yes to accept without asking.");
+  if (!process.stdin.isTTY) throw new Error(notATerminal);
   const lines = readline.createInterface({ input: process.stdin, output: process.stderr });
   const ask = (question: string, fallback: string) => new Promise<string>((resolve) => lines.question(`${question}${fallback ? ` [${fallback}]` : ""}: `, (answer) => resolve(answer.trim() || fallback)));
   return {
@@ -143,7 +143,7 @@ function serviceFailure(kind: ServiceKind, state: string): () => string | undefi
 }
 
 /** The local paired daemon, started if it is not running, or if the one that was has crashed. */
-async function pairedDaemon(options: { bind?: string; port?: string; state?: string }, quiet = false): Promise<{ control: ControlConnection; started: boolean }> {
+export async function pairedDaemon(options: { bind?: string; port?: string; state?: string }, quiet = false): Promise<{ control: ControlConnection; started: boolean }> {
   const { created } = ensureIdentity();
   if (created) console.error(`Created this device's identity at ${identityPath()}. Keep the file private; losing it means pairing again.`);
   let running: ControlConnection | undefined;
