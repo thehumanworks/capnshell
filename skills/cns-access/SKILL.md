@@ -19,7 +19,8 @@ until a person on it paired with the other device, or joined a mesh, and chose w
   wants less.
 - Pairing needs a person on both devices to compare fingerprints. Use `--yes` only after they
   have, and say so.
-- A bot token (`cns mesh token`) is a credential. Never print it into a transcript.
+- A mesh's join token and a bot token (`cns mesh token`) are credentials. Never print one into a
+  transcript: pipe it to a private file or to `cns mesh join --token -`.
 
 ## Grants
 
@@ -168,6 +169,14 @@ sandbox `CNS_TOKEN=... CNS_NAME=SANDBOX_ID cns up` (or the release's `install.sh
 variables). Members forget a sandbox an hour after it goes offline. `cns mesh remove home sandbox`
 revokes the token and every sandbox it made. Sandboxes may use nothing on the admin until
 `cns mesh allow home GRANTS` runs there.
+
+A device people use joins with the mesh's join token, with no pairing and nothing else online:
+`cns mesh token home` on the admin prints it (the same one each time), and on the new device
+`cns mesh join --token - --name desk --allow shell` reads it from stdin. Members let the device in
+at once; the admin lists it as a member the first time they meet, and it may use nothing on the
+admin until `cns mesh allow home GRANTS` there. Anyone with the token gets what members allow,
+`all` by default, so `--limit GRANTS` when making it narrows it. `cns mesh token home --rotate`
+replaces it and `--revoke` ends it; devices already listed stay. Only the admin removes members.
 
 ## Claude connectors through the gateway
 

@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { connectControl, stopDaemon } from "./commands/daemon.js";
-import { settledLink, testDevices, type TestDevice } from "./test-support.js";
+import { cnsAt, holdsCommit, settledLink, testDevices, type TestDevice } from "./test-support.js";
 
 /** Wait until `check` holds, as lists and links take a moment to reach every daemon. */
 async function eventually(what: string, check: () => boolean | Promise<boolean>, timeoutMs = 20000): Promise<void> {
@@ -145,4 +145,49 @@ test("a device joins a mesh with its token while no other device is online, and 
   await devices.up(spare, spare.port);
   await eventually("spare leaves the mesh again", () => !has(spare, "meshes", "home"));
   assert.ok(!has(laptop, "peers", "spare"));
+});
+
+/** The release before join tokens: a member on it lets a device in by the token as one of a reusable token's sandboxes. */
+const BEFORE_TOKEN = "v2.34.0";
+
+test("a member on a cns from before join tokens lets a device in by the token, and keeps it once the admin lists it", {
+  skip: process.platform === "win32" ? true : !holdsCommit(BEFORE_TOKEN) && !process.env.CI ? `this clone's history does not hold ${BEFORE_TOKEN}: git fetch --depth=1 origin tag ${BEFORE_TOKEN}` : false,
+  timeout: 180000,
+}, async (t) => {
+  const devices = await testDevices(t, "cns-join-token-old-");
+  const older = await cnsAt(devices.root, BEFORE_TOKEN);
+  const hub = await devices.device("hub");
+  const laptop = await devices.device("laptop");
+  await devices.up(hub);
+  await devices.up(laptop, undefined, older);
+  await devices.pair(hub, laptop);
+  const mesh = (device: TestDevice, args: string[], cns?: string[]) => devices.cli(device, ["mesh", ...args, ...args[0] === "list" ? [] : ["--state", device.state]], "", cns);
+  type Listed = { members: Array<{ name: string }>; tokens: Array<{ name: string }> };
+  const listed = async (device: TestDevice, cns?: string[]) => JSON.parse((await mesh(device, ["list", "home", "--json"], cns)).stdout)[0] as Listed;
+  assert.equal((await mesh(hub, ["create", "home"])).code, 0);
+  assert.equal((await mesh(hub, ["add", "home", "laptop"])).code, 0);
+  assert.equal((await mesh(laptop, ["join", "home", "--via", "hub", "--allow", "shell"], older)).code, 0);
+  const made = await mesh(hub, ["token", "home"]);
+  assert.equal(made.code, 0, made.output);
+  const control = await connectControl(laptop.state);
+  try { await settledLink(control, "hub"); } finally { control.close(); }
+  await eventually("laptop takes the list with the token", async () => (await listed(laptop, older)).tokens.some((entry) => entry.name === "join"));
+
+  // hub is off; desk joins with the token and the older laptop lets it in.
+  await stopDaemon(hub.state);
+  const desk = await devices.device("desk");
+  assert.equal((await mesh(desk, ["join", "--token", made.stdout.trim(), "--name", "desk"])).code, 0);
+  await devices.up(desk);
+  const ran = await devices.cli(desk, ["run", "laptop", "--", "echo", "from desk"]);
+  assert.equal(ran.code, 0, ran.output);
+  assert.equal(ran.stdout, "from desk\n");
+
+  // hub lists desk; laptop takes the list and still lets desk in, as far as it allows members.
+  await devices.up(hub, hub.port);
+  await eventually("laptop takes the list with desk", async () => (await listed(laptop, older)).members.some((member) => member.name === "desk"), 45000);
+  const again = await devices.cli(desk, ["run", "laptop", "--", "echo", "still"]);
+  assert.equal(again.code, 0, again.output);
+  const refused = await devices.cli(desk, ["cp", "laptop:/etc/hostname", path.join(desk.dir, "copied")]);
+  assert.notEqual(refused.code, 0, refused.output);
+  assert.match(refused.stderr, /files not granted to desk\. laptop gives members of the mesh home what cns mesh allow set there/);
 });
