@@ -641,6 +641,17 @@ export interface PairFlags extends GlobalFlags {
   state?: string;
 }
 
+export interface ServeFlags extends GlobalFlags {
+  /** How long the code stays valid (default: 5, at most 60) */
+  expires?: string;
+  /** Print the whole cnsrun1: code to paste instead of a short one, for use without the relay or from scripts */
+  long?: boolean;
+  /** Run the command without asking: whoever has the code runs what they choose */
+  yes?: boolean;
+  /** Local daemon state file */
+  state?: string;
+}
+
 export interface PeersFlags extends GlobalFlags {
   /** Print the list as JSON */
   json?: boolean;
