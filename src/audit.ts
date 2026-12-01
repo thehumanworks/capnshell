@@ -12,7 +12,7 @@ import { errorMessage } from "./errors.js";
  * input, environment variables or secret values.
  */
 
-export type AuditAction = "run" | "terminal" | "session.start" | "session.attach" | "session.end" | "session.kill" | "file.read" | "file.write" | "file.mkdir" | "file.hash" | "file.rename" | "file.move" | "skill.read" | "port.forward" | "net.proxy" | "upgrade";
+export type AuditAction = "run" | "terminal" | "session.start" | "session.attach" | "session.end" | "session.kill" | "file.read" | "file.write" | "file.mkdir" | "file.hash" | "file.rename" | "file.move" | "skill.read" | "port.forward" | "net.proxy" | "mesh.join" | "upgrade";
 
 export interface AuditEntry {
   /** When it started, as an ISO time. */
@@ -31,7 +31,7 @@ export interface AuditEntry {
   /** The device's key fingerprint, which a rename does not change. */
   fingerprint: string | null;
   action: AuditAction;
-  /** The command line, path, session name, skill/file, localhost:PORT, or "local networks" for a proxy. */
+  /** The command line, path, session name, skill/file, localhost:PORT, "local networks" for a proxy, or the mesh a device joined. */
   target: string;
   /** Where file.move put what `target` named. */
   to?: string;

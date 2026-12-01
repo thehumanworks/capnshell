@@ -28,6 +28,8 @@ export interface SecretsHere {
   /** The variables the secrets `names` name, each NAME or MESH:NAME, as this device reads them. */
   variables(names: string[]): Record<string, string>;
 }
+/** A shell that is not a daemon's lists nobody in a mesh. */
+const noJoin = (): never => { throw new Error("This device's daemon is not running, so it adds no device to a mesh."); };
 const noSecrets: SecretsHere = { list: () => [], variables: () => { throw new Error("This device keeps no mesh secrets."); } };
 /** What a call's `secrets` option holds: the names of mesh secrets to set as the program's variables. */
 const secretNamesSchema = z.array(z.string().min(1).max(256)).min(1).max(MAX_ENV_VARIABLES);
@@ -141,6 +143,7 @@ export class GrantedShell extends RpcTarget {
   #secretsHere: SecretsHere;
   #audit: AuditLog;
   #lan: () => LanCard[];
+  #join: (mesh: unknown) => unknown;
   /** Where each file read or written in parts here goes on next, by action and path (#part). */
   #parts = new Map<string, number>();
   /**
@@ -151,8 +154,9 @@ export class GrantedShell extends RpcTarget {
    * `secretsHere` opens the ones this device reads for the programs the peer starts here.
    * `audit` takes an entry for each command, terminal, session, file and skill file the peer uses (audit.ts).
    * `lan` says which network cards this device has on which local networks, for cns wake (wake.ts).
+   * `join` lists the peer in a mesh this device runs and answers with the signed list (mesh.ts answerJoin).
    */
-  constructor(shell: ShellApi<SessionHost>, grants: readonly Grant[] | GrantHolder, peer: string, owner: string | null = null, addresses: () => string[] = () => [], meshes: (offered: unknown) => unknown[] = () => [], secrets: (offered: unknown) => unknown[] = () => [], secretsHere: SecretsHere = noSecrets, audit: AuditLog = () => {}, lan: () => LanCard[] = () => []) {
+  constructor(shell: ShellApi<SessionHost>, grants: readonly Grant[] | GrantHolder, peer: string, owner: string | null = null, addresses: () => string[] = () => [], meshes: (offered: unknown) => unknown[] = () => [], secrets: (offered: unknown) => unknown[] = () => [], secretsHere: SecretsHere = noSecrets, audit: AuditLog = () => {}, lan: () => LanCard[] = () => [], join: (mesh: unknown) => unknown = noJoin) {
     super();
     this.#shell = shell;
     this.#grants = Array.isArray(grants) ? { current: [...grants] } : grants as GrantHolder;
@@ -164,6 +168,7 @@ export class GrantedShell extends RpcTarget {
     this.#secretsHere = secretsHere;
     this.#audit = audit;
     this.#lan = lan;
+    this.#join = join;
   }
   /** Write an entry this peer made; recording never fails a call. */
   #record: Recorder = (entry) => {
@@ -203,6 +208,14 @@ export class GrantedShell extends RpcTarget {
    */
   meshes(offered: unknown): unknown[] { return this.#meshes(offered); }
   /**
+   * Join a mesh this device runs, as cns mesh join does when the mesh does not list the peer
+   * yet: this device lists it, as cns mesh add would, and answers with the signed list. It needs
+   * the shell grant, with which the peer could run cns mesh add here anyway, so it widens nothing.
+   */
+  joinMesh(mesh: unknown): unknown {
+    return audited(this.#record, { action: "mesh.join", target: text(mesh) }, () => { this.#require("shell"); return this.#join(mesh); });
+  }
+  /**
    * Swap mesh secrets: this device keeps any offered secret that is newer than its own, signed
    * by its owner and sealed so that this device can open it, and answers with the secrets the
    * peer may read, sealed to it. It needs no grant: a member is offered only what it may read.
@@ -234,7 +247,7 @@ export class GrantedShell extends RpcTarget {
       () => { this.#require("shell"); return this.#shell.openPty(...args); }, { after: (session) => programExited(session).then(ended), starts: true });
   }
   /** A fork carries the same grants, and records to the same audit log. */
-  fork(): GrantedShell { this.#require("shell"); return new GrantedShell(this.#shell.fork(), this.#grants, this.#peer, this.#owner, this.#addresses, this.#meshes, this.#secrets, this.#secretsHere, this.#audit, this.#lan); }
+  fork(): GrantedShell { this.#require("shell"); return new GrantedShell(this.#shell.fork(), this.#grants, this.#peer, this.#owner, this.#addresses, this.#meshes, this.#secrets, this.#secretsHere, this.#audit, this.#lan, this.#join); }
   /** The mesh secrets this device reads, by name and never by value, which run's and startPtySession's `secrets` take. */
   secretNames(): SecretSummary[] { this.#require("shell"); return this.#secretsHere.list(); }
   /** `options` with the secrets it names opened here and added to its variables. */

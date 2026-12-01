@@ -6,7 +6,8 @@ import path from "node:path";
 import test from "node:test";
 import { connectControl } from "./commands/daemon.js";
 import { startRelay } from "./relay-server.js";
-import { launchCli, settledLink, testDevices, unusedPort, type TestDevice } from "./test-support.js";
+import { cnsAt, holdsCommit, launchCli, settledLink, testDevices, unusedPort, type TestDevice } from "./test-support.js";
+import { stopDaemon } from "./commands/daemon.js";
 import { WORDS } from "./words.js";
 
 /** Wait until `check` holds, as lists and links take a moment to reach every daemon. */
@@ -30,10 +31,11 @@ test("mesh members reach each other as far as each allows, and the admin's list 
   const mesh = (device: TestDevice, args: string[]) => devices.cli(device, ["mesh", ...args, ...args[0] === "list" ? [] : ["--state", device.state]]);
   const has = (device: TestDevice, kind: "peers" | "meshes", name: string) => existsSync(path.join(device.dir, kind, name));
 
-  // A device can join only a mesh that the device it names runs and lists it in.
+  // A device can join only a mesh that the device it names runs.
   const early = await mesh(laptop, ["join", "home", "--via", "hub"]);
   assert.equal(early.code, 1, early.output);
-  assert.match(early.stderr, /hub runs no mesh home with this device in it\. On hub, run: cns mesh add home DEVICE/);
+  assert.match(early.stderr, /hub runs no mesh named home\. cns mesh list on hub shows its meshes\./);
+  assert.ok(!has(laptop, "meshes", "home"));
 
   assert.equal((await mesh(hub, ["create", "home"])).code, 0);
   const added = await mesh(hub, ["add", "home", "laptop"]);
@@ -137,6 +139,87 @@ test("mesh members reach each other as far as each allows, and the admin's list 
   assert.equal((await mesh(hub, ["delete", "home"])).code, 0);
   assert.equal((await mesh(hub, ["create", "home"])).code, 0);
   assert.equal(await versionOf(), last + 2);
+});
+
+/** The last release before an admin listed a device that asked to join: the CI checkout fetches its tag. */
+const BEFORE_JOIN = "v2.33.0";
+
+test("a device paired with the admin joins with cns mesh join alone, and every member, even one away, gets it as a peer", { skip: process.platform === "win32", timeout: 120000 }, async (t) => {
+  const devices = await testDevices(t, "cns-mesh-join-");
+  const hub = await devices.device("hub");
+  const laptop = await devices.device("laptop");
+  const studio = await devices.device("studio");
+  const desk = await devices.device("desk");
+  for (const device of [hub, laptop, studio, desk]) await devices.up(device);
+  const mesh = (device: TestDevice, args: string[]) => devices.cli(device, ["mesh", ...args, ...args[0] === "list" ? [] : ["--state", device.state]]);
+  const has = (device: TestDevice, kind: "peers" | "meshes", name: string) => existsSync(path.join(device.dir, kind, name));
+  const versionOn = async (device: TestDevice) => (JSON.parse((await mesh(device, ["list", "home", "--json"])).stdout) as Array<{ version: number }>)[0]!.version;
+  // Each pairing gives the guest all of hub, as cns pair does by default; desk gets only files.
+  await devices.pair(hub, laptop);
+  await devices.pair(hub, studio);
+  await devices.pair(hub, desk, { hostGrants: "files" });
+  const created = await mesh(hub, ["create", "home"]);
+  assert.match(created.stdout, /A device paired with this one that may use its shell joins with cns mesh join home --via NAME/);
+
+  // No cns mesh add: hub lists laptop when it asks.
+  const joined = await mesh(laptop, ["join", "home", "--via", "hub", "--allow", "shell"]);
+  assert.equal(joined.code, 0, joined.output);
+  assert.match(joined.stdout, /^Joined the mesh home, run by hub, which listed this device \(version 2\)\. Other members: none yet\.\nMembers may use here: shell\.\n$/);
+  assert.equal(await versionOn(hub), 2);
+
+  // studio joins while laptop is away; laptop saves it when it comes back, and each reaches the other.
+  await stopDaemon(laptop.state);
+  const second = await mesh(studio, ["join", "home", "--via", "hub"]);
+  assert.equal(second.code, 0, second.output);
+  assert.match(second.stdout, /which listed this device \(version 3\)\. Other members: laptop\./);
+  assert.ok(!has(laptop, "peers", "studio"), "laptop was away");
+  await devices.up(laptop, laptop.port);
+  await eventually("laptop saves studio", () => has(laptop, "peers", "studio"));
+  const ran = await devices.cli(laptop, ["run", "studio", "--", "echo", "from laptop"]);
+  assert.equal(ran.code, 0, ran.output);
+  assert.equal(ran.stdout, "from laptop\n");
+  const back = await devices.cli(studio, ["run", "laptop", "--", "echo", "from studio"]);
+  assert.equal(back.code, 0, back.output);
+  // laptop allows members only shell, as it said when it joined.
+  const peers = JSON.parse((await devices.cli(laptop, ["peers", "--json"])).stdout) as Array<{ name: string; mesh: string | null; grants: string[] }>;
+  assert.deepEqual(peers.map((peer) => [peer.name, peer.mesh, peer.grants.join()]), [["hub", null, ""], ["studio", "home", "shell"]]);
+
+  // Asking again changes nothing: a member's join fails only on its own saved mesh.
+  assert.match((await mesh(studio, ["join", "home", "--via", "hub"])).stderr, /already has a mesh named home/);
+
+  // desk may use only hub's files, which cannot run cns mesh add there: hub lists it only when its person adds it.
+  const refused = await mesh(desk, ["join", "home", "--via", "hub"]);
+  assert.equal(refused.code, 1, refused.output);
+  assert.match(refused.stderr, /hub lists a device in its mesh by itself only when that device may use its shell, and this one may not\. On hub, run: cns mesh add home DEVICE, where DEVICE is its name for this device, then join again\./);
+  assert.ok(!has(desk, "meshes", "home"));
+  assert.equal(await versionOn(hub), 3);
+  assert.equal((await mesh(hub, ["add", "home", "desk"])).code, 0);
+  const added = await mesh(desk, ["join", "home", "--via", "hub"]);
+  assert.equal(added.code, 0, added.output);
+  assert.match(added.stdout, /^Joined the mesh home, run by hub\. Other members: laptop, studio\./);
+  await eventually("studio saves desk", () => has(studio, "peers", "desk"));
+
+  // hub's audit log keeps each join it was asked for, the refusal too.
+  const audit = (await readFile(path.join(hub.dir, "audit.log"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { action: string; peer: string; target: string; error?: string });
+  assert.deepEqual(audit.filter((entry) => entry.action === "mesh.join").map((entry) => [entry.peer, entry.target, entry.error !== undefined]),
+    [["laptop", "home", false], ["studio", "home", false], ["desk", "home", true]]);
+});
+
+test("an admin on a cns from before this lists nobody that asks, and the join says what to run there", {
+  skip: process.platform === "win32" ? true : !holdsCommit(BEFORE_JOIN) && !process.env.CI ? `this clone's history does not hold ${BEFORE_JOIN}: git fetch --depth=1 origin tag ${BEFORE_JOIN}` : false,
+  timeout: 120000,
+}, async (t) => {
+  const devices = await testDevices(t, "cns-mesh-old-admin-");
+  const older = await cnsAt(devices.root, BEFORE_JOIN);
+  const hub = await devices.device("hub");
+  const laptop = await devices.device("laptop");
+  await devices.up(hub, undefined, older);
+  await devices.up(laptop);
+  await devices.pair(hub, laptop);
+  assert.equal((await devices.cli(hub, ["mesh", "create", "home", "--state", hub.state], "", older)).code, 0);
+  const asked = await devices.cli(laptop, ["mesh", "join", "home", "--via", "hub", "--state", laptop.state]);
+  assert.equal(asked.code, 1, asked.output);
+  assert.match(asked.stderr, /hub runs no mesh home with this device in it, and its cns is too old to list this device when asked\. On hub, run: cns mesh add home DEVICE, where DEVICE is its name for this device, then join again\. Or upgrade cns there \(cns upgrade hub\), then join again\./);
 });
 
 test("a mesh bot token makes a machine nobody sits at a member that others reach, until the admin removes it", { skip: process.platform === "win32", timeout: 120000 }, async (t) => {

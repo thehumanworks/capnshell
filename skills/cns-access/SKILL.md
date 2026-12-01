@@ -130,11 +130,14 @@ run (`cns up`).
 
 ```sh
 hub    $ cns mesh create home
-hub    $ cns mesh add home laptop studio          # devices already paired with hub
-laptop $ cns mesh join home --via hub --allow shell
+laptop $ cns mesh join home --via hub --allow shell   # laptop and studio are paired with hub
 studio $ cns mesh join home --via hub --allow files
 ```
 
+Joining lists the device when it may use hub's shell, as pairing gives by default, and every
+member then saves it as a peer by itself: nothing to run on hub or on the other members. For a
+device hub grants less, such as only `files`, run `cns mesh add home DEVICE` on hub first; the
+join's error says so. An admin older than cns 2.34.0 needs that `add` for every device.
 `--allow` (default `all`) is what members may use on the joining device; the admin's
 `cns mesh add home laptop --limit GRANTS` narrows one member further. A CI runner joins with
 a token, written to a new private file on the admin:

@@ -260,9 +260,10 @@ export function createCli(): AnyCommand {
   const meshName = operand("name");
   const mesh = Command.make("mesh").pipe(describe("Let a group of devices all reach each other: one device runs the mesh, the others join through their pairing with it", [
       "On the device that runs it:  cns mesh create home",
-      "                             cns mesh add home laptop studio     (devices paired with this one)",
-      "On each of those:            cns mesh join home --via NAME",
+      "On each device paired with it: cns mesh join home --via NAME",
       "                             (NAME: its name for the device that runs the mesh)",
+      "Joining lists the device in the mesh when it may use the shell of the device that runs it, as",
+      "a pairing gives by default. For one that may not, first run there: cns mesh add home DEVICE.",
       "Every member then reaches every other one, without pairing with each, as far as each allows:",
       "all, unless join's --allow, or later cns mesh allow, says less on that device. The admin's",
       "cns mesh add --limit narrows it for one member. The member list is signed by the device that runs",
@@ -278,7 +279,7 @@ export function createCli(): AnyCommand {
         state: stateFlag(),
       },
     }, act(async ({ name, devices, options }) => { await (await meshCommands()).addMembers(name, devices, options); })).pipe(
-      describe("Put devices paired with this one in the mesh, or change the limit of ones in it")),
+      describe("Put devices paired with this one in the mesh, or change the limit of ones in it; one that may use this device's shell can join without it")),
     Command.make("token", {
       name: meshName, bot: operand("bot"),
       options: {
@@ -311,7 +312,7 @@ export function createCli(): AnyCommand {
       if (code !== undefined) { await (await meshCommands()).joinMesh(undefined, { ...options, code: [code, ...name === undefined ? [] : [name], ...words] }); return; }
       if (words.length) throw new Error(`mesh join takes one mesh: cns mesh join ${name} --via DEVICE.`);
       await (await meshCommands()).joinMesh(name, options);
-    })).pipe(describe("Take part in a mesh run by a paired device that added this one, or join as a bot with a code", undefined, "[options] [name]")),
+    })).pipe(describe("Take part in a mesh run by a paired device, which lists this one if it may use its shell, or join as a bot with a code", undefined, "[options] [name]")),
     Command.make("allow", { name: meshName, grants: operands("grants", undefined, 1), options: { state: stateFlag() } },
       act(async ({ name, grants, options }) => { await (await meshCommands()).allowMembers(name, grants, options); })).pipe(
       describe("Set what every member of the mesh may use on this device; none takes it all away", "On the device that runs the mesh, it sets what the mesh's sandboxes (cns mesh token --reusable) may\nuse there, within each token's --limit; nothing until it is set. Members and bots reach that device\nthrough their pairings with it, which cns peer grant changes.")),

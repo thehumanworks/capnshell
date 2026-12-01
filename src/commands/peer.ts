@@ -33,7 +33,7 @@ import { findMise } from "../runtime.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { afterDialFailure, dialTurn, keepsOutbound, onDialed, onInbound, redialDelay, settledAt, worthDialing } from "../link-rules.js";
 import { isRegistered, RELAY_PING_MS, startRegistration, stepRegistration, type Registration, type RegistrationEffect, type RegistrationEvent } from "../relay-registration.js";
-import { admitSandbox, applyMeshes, droppedBy, inMesh, listMeshes, listsFor, newerLists, removeMesh, savedCertFor, savedRecords, staleSandboxes, tokenOf, withSandboxes, writeMesh, type MeshState, type SignedList } from "../mesh.js";
+import { admitSandbox, answerJoin, applyMeshes, droppedBy, inMesh, listMeshes, listsFor, newerLists, removeMesh, savedCertFor, savedRecords, signList, staleSandboxes, tokenOf, withSandboxes, writeMesh, type MeshState, type SignedList } from "../mesh.js";
 import { secretsFor, takeSecrets, type SecretCopy } from "../secrets.js";
 import { secretsHere } from "./secret-cli.js";
 import { auditLog } from "../audit.js";
@@ -152,7 +152,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     if (!entry) throw new AuthError("not-paired", "Not paired with this device.");
     const grants: GrantHolder = { current: entry.grants.incoming };
     const owner = fingerprint(publicKey);
-    return { local: new GrantedShell(new ShellApi(ptys, { owner }), grants, entry.name, owner, advertisedToPeers, answerMeshes(publicKey), answerSecrets(publicKey), localSecrets, audit, lanFor(entry, daemon, grants)), name: entry.name, grants };
+    return { local: new GrantedShell(new ShellApi(ptys, { owner }), grants, entry.name, owner, advertisedToPeers, answerMeshes(publicKey), answerSecrets(publicKey), localSecrets, audit, lanFor(entry, daemon, grants), joinFrom(publicKey)), name: entry.name, grants };
   }
   /**
    * This device's network cards, for cns wake: told only over a standing link to another daemon, and
@@ -528,6 +528,33 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     }
   };
 
+  /**
+   * A device paired here asks to join a mesh this device runs, which does not list it yet
+   * (GrantedShell.joinMesh, which checked that it may use the shell here): list it as cns mesh add
+   * would, sign the new list and pass it on, and answer with it. The list is read, changed and
+   * written with no wait between, so the daemon never interleaves two of these.
+   */
+  const joinFrom = (from: PublicKey) => (mesh: unknown): SignedList => {
+    if (!daemon || stopping) throw new Error("This device's daemon is not running.");
+    const entry = pairedHere(from);
+    if (!entry) throw new Error("Not paired with this device.");
+    let states: MeshState[];
+    try { states = listMeshes(); }
+    catch (error) {
+      announce(`Mesh join: ${errorMessage(error)}`);
+      throw new Error("This device could not read its meshes.");
+    }
+    const answer = answerJoin({ self: identity.publicKey, mesh, states, peer: entry, now: Date.now() });
+    if ("refuse" in answer) throw new Error(answer.refuse);
+    const state = states.find((candidate) => candidate.name === answer.list.mesh)!;
+    if (!answer.added) return state.signed;
+    const signed = signList(answer.list, identity);
+    writeMesh({ ...state, signed });
+    announce(`${entry.name} joined the mesh ${state.name}, which now lists it (version ${answer.list.version}).`);
+    meshesChanged();
+    return signed;
+  };
+
   /** Swap member lists with a device on a standing link. A cns older than meshes answers nothing, and nothing changes. */
   async function exchangeMeshes(session: Session) {
     const peer = session.peer!;
@@ -765,7 +792,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       const via = isRelayAddress(url) ? "relay" : "direct";
       const grants: GrantHolder = { current: current.grants.incoming };
       const owner = fingerprint(current.publicKey);
-      const local = new GrantedShell(new ShellApi(ptys, { owner }), grants, name, owner, advertisedToPeers, answerMeshes(current.publicKey), answerSecrets(current.publicKey), localSecrets, audit, lanFor(current, true, grants));
+      const local = new GrantedShell(new ShellApi(ptys, { owner }), grants, name, owner, advertisedToPeers, answerMeshes(current.publicKey), answerSecrets(current.publicKey), localSecrets, audit, lanFor(current, true, grants), joinFrom(current.publicKey));
       const remote = rpcSession<ShellApi>(channel, local);
       const session = register({ close: (reason) => channel.close(reason), outbound: true, via, dialed: url }, local, remote, new URL(url).host, { name, publicKey: current.publicKey, daemon: true });
       session.grants = grants;

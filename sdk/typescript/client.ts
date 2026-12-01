@@ -693,13 +693,13 @@ export class Mesh {
   private runner: CliRunner;
   /** Start a mesh that this device runs */
   readonly create: MeshCreate;
-  /** Put devices paired with this one in the mesh, or change the limit of ones in it */
+  /** Put devices paired with this one in the mesh, or change the limit of ones in it; one that may use this device's shell can join without it */
   readonly add: MeshAdd;
   /** Print a token that makes a machine nobody sits at, such as a CI runner, a member of the mesh as BOT */
   readonly token: MeshToken;
   /** Take devices out of the mesh; the other members drop them */
   readonly remove: MeshRemove;
-  /** Take part in a mesh run by a paired device that added this one, or join as a bot with a code */
+  /** Take part in a mesh run by a paired device, which lists this one if it may use its shell, or join as a bot with a code */
   readonly join: MeshJoin;
   /** Set what every member of the mesh may use on this device; none takes it all away */
   readonly allow: MeshAllow;
@@ -761,7 +761,7 @@ export class MeshCreate {
   }
 }
 
-/** Put devices paired with this one in the mesh, or change the limit of ones in it */
+/** Put devices paired with this one in the mesh, or change the limit of ones in it; one that may use this device's shell can join without it */
 export class MeshAdd {
   private runner: CliRunner;
 
@@ -846,7 +846,7 @@ export class MeshRemove {
   }
 }
 
-/** Take part in a mesh run by a paired device that added this one, or join as a bot with a code */
+/** Take part in a mesh run by a paired device, which lists this one if it may use its shell, or join as a bot with a code */
 export class MeshJoin {
   private runner: CliRunner;
 
