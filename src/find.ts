@@ -29,13 +29,22 @@ const APP_DATA: Partial<Record<string, string>> = { darwin: "Library/**", win32:
 const MAX_GLOB = 1024;
 /** The longest PATTERN, in characters: as long as a file's name can be on the systems cns runs on. */
 const MAX_PATTERN = 255;
-/** A name or path a device sends that is longer is left out before it is checked: no file system keeps one that long. */
-const MAX_NAME = 1024;
+/**
+ * A name a device sends that is longer, in UTF-16 units, is left out before it is checked: a name
+ * of 255 bytes of UTF-8, or Windows' 255 units, is never longer. So is a longer path, which is
+ * counted, as Windows may keep one.
+ */
+const MAX_NAME = 255;
 const MAX_PATH = 4096;
+/** The steps a search's name checks take at most, on every device together: well under a second of CPU. */
+const MATCH_STEPS = 2e8;
 
 export interface Match { device: string; path: string; size: number; mtimeMs: number }
 export type Failed = Exclude<Outcome, { state: "exited" }>;
-export type Searched = { device: string; state: "found"; matches: Match[]; cut: boolean } | Failed;
+/** `tooLong` counts the paths left out as longer than MAX_PATH, when there were any. */
+export type Searched = { device: string; state: "found"; matches: Match[]; cut: boolean; tooLong?: number } | Failed;
+/** Whether a name matches, until the steps allowed run out: then `spent` is set, and no name matches. */
+export type NameMatcher = ((name: string) => boolean) & { spent: boolean };
 /** What a search uses of a device's link: its handshake's info, and the files grant's glob and stat. Closing it ends the device's walk. */
 export type Link = Pick<DeviceLink, "remote" | "close">;
 
@@ -120,9 +129,10 @@ const CLASS = -3;
  * A device chose the names: each is read once, a character at a time, keeping every place in the
  * glob it may have reached, as a regular expression engine that never backtracks does. A * outside
  * {...} takes any run of characters, so once a name reaches one, no place before it is kept: a
- * name takes at most its length times the steps between two such *.
+ * name takes at most its length times the steps between two such *. All the names one matcher
+ * checks take at most `budget` steps; after that it sets `spent`, and checks no more.
  */
-export function nameMatcher(glob: string): (name: string) => boolean {
+export function nameMatcher(glob: string, budget = MATCH_STEPS): NameMatcher {
   const chars = Array.from(glob);
   // Where the } that closes each { is; a , or } in a class, or after \, is the class's or itself.
   const closes = new Map<number, number>();
@@ -214,6 +224,8 @@ export function nameMatcher(glob: string): (name: string) => boolean {
   const targets = Int32Array.from(next.flat());
   const seen = new Float64Array(takes.length);
   let round = 0;
+  // The steps taken so far, by every name this matcher checked: each place reached, or tried on a character, counts one.
+  let used = 0;
   const pending = new Int32Array(targets.length + 1);
   let places = new Int32Array(takes.length);
   let reached = new Int32Array(takes.length);
@@ -226,7 +238,9 @@ export function nameMatcher(glob: string): (name: string) => boolean {
     let found = 0;
     let end = false;
     let past = 0;
+    let taken = 0;
     while (waiting) {
+      taken++;
       const step = pending[--waiting]!;
       if (seen[step] === round) continue;
       seen[step] = round;
@@ -238,15 +252,21 @@ export function nameMatcher(glob: string): (name: string) => boolean {
     }
     let kept = 0;
     for (let each = 0; each < found; each++) if (depth[reached[each]!]! >= past) reached[kept++] = reached[each]!;
+    used += taken + found;
     return end ? -1 - kept : kept;
   };
-  return (name) => {
-    if (name.includes("/")) return false;
+  const matcher = Object.assign((name: string): boolean => {
+    if (matcher.spent || name.includes("/")) return false;
     pending[0] = start;
     let result = reach(1);
     for (let index = 0; index < name.length; index++) {
       const live = result < 0 ? -1 - result : result;
       if (!live) return false;
+      used += live;
+      if (used > budget) {
+        matcher.spent = true;
+        return false;
+      }
       const swap = places;
       places = reached;
       reached = swap;
@@ -257,7 +277,8 @@ export function nameMatcher(glob: string): (name: string) => boolean {
       result = reach(taken);
     }
     return result < 0;
-  };
+  }, { spent: false });
+  return matcher;
 }
 
 /**
@@ -268,7 +289,7 @@ export function nameMatcher(glob: string): (name: string) => boolean {
  * as locate does. A name holds no separator, so neither does PATTERN: what the device matches is
  * a path below the folder, which never holds .., and links are never entered.
  */
-export function namePattern(pattern: string, words: Narrowing = FIND_OPTIONS): { glob: string; named: (name: string) => boolean } {
+export function namePattern(pattern: string, words: Narrowing = FIND_OPTIONS, budget = MATCH_STEPS): { glob: string; named: NameMatcher } {
   if (!pattern) throw new Error("Give part of the file's name: cns find report, or cns find '*.pdf'.");
   if (/[\\/]/.test(pattern)) throw new Error(`${words.pattern} matches a file's name, without a folder: ${words.inFolder}.`);
   const name = (/[*?[{]/.test(pattern) ? pattern : `*${pattern}*`).normalize("NFC");
@@ -288,7 +309,8 @@ export function namePattern(pattern: string, words: Narrowing = FIND_OPTIONS): {
   }
   if (glob.length + 3 > MAX_GLOB || Array.from(pattern).length > MAX_PATTERN) throw new Error(`${words.pattern} is too long: give a shorter part of the name.`);
   // A [...] can match the separator, as Doc[!x]* matches Doc/x.pdf: the name alone must match too.
-  return { glob: `**/${glob}`, named: nameMatcher(glob) };
+  // One search's names, from every device, share the matcher's steps.
+  return { glob: `**/${glob}`, named: nameMatcher(glob, budget) };
 }
 
 /** What the device leaves out when it searches `folder`: hidden folders and node_modules, and when that is the home, its app data. */
@@ -300,10 +322,12 @@ export function leftOut(info: Pick<ShellInfo, "platform" | "cwd">, folder: strin
 /** Whether a stat failed for the file itself, as when it went meanwhile, rather than for the link. */
 const systemError = (error: unknown) => /^E[A-Z]+\b/.test(errorMessage(error));
 
-/** The files under `folder` on a device whose names match, at most DEVICE_MATCHES of them, and whether there were more. */
-async function matchesOn(remote: Link["remote"], device: string, info: ShellInfo, folder: string, pattern: ReturnType<typeof namePattern>): Promise<{ matches: Match[]; cut: boolean }> {
+/** The files under `folder` on a device whose names match, at most DEVICE_MATCHES of them, whether there were more, and how many paths were too long. */
+async function matchesOn(remote: Link["remote"], device: string, info: ShellInfo, folder: string, pattern: ReturnType<typeof namePattern>):
+  Promise<{ matches: Match[]; cut: boolean; tooLong?: number }> {
   const paths = info.platform === "win32" ? path.win32 : path.posix;
   const found = pathsSchema.parse(await plain(remote.glob(pattern.glob, folder, { ignore: leftOut(info, folder), limit: FETCH })));
+  const tooLong = found.filter((each) => each.length > MAX_PATH).length;
   const named = found.filter((each) => {
     if (each.length > MAX_PATH) return false;
     const name = paths.basename(each);
@@ -319,7 +343,7 @@ async function matchesOn(remote: Link["remote"], device: string, info: ShellInfo
       return stat.kind === "file" && !stat.symlink ? [{ device, path: file, size: stat.size, mtimeMs: stat.mtimeMs }] : [];
     }))).flat());
   }
-  return { matches: files.slice(0, DEVICE_MATCHES), cut: files.length > DEVICE_MATCHES || found.length >= FETCH };
+  return { matches: files.slice(0, DEVICE_MATCHES), cut: files.length > DEVICE_MATCHES || found.length >= FETCH, ...tooLong ? { tooLong } : {} };
 }
 
 /** What a search that did not end says, with what to run next. `timedOutMs` is set when the device took too long. */
@@ -390,6 +414,14 @@ export function newestFirst(searched: readonly Searched[], words: Narrowing = FI
   return { matches: all.slice(0, ALL_MATCHES), over: `more than ${ALL_MATCHES} files match; these are the ${ALL_MATCHES} newest. Give more of the name, ${words.fewer}, or search one folder with ${words.oneFolder}.` };
 }
 
-/** What to say of a device that found more files than it gave, with how to narrow the search. */
-export const cutShort = (result: { device: string; matches: readonly Match[] }, words: Narrowing = FIND_OPTIONS) =>
-  `${result.device}: more files match there; these are the first ${result.matches.length} found. Give more of the name, or search one folder with ${words.oneFolder}.`;
+/** What to say of a device that answered: that it found more files than it gave, with how to narrow the search, and how many paths were too long. */
+export function foundNotes(result: Extract<Searched, { state: "found" }>, words: Narrowing = FIND_OPTIONS): string[] {
+  const notes = result.cut ? [`${result.device}: more files match there; these are the first ${result.matches.length} found. Give more of the name, or search one folder with ${words.oneFolder}.`] : [];
+  const one = result.tooLong === 1;
+  if (result.tooLong) notes.push(`${result.device}: ${result.tooLong} ${one ? "path" : "paths"} longer than ${MAX_PATH} characters ${one ? "was" : "were"} skipped.`);
+  return notes;
+}
+
+/** What to say when the names took more steps to check than one search may, and the rest were not checked. */
+export const tooComplex = (words: Narrowing = FIND_OPTIONS) =>
+  `the pattern is too complex for this many names: use fewer * inside {...}, ${words.fewer}, or search one folder with ${words.oneFolder}.`;

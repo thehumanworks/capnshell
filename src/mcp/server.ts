@@ -7,7 +7,7 @@ import { copy, duration, PARALLEL_FILES, remoteSide, size, type Side } from "../
 import { atOnce } from "../commands/multi-run.js";
 import { shellWord } from "../commands/upgrade.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
-import { ALL_MATCHES, cutShort, DEVICE_MATCHES, FIND_TIMEOUT_MS, namePattern, newestFirst, searchOn, type Failed, type Link as SearchLink, type Narrowing, type Searched } from "../find.js";
+import { ALL_MATCHES, DEVICE_MATCHES, FIND_TIMEOUT_MS, foundNotes, namePattern, newestFirst, searchOn, tooComplex, type Failed, type Link as SearchLink, type Narrowing, type Searched } from "../find.js";
 import { CNS_VERSION, describeVersion, reportedVersion, versionOrder } from "../version.js";
 import { explainDenial } from "../peers.js";
 import { MAX_KEYS } from "../keys.js";
@@ -1063,8 +1063,9 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     const failed = (result: Failed) => result.state !== "unreachable" ? `${result.device}: ${result.state}: ${result.reason}`
       : `${result.device}: unreachable: ${result.reason.replace(/[.\s]*$/, ".")} ${target.unreachable?.(result.device) ?? `Run cns doctor ${result.device} to see why.`}`;
     // Devices chose much of each note and path: every character shows as itself.
-    const notes = [...searched.flatMap((result) => result.state !== "found" ? [failed(result)] : result.cut ? [cutShort(result, FIND_ARGUMENTS)] : []),
+    const notes = [...searched.flatMap((result) => result.state !== "found" ? [failed(result)] : foundNotes(result, FIND_ARGUMENTS)),
       ...skipped.length ? [notAsked(skipped)] : []].map(strictlyPrintable);
+    if (pattern.named.spent) notes.push(tooComplex(FIND_ARGUMENTS));
     if (over) notes.push(over);
     const answered = searched.flatMap((result) => result.state === "found" ? [result.device] : []);
     const like = strictlyPrintable(JSON.stringify(args.pattern));

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { quote } from "../completion.js";
 import { openDeviceLink } from "../device-link.js";
 import { strictlyPrintable } from "../errors.js";
-import { cutShort, FIND_TIMEOUT_MS, namePattern, newestFirst, searchOn, type Searched } from "../find.js";
+import { FIND_TIMEOUT_MS, foundNotes, namePattern, newestFirst, searchOn, tooComplex, type Searched } from "../find.js";
 import { ensureIdentity } from "../identity.js";
 import { severalDevices, type ExpectedPeer } from "../options.js";
 import { secureReady } from "../secure.js";
@@ -32,19 +32,21 @@ function shortSize(bytes: number): string {
 
 /**
  * What cns find prints once each device is done: the matches, newest first, as a table or with
- * `json` one object per line; on stderr a line for each device that was cut short, refused, could
- * not be reached, did not answer in time or was `skipped`; and the exit status.
+ * `json` one object per line; on stderr a line for each device that was cut short, sent paths too
+ * long, refused, could not be reached, did not answer in time or was `skipped`, and one when the
+ * names took the steps allowed before all were checked (`spent`); and the exit status.
  */
-export function report(searched: readonly Searched[], { pattern, json = false, skipped = [], shell = process.platform === "win32" ? "pwsh" : "bash" }:
-  { pattern: string; json?: boolean; skipped?: readonly string[]; shell?: "bash" | "pwsh" }): { stdout: string; stderr: string; code: number } {
+export function report(searched: readonly Searched[], { pattern, json = false, skipped = [], spent = false, shell = process.platform === "win32" ? "pwsh" : "bash" }:
+  { pattern: string; json?: boolean; skipped?: readonly string[]; spent?: boolean; shell?: "bash" | "pwsh" }): { stdout: string; stderr: string; code: number } {
   const { matches: shown, over } = newestFirst(searched);
   // A device chose each path: every character shows as itself, and it is quoted only where this shell needs it.
   const rows = shown.map((match) => [new Date(match.mtimeMs).toISOString().slice(0, 16).replace("T", " "), shortSize(match.size), quote(shell, strictlyPrintable(`${match.device}:${match.path}`))]);
   const width = Math.max(4, ...rows.map(([, size]) => size!.length));
   const lines = json ? shown.map((match) => printableJson({ device: match.device, path: match.path, size: match.size, mtime: new Date(match.mtimeMs).toISOString() }))
     : [["MODIFIED (UTC)", "SIZE", "FILE"], ...rows].map(([date, size, file]) => `${date!.padEnd(16)}  ${size!.padStart(width)}  ${file}`);
-  const notes = searched.flatMap((result) => result.state !== "found" ? [summaryLine(result)] : result.cut ? [`cns: ${cutShort(result)}`] : []);
+  const notes = searched.flatMap((result) => result.state !== "found" ? [summaryLine(result)] : foundNotes(result).map((note) => `cns: ${note}`));
   for (const device of skipped) notes.push(`cns: ${device}: not searched: it does not let this device use its files; cns doctor ${device} checks what it grants now.`);
+  if (spent) notes.push(`cns: ${tooComplex()}`);
   if (over) notes.push(`cns: ${over}`);
   const answered = searched.filter((result) => result.state === "found");
   if (answered.length && !shown.length) notes.push(strictlyPrintable(`cns: no file named like ${pattern} on ${answered.map((result) => result.device).join(", ")}.`));
@@ -66,7 +68,7 @@ export async function find(pattern: string, names: readonly string[], options: F
   const open = (device: ExpectedPeer, signal: AbortSignal) => openDeviceLink(device, identity, signal);
   const searched = await atOnce(devices, (device) => searchOn(device, open, name, options.in ?? "~", timeoutMs));
   const skipped = paired.filter((device) => !devices.includes(device)).map((device) => device.name);
-  const { stdout, stderr, code } = report(searched, { pattern, json: options.json, skipped });
+  const { stdout, stderr, code } = report(searched, { pattern, json: options.json, skipped, spent: name.named.spent });
   process.stdout.write(stdout);
   process.stderr.write(stderr);
   return code;

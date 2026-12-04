@@ -4,7 +4,7 @@ import type { RpcStub } from "capnweb";
 import { AuthError } from "../auth.js";
 import { errorMessage } from "../errors.js";
 import { MAX_TIMEOUT_MS, type ShellApi } from "../shell.js";
-import { ALL_MATCHES, DEVICE_MATCHES, leftOut, nameMatcher, namePattern, searchFailure, searchOn, type Link, type Match, type Searched } from "../find.js";
+import { ALL_MATCHES, DEVICE_MATCHES, FIND_OPTIONS, leftOut, nameMatcher, namePattern, searchFailure, searchOn, type Link, type Match, type Searched } from "../find.js";
 import { find, report } from "./find.js";
 
 /** Whether the device's glob matches `path`, below the folder searched, and the name in it matches too, as cns find checks it. */
@@ -88,9 +88,10 @@ test("a name the device chose takes no longer to check than its length times the
   const started = performance.now();
   for (const [glob, name] of cases) assert.equal(nameMatcher(glob)(name), new Bun.Glob(`**/${glob}`).match(name), glob.slice(0, 20));
   // A device's thousand names, each as long as one is let through, for an everyday pattern and the longest pattern of one character.
-  for (const [pattern, name] of [["report*2026*.pdf", `report${"2026".repeat(254)}`], [`${"1".repeat(254)}2`, "1".repeat(1024)]]) {
+  for (const [pattern, name] of [["report*2026*.pdf", `report${"2026".repeat(62)}.`], [`${"1".repeat(254)}2`, "1".repeat(255)]]) {
     const { named } = namePattern(pattern!);
     for (let each = 0; each < 1000; each++) assert.equal(named(name!), false);
+    assert.equal(named.spent, false);
   }
   assert.ok(performance.now() - started < 5000, `${Math.round(performance.now() - started)} ms`);
   assert.throws(() => namePattern("1".repeat(256)), /PATTERN is too long/);
@@ -163,14 +164,36 @@ test("a device's matches leave out links, and names a [...] let through, without
   assert.deepEqual(await searchOn(studio, few.open, namePattern("file"), "Documents", 5000),
     { device: "studio", state: "found", matches: files.slice(0, 3).map((path) => ({ device: "studio", path, size: 1, mtimeMs: 0 })), cut: false });
   assert.deepEqual([few.asked.folder, few.asked.ignore.includes("Library/**")], ["/Users/me/Documents", false]);
-  // A name or path longer than any file system keeps is left out before it is checked or asked about.
+  // A name longer than any file system keeps is left out before it is checked or asked about; so is a path over 4096 characters, which is counted.
   const stated: string[] = [];
+  const longest = `/Users/me/file${"x".repeat(251)}`;
   const long = fakeLink({
-    glob: async () => ["/Users/me/file-1.txt", `/Users/me/${"file".repeat(257)}`, `/Users/me/${"d/".repeat(2048)}file-2.txt`],
+    glob: async () => ["/Users/me/file-1.txt", longest, `${longest}x`, `/Users/me/${"d/".repeat(2048)}file-2.txt`, `/Users/me/${"d/".repeat(2049)}file-3.txt`],
     stat: async (file) => { stated.push(file); return { kind: "file", symlink: false, size: 1, mtimeMs: 0, mode: 0o644 }; },
   });
   const kept = await searchOn(studio, long.open, namePattern("file"), "~", 5000);
-  assert.deepEqual([kept.state === "found" && kept.matches.map((match) => match.path), stated], [["/Users/me/file-1.txt"], ["/Users/me/file-1.txt"]]);
+  assert.deepEqual(kept, { device: "studio", state: "found", matches: ["/Users/me/file-1.txt", longest].map((path) => ({ device: "studio", path, size: 1, mtimeMs: 0 })), cut: false, tooLong: 2 });
+  assert.deepEqual(stated, ["/Users/me/file-1.txt", longest]);
+  assert.match(report([kept], { pattern: "file" }).stderr, /^cns: studio: 2 paths longer than 4096 characters were skipped\.\n$/);
+});
+
+test("the names one search checks share a limit of steps: once they have taken it, no more are checked, and that is said", async () => {
+  // The limit stops the costliest pattern, * in {...} on names that do not match, within a second.
+  const braced = nameMatcher(`{${"*a".repeat(125)},x}`);
+  const started = performance.now();
+  let checked = 0;
+  for (; !braced.spent; checked++) assert.equal(braced(`${"a".repeat(254)}b`), false);
+  assert.ok(checked > 100 && performance.now() - started < 5000, `${checked} names in ${Math.round(performance.now() - started)} ms`);
+  assert.equal(braced("x"), false, "a name that matches is not checked once the steps are spent");
+  // Two devices searched with one pattern of few steps: what the first found before they ran out is listed, the second finds nothing, and one line says why.
+  const pattern = namePattern("file", FIND_OPTIONS, 400);
+  const files = Array.from({ length: 20 }, (_, index) => `/Users/me/file-${index}.txt`);
+  const first = await searchOn(studio, fakeLink({ glob: async () => files }).open, pattern, "~", 5000);
+  const second = await searchOn({ ...studio, name: "nas" }, fakeLink({ glob: async () => files }).open, pattern, "~", 5000);
+  assert.ok(first.state === "found" && first.matches.length > 0 && first.matches.length < files.length, JSON.stringify(first));
+  assert.deepEqual([second.state === "found" && second.matches, pattern.named.spent], [[], true]);
+  assert.match(report([first, second], { pattern: "file", spent: pattern.named.spent }).stderr,
+    /^cns: the pattern is too complex for this many names: use fewer \* inside \{\.\.\.\}, name the devices, or search one folder with --in PATH\.\n$/);
 });
 
 test("each way a search can fail says what to run next", async () => {
