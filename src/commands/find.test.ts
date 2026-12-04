@@ -50,11 +50,13 @@ test("PATTERN holds no folder, so it cannot reach outside the folder searched", 
 test("a name is checked as the device's glob matches it, without Bun, as the gateway's Worker has none", () => {
   // Patterns and names of the characters that mean something in a glob, in every mix, at random from a fixed seed.
   let seed = 7;
-  const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
   const pick = (chars: string) => Array.from(chars)[Math.floor(random() * Array.from(chars).length)]!;
   let positive = 0;
-  for (let round = 0; round < 3000; round++) {
-    const glob = Array.from({ length: 1 + Math.floor(random() * 8) }, () => pick("ab*?[]{},!^-\\é😀.")).join("");
+  const globs = new Set<string>();
+  for (let round = 0; round < 5000; round++) {
+    const glob = Array.from({ length: 1 + Math.floor(random() * 10) }, () => pick("ab*?[]{},!^-\\é😀.")).join("");
+    globs.add(glob);
     const device = new Bun.Glob(`**/${glob}`);
     const matches = nameMatcher(glob);
     for (let each = 0; each < 10; each++) {
@@ -65,10 +67,33 @@ test("a name is checked as the device's glob matches it, without Bun, as the gat
       assert.equal(matches(name), device.match(name), `${JSON.stringify(glob)} ${JSON.stringify(name)}`);
     }
   }
-  assert.ok(positive > 5000, `${positive} matched`);
-  for (const [glob, name] of [["a{b,{c,d}}", "ad"], ["x{a,b", "x{a,b"], ["[!]]", "a"], ["[c-a]", "b"], ["a\\*b", "a*b"], ["!*.pdf", "!a.pdf"], ["[%-0]", "."]]) {
-    assert.equal(nameMatcher(glob!)(name!), new Bun.Glob(`**/${glob}`).match(name!), `${glob} ${name}`);
+  assert.ok(globs.size > 4000 && positive > 8000, `${globs.size} patterns, ${positive} matched`);
+  // A class inside {...} holds its , and }; a [ with no ] after it, even past the }, is itself.
+  const braced = ["{[}]}", "{a,[{]}", "*{.md,[}]}", "{a,[b}]", "{a,[b}", "{a,[,]b}", "{[]}]}", "{[]}", "{[!}]}", "{a,b[}x]}"];
+  for (const glob of [...braced, "a{b,{c,d}}", "x{a,b", "[!]]", "[c-a]", "a\\*b", "!*.pdf", "[%-0]"]) {
+    for (const name of ["}", "{", "a", "x}", "x.md", "{a,b", "{a,}", "[b", ",b", "a,]b", "]", "b}", "ad", "x{a,b", "b", "a*b", "!a.pdf", "."]) {
+      assert.equal(nameMatcher(glob)(name), new Bun.Glob(`**/${glob}`).match(name), `${glob} ${name}`);
+    }
   }
+  assert.ok(nameMatcher("{[}]}")("}") && nameMatcher("*{.md,[}]}")("x}") && nameMatcher("{a,[{]}")("{"));
+});
+
+test("a name the device chose takes no longer to check than its length times the pattern's", () => {
+  // Patterns that take a regular expression that backtracks seconds or forever on names that do not match, and a pattern of every alternative.
+  const many = "{a,aa}".repeat(170);
+  const cases: Array<[string, string]> = [
+    ["*a*a*b", "a".repeat(2000)], ["*a*a*a*a*b", "a".repeat(255)], ["*a*a*a*a*a*a*a*a*b", "a".repeat(1024)],
+    [many, "a".repeat(340)], [many, "a".repeat(341)], [many, "a".repeat(1024)], [`${"*?".repeat(340)}b`, "a".repeat(1024)],
+  ];
+  const started = performance.now();
+  for (const [glob, name] of cases) assert.equal(nameMatcher(glob)(name), new Bun.Glob(`**/${glob}`).match(name), glob.slice(0, 20));
+  // A device's thousand names, each as long as one is let through, for an everyday pattern and the longest pattern of one character.
+  for (const [pattern, name] of [["report*2026*.pdf", `report${"2026".repeat(254)}`], [`${"1".repeat(254)}2`, "1".repeat(1024)]]) {
+    const { named } = namePattern(pattern!);
+    for (let each = 0; each < 1000; each++) assert.equal(named(name!), false);
+  }
+  assert.ok(performance.now() - started < 5000, `${Math.round(performance.now() - started)} ms`);
+  assert.throws(() => namePattern("1".repeat(256)), /PATTERN is too long/);
 });
 
 test("an accented letter matches whether the name holds it as one character or as a letter and its accent, as a Mac may", () => {
@@ -138,6 +163,14 @@ test("a device's matches leave out links, and names a [...] let through, without
   assert.deepEqual(await searchOn(studio, few.open, namePattern("file"), "Documents", 5000),
     { device: "studio", state: "found", matches: files.slice(0, 3).map((path) => ({ device: "studio", path, size: 1, mtimeMs: 0 })), cut: false });
   assert.deepEqual([few.asked.folder, few.asked.ignore.includes("Library/**")], ["/Users/me/Documents", false]);
+  // A name or path longer than any file system keeps is left out before it is checked or asked about.
+  const stated: string[] = [];
+  const long = fakeLink({
+    glob: async () => ["/Users/me/file-1.txt", `/Users/me/${"file".repeat(257)}`, `/Users/me/${"d/".repeat(2048)}file-2.txt`],
+    stat: async (file) => { stated.push(file); return { kind: "file", symlink: false, size: 1, mtimeMs: 0, mode: 0o644 }; },
+  });
+  const kept = await searchOn(studio, long.open, namePattern("file"), "~", 5000);
+  assert.deepEqual([kept.state === "found" && kept.matches.map((match) => match.path), stated], [["/Users/me/file-1.txt"], ["/Users/me/file-1.txt"]]);
 });
 
 test("each way a search can fail says what to run next", async () => {
