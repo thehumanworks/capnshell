@@ -199,8 +199,12 @@ each device answers within its own timeout, and it lists the matches newest firs
 device that does not answer, refuses, or lacks `files` is named in the result with what to
 run, and a device the connector was not approved for is never dialed. A call passes on at
 most 1000 paths, and their sizes, from each device, so it needs no limit of its own here.
+The gateway checks each name a device sent against the pattern once, character by
+character, never trying one way and then another, and leaves out a name over 1024
+characters or a path over 4096, so no device's names can hold up the gateway; the audit
+log names the devices each call asked.
 A gateway deployed before `find_files` lacks it, as `cns gateway status` says: redeploy it.
-A connector keeps the tools it was approved for, so one added before then has no
+A connector keeps the tools it was approved for, so one added before 2.37.0 has no
 `find_files`: remove it and add it again to approve it. It changes nothing, so
 `--tools read` includes it.
 
