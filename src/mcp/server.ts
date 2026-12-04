@@ -1,10 +1,13 @@
 import path from "node:path";
 import { McpServer, type CallToolResult, type ServerContext } from "@modelcontextprotocol/server";
+import type { RpcStub } from "capnweb";
 import { z } from "zod";
 import { DEFAULT_UNTIL_MS, describeExit, formatSessions } from "../session-text.js";
 import { copy, duration, PARALLEL_FILES, remoteSide, size, type Side } from "../commands/copy.js";
+import { atOnce } from "../commands/multi-run.js";
 import { shellWord } from "../commands/upgrade.js";
-import { errorMessage } from "../errors.js";
+import { errorMessage, strictlyPrintable } from "../errors.js";
+import { ALL_MATCHES, DEVICE_MATCHES, FIND_TIMEOUT_MS, foundNotes, namePattern, newestFirst, searchOn, tooComplex, type Failed, type Link as SearchLink, type Narrowing, type Searched } from "../find.js";
 import { CNS_VERSION, describeVersion, reportedVersion, versionOrder } from "../version.js";
 import { explainDenial } from "../peers.js";
 import { MAX_KEYS } from "../keys.js";
@@ -12,11 +15,11 @@ import { commandSchema, MAX_ENV_VARIABLES } from "../platform.js";
 import { byNewest, mainFile, type SkillFile } from "../skills.js";
 import {
   MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_GLOB_RESULTS, MAX_SCREEN_HISTORY, MAX_TIMEOUT_MS, MAX_WRITE_BYTES, sessionNameSchema,
-  type PtyExit, type PtyScreen, type PtySessionInfo, type ShellInfo,
+  type PtyExit, type PtyScreen, type PtySessionInfo, type ShellApi, type ShellInfo,
 } from "../shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
 import type { PeerSummary, RemoteFiles } from "../console.js";
-import type { Link, McpTarget, PeerFiles } from "./target.js";
+import type { Link, McpTarget, PeerFiles, Reachable } from "./target.js";
 
 /** Agents rarely mean to wait forever, and some clients give up silently. */
 export const DEFAULT_RUN_TIMEOUT_MS = 120_000;
@@ -30,6 +33,7 @@ const instructions = `cns runs commands and terminal programs on other machines 
 - For interactive programs, REPLs, TUIs, servers and watchers, use a named session: start_session, then send_keys and read_screen, then kill_session. Sessions keep running between calls until killed, and other clients of the same peer can see them. A session whose program has ended keeps its final screen for an hour, then the peer removes it.
 - To wait for a program, pass until to read_screen or send_keys rather than sleeping.
 - For files on a peer, use read_file, write_file, list_directory and glob rather than cat, echo or ls through run_command. Paths are in the peer's own syntax; relative ones start from the default working directory.
+- To find a file by name when you do not know which peer or folder holds it, use find_files: it searches every peer at once and lists the matches newest first.
 - To move a file or directory from one peer to another, use copy_files, not read_file and write_file: the bytes go from peer to peer, and only counts, sizes and hashes come back.
 - Peers keep agent skills in ~/.agents/skills: list_skills shows each one's name and description, read_skill reads its SKILL.md and then the files it points to, and search_skills finds text in them. When a task matches a skill's description, read that skill first and follow it.
 - For mesh secrets, such as API keys and tokens, list_secrets shows the names a peer holds. Pass names as secrets to run_command or start_session: the peer sets them as the program's environment variables, and their values never appear in results unless the program prints them. Do not print them.
@@ -671,10 +675,43 @@ async function hashOn(call: FileCall, file: string): Promise<{ sha256: string | 
   catch (error) { return { sha256: null, note: `hash not available on ${call.label}: ${explainDenial(errorMessage(error), call.label)}` }; }
 }
 
+/** How find_files' messages name its arguments, where cns find's name its options. */
+const FIND_ARGUMENTS: Narrowing = {
+  pattern: "`pattern`", inFolder: "pass the folder as `folder`, as in { \"pattern\": \"report\", \"folder\": \"Documents\" }", folder: "`folder`", oneFolder: "`folder`",
+  wait: (ms) => `\`timeoutMs: ${ms}\``, fewer: "name fewer `peers`",
+};
+/** The note for the peers find_files did not ask, as they do not let this device use their files, as saved here, with the grant to give. */
+function notAsked(names: readonly string[]): string {
+  const one = names.length === 1;
+  return `${names.join(", ")}: not searched: as saved here, ${one ? "it does" : "they do"} not let this device use ${one ? "its" : "their"} files. ` +
+    `To allow it, run on ${one ? names[0] : "each"}: cns peer grant NAME files, NAME being this device's name there; ` +
+    `${one ? "if it has since" : "for one that has since"}, cns doctor ${one ? names[0] : "DEVICE"} saves what it grants now.`;
+}
+const findInput = z.strictObject({
+  pattern: z.string().min(1).max(1024).describe("Part of the file's name, such as report, which matches every name that holds it, in either case; or a glob of the whole name, " +
+    "such as *.pdf or report-202?.{md,txt}, whose letters match in either case but inside [...]. A name only: pass the folder as folder."),
+  peers: z.array(z.string().min(1).max(64)).min(1).max(100).optional()
+    .describe("The peers to search, by name from list_peers. Default: every peer this server may reach, answering or not, but those that, as saved here, do not let it use their files; " +
+      "each peer not searched is named in notes, with why and what to run."),
+  folder: z.string().min(1).max(32768).optional()
+    .describe("The folder to search on each peer, in its own syntax, as cns find --in takes it: a relative path starts at the peer user's home, as ~/ does. Default: that home."),
+  timeoutMs: z.int().min(1).max(MAX_TIMEOUT_MS).optional().describe(`How long each peer has to answer, in milliseconds. Default ${FIND_TIMEOUT_MS}.`),
+});
+const findOutput = z.object({
+  matches: z.array(z.object({
+    peer: z.string(),
+    path: z.string().describe("The file's absolute path on the peer, for read_file, or as copy_files' source."),
+    size: z.number().describe("Its size in bytes."),
+    modified: z.string().describe("When it last changed, in ISO 8601 UTC."),
+  })).describe(`Newest first: at most ${DEVICE_MATCHES} from a peer, and ${ALL_MATCHES} in all.`),
+  searched: z.array(z.string()).describe("The peers that answered, whether or not they had a match."),
+  notes: z.array(z.string()).describe(`A line for each peer that could not be searched, with why and what to run, and for each that had more matches than it gave; one more when over ${ALL_MATCHES} matched.`),
+});
+
 /** Every tool the server offers. */
 export const TOOL_NAMES = [
   "list_peers", "run_command", "start_session", "send_keys", "read_screen", "list_sessions", "kill_session",
-  "read_file", "write_file", "list_directory", "glob", "copy_files", "list_skills", "read_skill", "search_skills", "list_secrets",
+  "read_file", "write_file", "list_directory", "glob", "find_files", "copy_files", "list_skills", "read_skill", "search_skills", "list_secrets",
 ] as const;
 export type ToolName = typeof TOOL_NAMES[number];
 
@@ -989,6 +1026,61 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     const lines = [`[${paths.length} ${paths.length === 1 ? "match" : "matches"} for ${args.pattern} in ${directory}${truncated ? ", more not shown" : ""}]`];
     if (paths.length) lines.push(clip(paths.join("\n")).text);
     return { text: lines.join("\n"), structured: { peer: call.peerId, path: directory, paths, truncated } };
+  }));
+
+  server.registerTool("find_files", {
+    title: "Find files by name on every peer",
+    description: "Find files by name on every peer at once, or on the peers named, as cns find does, and list them newest first with each one's peer, path, size and when it last changed: " +
+      "use it when a file is wanted but not where it is. pattern is part of the name, matched in either case, or a glob of the whole name. " +
+      "Each peer searches its home, or folder, and every folder below but hidden ones, such as .git, and node_modules, and in a home a Mac's Library or Windows' AppData; " +
+      `only files are listed, and links are not followed. At most ${DEVICE_MATCHES} files come from a peer and ${ALL_MATCHES} are listed in all. ` +
+      `Each peer has timeoutMs, ${FIND_TIMEOUT_MS / 1000} seconds by default, to answer; notes name each peer that did not, or was cut short, with what to do. ` +
+      "Pass a match's path, with its peer, to read_file or copy_files. It needs the files grant on each peer.",
+    inputSchema: findInput,
+    outputSchema: findOutput,
+    annotations: observing,
+  }, async (args, ctx) => invoke(target, ctx, "Searching", async (link) => {
+    const pattern = namePattern(args.pattern, FIND_ARGUMENTS);
+    const known = link.devices ? await link.devices() : undefined;
+    const listed: Reachable[] = args.peers?.map((name) => known?.find((device) => device.name === name) ?? { name })
+      ?? known ?? (await link.controller.peers()).map((summary) => ({ name: summary.peer?.name ?? summary.id }));
+    const peers = listed.filter((device, index) => listed.findIndex((other) => other.name === device.name) === index);
+    if (!peers.length) throw new Error(`${target.label} reaches no peers to search; list_peers shows the peers it reaches.`);
+    // Unless named, a peer that does not let this device use its files, as saved here, is not asked, as cns find does.
+    const asked = args.peers ? peers : peers.filter((device) => !device.grants || device.grants.includes("files"));
+    const skipped = peers.filter((device) => !asked.includes(device)).map((device) => device.name);
+    // Each peer is reached, and its handshake read, within its own time, so a slow one holds up none of the others.
+    const open = async ({ name: peerName }: { name: string }): Promise<SearchLink> => {
+      const id = await link.peer(peerName);
+      const files = await link.controller.files(id);
+      const remote = { info: () => link.controller.info(id), glob: (...call: Parameters<PeerFiles["glob"]>) => files.glob(...call), stat: (file: string) => files.stat(file), [Symbol.dispose]() {} };
+      // The call's connection closes once every peer is done, which ends a walk given up on.
+      return { remote: remote as unknown as RpcStub<ShellApi>, close() {} };
+    };
+    const searched = await atOnce(asked, async (peer): Promise<Searched> => peer.away ? { device: peer.name, state: "unreachable", reason: peer.away }
+      : await searchOn(peer, open, pattern, args.folder ?? "~", args.timeoutMs ?? FIND_TIMEOUT_MS, FIND_ARGUMENTS));
+    const { matches, over } = newestFirst(searched, FIND_ARGUMENTS);
+    const failed = (result: Failed) => result.state !== "unreachable" ? `${result.device}: ${result.state}: ${result.reason}`
+      : `${result.device}: unreachable: ${result.reason.replace(/[.\s]*$/, ".")} ${target.unreachable?.(result.device) ?? `Run cns doctor ${result.device} to see why.`}`;
+    // Devices chose much of each note and path: every character shows as itself.
+    const notes = [...searched.flatMap((result) => result.state !== "found" ? [failed(result)] : foundNotes(result, FIND_ARGUMENTS)),
+      ...skipped.length ? [notAsked(skipped)] : []].map(strictlyPrintable);
+    if (pattern.named.spent) notes.push(tooComplex(FIND_ARGUMENTS));
+    if (over) notes.push(over);
+    const answered = searched.flatMap((result) => result.state === "found" ? [result.device] : []);
+    const like = strictlyPrintable(JSON.stringify(args.pattern));
+    const lines = [!answered.length ? `[No peer could be searched for files named like ${like}]`
+      : !matches.length ? `[No file named like ${like} on ${answered.join(", ")}]`
+      : `[${count(matches.length)} named like ${like} on ${answered.join(", ")}, newest first]`];
+    for (const match of matches) lines.push(`${utc(match.mtimeMs)}  ${size(match.size)}  ${strictlyPrintable(`${match.device}:${match.path}`)}`);
+    for (const note of notes) lines.push(`[${note}]`);
+    return {
+      text: lines.join("\n"),
+      structured: {
+        matches: matches.map((match) => ({ peer: match.device, path: match.path, size: match.size, modified: new Date(match.mtimeMs).toISOString() })),
+        searched: answered, notes,
+      },
+    };
   }));
 
   server.registerTool("copy_files", {

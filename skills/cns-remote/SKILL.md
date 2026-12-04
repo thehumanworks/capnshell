@@ -285,6 +285,12 @@ If your tools include cns MCP tools (from `cns mcp` or the gateway connector), t
 same work: `list_peers`, `run_command` (120 s default deadline), `start_session`,
 `send_keys`, `read_screen`, `list_sessions`, `kill_session`, and `read_file`, `write_file`,
 `list_directory`, `glob`, which need the `files` grant. Pass `peer` when several are linked.
+When you do not know which device or folder holds a file, call `find_files` (`pattern`, as
+`cns find` takes it; optional `peers`, `folder`, `timeoutMs`) before listing folders one
+device at a time: it searches every device the server reaches at once and returns each
+match's `peer`, `path`, `size` and `modified`, newest first, with `notes` naming each device
+it could not search, with what to run there. Pass a match's `path` and `peer` to `read_file`
+or `copy_files`.
 To move a file or folder from one device to another, call `copy_files` (`sourcePeer`,
 `source`, `destinationPeer`, `destination`, `recursive` for a folder) rather than reading it
 with `read_file` and writing it back: it copies as `cns cp studio:PATH nas:PATH` does, the

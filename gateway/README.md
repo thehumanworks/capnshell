@@ -191,6 +191,26 @@ A connector keeps the tools it was approved for, so one added before 2.26.0 has 
 `copy_files`: remove it and add it again to approve it. It writes files, so `--tools read`
 leaves it out.
 
+### Finding files by name
+
+`find_files` searches every device the connector was approved for at once, or the ones a
+call names, as `cns find` does: with the `files` grant's `glob` and `stat` calls, which
+each device answers within its own timeout, and it lists the matches newest first. A
+device that does not answer, refuses, or lacks `files` is named in the result with what to
+run, and a device the connector was not approved for is never dialed. A call passes on at
+most 1000 paths, and their sizes, from each device, so it needs no limit of its own here.
+The gateway checks each name a device sent against the pattern once, character by
+character, never trying one way and then another. It leaves out a name over 255
+characters, and a path over 4096, which the result counts. A pattern is at most 255
+characters, and one call's name checks, on all its devices together, take at most 2×10⁸
+steps, about half a second of CPU: past that the call checks no more names, lists what it
+found and says the pattern is too complex for this many names. The audit log names the
+devices each call asked.
+A gateway deployed before `find_files` lacks it, as `cns gateway status` says: redeploy it.
+A connector keeps the tools it was approved for, so one added before 2.37.0 has no
+`find_files`: remove it and add it again to approve it. It changes nothing, so
+`--tools read` includes it.
+
 ## Notes
 
 - cns's encryption uses libsodium.js, which compiles WebAssembly at run time, and Workers

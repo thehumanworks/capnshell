@@ -372,8 +372,10 @@ export class Gateway extends DurableObject<Env> {
 
   #record(props: GrantProps, devices: () => GatewayDevice[], call: ToolCall) {
     const peer = typeof call.args.peer === "string" ? call.args.peer : devices().length === 1 ? devices()[0]!.name : null;
+    // find_files without peers asks every device the connector reaches.
+    const asked = call.tool === "find_files" && !Array.isArray(call.args.peers) ? { ...call, args: { ...call.args, peers: devices().map((device) => device.name) } } : call;
     this.#sql.exec("INSERT INTO audit (at, grant_id, client, tool, peer, detail, ok, elapsed_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      new Date().toISOString(), props.grant, props.client, call.tool, peer, describeCall(call), call.ok ? 1 : 0, call.elapsedMs);
+      new Date().toISOString(), props.grant, props.client, call.tool, peer, describeCall(asked), call.ok ? 1 : 0, call.elapsedMs);
     this.#sql.exec("DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?", MAX_AUDIT);
   }
 

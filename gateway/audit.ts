@@ -17,6 +17,7 @@ export function describeCall(call: ToolCall): string {
     case "write_file": return `${text(args.path, 1000)} (${typeof args.content === "string" ? new TextEncoder().encode(args.content).length : 0} bytes)`;
     case "read_file": case "list_directory": return text(args.path, 1000);
     case "glob": return `${text(args.pattern, 500)}${args.path ? ` in ${text(args.path, 500)}` : ""}`;
+    case "find_files": return `${text(args.pattern, 500)}${args.folder ? ` in ${text(args.folder, 500)}` : ""}${Array.isArray(args.peers) ? ` on ${text(args.peers.join(", "), 500)}` : ""}`;
     case "copy_files": return `${text(args.sourcePeer, 64)}:${text(args.source, 1000)} to ${text(args.destinationPeer, 64)}:${text(args.destination, 1000)}${args.recursive ? " (recursive)" : ""}`;
     case "read_skill": return `${text(args.name, 255)}/${args.file === undefined ? "SKILL.md" : text(args.file, 1000)}`;
     case "search_skills": return text(args.pattern, 500);

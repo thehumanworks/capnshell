@@ -106,6 +106,7 @@ export function gatewayTarget(approved: () => readonly GatewayDevice[], identity
           // Devices that are offline or refuse the gateway are left out; their calls say why.
           return answers.flatMap((answer) => answer.status === "fulfilled" ? [answer.value] : []);
         },
+        async info(id) { return await plain((await remote(id)).info()); },
         async run(id, command, options) { return await plain((await remote(id)).run(command, options)); },
         async ptySessions(id) { return await plain((await remote(id)).ptySessions()); },
         async startPtySession(id, name, options) {
@@ -130,6 +131,8 @@ export function gatewayTarget(approved: () => readonly GatewayDevice[], identity
             ? `This connector reaches several devices (${devices.map((device) => device.name).join(", ")}); pass peer to choose one.`
             : "This connector reaches no devices. Pair the gateway with one (cns gateway pair) and approve the connector for it.");
         },
+        // The devices this connector was approved for, whether or not each answers now.
+        async devices() { return devices.map((device) => ({ name: device.name })); },
         close() {
           if (closed) return;
           closed = true;
