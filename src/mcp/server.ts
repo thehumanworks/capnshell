@@ -7,7 +7,7 @@ import { copy, duration, PARALLEL_FILES, remoteSide, size, type Side } from "../
 import { atOnce } from "../commands/multi-run.js";
 import { shellWord } from "../commands/upgrade.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
-import { ALL_MATCHES, cutShort, DEVICE_MATCHES, FIND_TIMEOUT_MS, namePattern, newestFirst, searchOn, type Failed, type Link as SearchLink, type Narrowing } from "../find.js";
+import { ALL_MATCHES, cutShort, DEVICE_MATCHES, FIND_TIMEOUT_MS, namePattern, newestFirst, searchOn, type Failed, type Link as SearchLink, type Narrowing, type Searched } from "../find.js";
 import { CNS_VERSION, describeVersion, reportedVersion, versionOrder } from "../version.js";
 import { explainDenial } from "../peers.js";
 import { MAX_KEYS } from "../keys.js";
@@ -19,7 +19,7 @@ import {
 } from "../shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
 import type { PeerSummary, RemoteFiles } from "../console.js";
-import type { Link, McpTarget, PeerFiles } from "./target.js";
+import type { Link, McpTarget, PeerFiles, Reachable } from "./target.js";
 
 /** Agents rarely mean to wait forever, and some clients give up silently. */
 export const DEFAULT_RUN_TIMEOUT_MS = 120_000;
@@ -680,11 +680,19 @@ const FIND_ARGUMENTS: Narrowing = {
   pattern: "`pattern`", inFolder: "pass the folder as `folder`, as in { \"pattern\": \"report\", \"folder\": \"Documents\" }", folder: "`folder`", oneFolder: "`folder`",
   wait: (ms) => `\`timeoutMs: ${ms}\``, fewer: "name fewer `peers`",
 };
+/** The note for the peers find_files did not ask, as they do not let this device use their files, as saved here, with the grant to give. */
+function notAsked(names: readonly string[]): string {
+  const one = names.length === 1;
+  return `${names.join(", ")}: not searched: as saved here, ${one ? "it does" : "they do"} not let this device use ${one ? "its" : "their"} files. ` +
+    `To allow it, run on ${one ? names[0] : "each"}: cns peer grant NAME files, NAME being this device's name there; ` +
+    `${one ? "if it has since" : "for one that has since"}, cns doctor ${one ? names[0] : "DEVICE"} saves what it grants now.`;
+}
 const findInput = z.strictObject({
   pattern: z.string().min(1).max(1024).describe("Part of the file's name, such as report, which matches every name that holds it, in either case; or a glob of the whole name, " +
     "such as *.pdf or report-202?.{md,txt}, whose letters match in either case but inside [...]. A name only: pass the folder as folder."),
   peers: z.array(z.string().min(1).max(64)).min(1).max(100).optional()
-    .describe("The peers to search, by name from list_peers. Default: every peer this server may reach, answering or not; one that cannot be searched is named in notes, with why."),
+    .describe("The peers to search, by name from list_peers. Default: every peer this server may reach, answering or not, but those that, as saved here, do not let it use their files; " +
+      "each peer not searched is named in notes, with why and what to run."),
   folder: z.string().min(1).max(32768).optional()
     .describe("The folder to search on each peer, in its own syntax, as cns find --in takes it: a relative path starts at the peer user's home, as ~/ does. Default: that home."),
   timeoutMs: z.int().min(1).max(MAX_TIMEOUT_MS).optional().describe(`How long each peer has to answer, in milliseconds. Default ${FIND_TIMEOUT_MS}.`),
@@ -1033,8 +1041,14 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     annotations: observing,
   }, async (args, ctx) => invoke(target, ctx, "Searching", async (link) => {
     const pattern = namePattern(args.pattern, FIND_ARGUMENTS);
-    const names = [...new Set(args.peers ?? (link.devices ? await link.devices() : (await link.controller.peers()).map((summary) => summary.peer?.name ?? summary.id)))];
-    if (!names.length) throw new Error(`${target.label} reaches no peers to search; list_peers shows the peers it reaches.`);
+    const known = link.devices ? await link.devices() : undefined;
+    const listed: Reachable[] = args.peers?.map((name) => known?.find((device) => device.name === name) ?? { name })
+      ?? known ?? (await link.controller.peers()).map((summary) => ({ name: summary.peer?.name ?? summary.id }));
+    const peers = listed.filter((device, index) => listed.findIndex((other) => other.name === device.name) === index);
+    if (!peers.length) throw new Error(`${target.label} reaches no peers to search; list_peers shows the peers it reaches.`);
+    // Unless named, a peer that does not let this device use its files, as saved here, is not asked, as cns find does.
+    const asked = args.peers ? peers : peers.filter((device) => !device.grants || device.grants.includes("files"));
+    const skipped = peers.filter((device) => !asked.includes(device)).map((device) => device.name);
     // Each peer is reached, and its handshake read, within its own time, so a slow one holds up none of the others.
     const open = async ({ name: peerName }: { name: string }): Promise<SearchLink> => {
       const id = await link.peer(peerName);
@@ -1043,12 +1057,14 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
       // The call's connection closes once every peer is done, which ends a walk given up on.
       return { remote: remote as unknown as RpcStub<ShellApi>, close() {} };
     };
-    const searched = await atOnce(names.map((each) => ({ name: each })), (peer) => searchOn(peer, open, pattern, args.folder ?? "~", args.timeoutMs ?? FIND_TIMEOUT_MS, FIND_ARGUMENTS));
+    const searched = await atOnce(asked, async (peer): Promise<Searched> => peer.away ? { device: peer.name, state: "unreachable", reason: peer.away }
+      : await searchOn(peer, open, pattern, args.folder ?? "~", args.timeoutMs ?? FIND_TIMEOUT_MS, FIND_ARGUMENTS));
     const { matches, over } = newestFirst(searched, FIND_ARGUMENTS);
     const failed = (result: Failed) => result.state !== "unreachable" ? `${result.device}: ${result.state}: ${result.reason}`
       : `${result.device}: unreachable: ${result.reason.replace(/[.\s]*$/, ".")} ${target.unreachable?.(result.device) ?? `Run cns doctor ${result.device} to see why.`}`;
     // Devices chose much of each note and path: every character shows as itself.
-    const notes = searched.flatMap((result) => result.state !== "found" ? [failed(result)] : result.cut ? [cutShort(result, FIND_ARGUMENTS)] : []).map(strictlyPrintable);
+    const notes = [...searched.flatMap((result) => result.state !== "found" ? [failed(result)] : result.cut ? [cutShort(result, FIND_ARGUMENTS)] : []),
+      ...skipped.length ? [notAsked(skipped)] : []].map(strictlyPrintable);
     if (over) notes.push(over);
     const answered = searched.flatMap((result) => result.state === "found" ? [result.device] : []);
     const like = strictlyPrintable(JSON.stringify(args.pattern));

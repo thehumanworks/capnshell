@@ -32,13 +32,22 @@ export interface Link {
   /** The ID of the peer to use: `requested`, else the only one connected. */
   peer(requested: string | undefined): Promise<string>;
   /**
-   * Every device this connection may reach, by name, whether or not it answers now, for a tool
-   * that asks them all, such as find_files; without it, the peers the controller lists.
+   * Every device this connection may reach, whether or not it answers now, for a tool that asks
+   * them all, such as find_files; without it, the peers the controller lists.
    */
-  devices?(): Promise<string[]>;
+  devices?(): Promise<Reachable[]>;
   /** Set once the connection has broken, unless close() broke it. */
   readonly lost: boolean;
   close(): void;
+}
+
+/** A device a Link may reach, by name. */
+export interface Reachable {
+  name: string;
+  /** What it lets this device use, as saved here, when that is known. */
+  grants?: readonly string[];
+  /** Why it cannot be reached now, when that is known without asking it. */
+  away?: string;
 }
 
 /** Where the tools' peers are: one paired device, or the devices linked to the local daemon. */
@@ -244,8 +253,12 @@ export function daemonTarget(statePath?: string, cwd?: string): McpTarget {
         },
         async devices() {
           // The paired devices linked to the daemon, but not a command's own connection, as the gateway's or a one-off code's is; then those paired here and not linked now.
-          const linked = (await connection.controller.peers()).flatMap((summary) => summary.peer?.daemon ? [summary.peer.name] : []);
-          return [...new Set([...linked, ...reachablePeers(() => {}).filter((entry) => !entry.gateway).map((entry) => entry.name)])];
+          const linked = new Set((await connection.controller.peers()).flatMap((summary) => summary.peer?.daemon ? [summary.peer.name] : []));
+          const saved = reachablePeers(() => {}).filter((entry) => !entry.gateway);
+          return [
+            ...[...linked].map((name) => ({ name, grants: saved.find((entry) => entry.name === name)?.grants.outgoing })),
+            ...saved.filter((entry) => !linked.has(entry.name)).map((entry) => ({ name: entry.name, grants: entry.grants.outgoing, away: "not linked to this device's daemon now" })),
+          ];
         },
         close() {
           if (closed) return;

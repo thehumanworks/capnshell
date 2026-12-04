@@ -132,7 +132,7 @@ export function gatewayTarget(approved: () => readonly GatewayDevice[], identity
             : "This connector reaches no devices. Pair the gateway with one (cns gateway pair) and approve the connector for it.");
         },
         // The devices this connector was approved for, whether or not each answers now.
-        async devices() { return devices.map((device) => device.name); },
+        async devices() { return devices.map((device) => ({ name: device.name })); },
         close() {
           if (closed) return;
           closed = true;

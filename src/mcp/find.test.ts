@@ -59,7 +59,8 @@ test("find_files searches every device linked to the daemon, and every one paire
   const tool = (await client.listTools()).tools.find((candidate) => candidate.name === "find_files")!;
   assert.equal(tool.annotations?.readOnlyHint, true);
 
-  // Without peers: studio and nas answer, newest first; phone refuses with the grant to give, and gone is named too.
+  // Without peers: studio and nas answer, newest first; gone, not linked now, is named without being dialed, and so is phone,
+  // which as saved here does not let laptop use its files, with the grant to give.
   const everywhere = await client.callTool({ name: "find_files", arguments: { pattern: "report" } });
   const all = found(everywhere);
   assert.deepEqual(all.matches, [
@@ -68,12 +69,16 @@ test("find_files searches every device linked to the daemon, and every one paire
     { peer: "studio", path: path.join(studio!.dir, "Documents", "notes", "report.md"), size: 1, modified: "2026-10-01T10:00:00.000Z" },
   ]);
   assert.deepEqual([...all.searched].sort(), ["nas", "studio"]);
-  assert.deepEqual([...all.notes].sort().map((note) => note.replace(/^(gone: unreachable: ).*( cns doctor gone)/, "$1...$2")), [
-    "gone: unreachable: ... cns doctor gone shows how this device reaches it; its daemon must run there (cns up), and link to this one's.",
-    "phone: refused: Permission denied: files not granted to laptop. To allow it, run on phone: cns peer grant laptop files",
-  ]);
+  const goneNote = "gone: unreachable: not linked to this device's daemon now. cns doctor gone shows how this device reaches it; its daemon must run there (cns up), and link to this one's.";
+  const phoneNote = "phone: not searched: as saved here, it does not let this device use its files. " +
+    "To allow it, run on phone: cns peer grant NAME files, NAME being this device's name there; if it has since, cns doctor phone saves what it grants now.";
+  assert.deepEqual(all.notes, [goneNote, phoneNote]);
   assert.match(text(everywhere), new RegExp(`^\\[3 files named like "report" on [a-z, ]+, newest first\\]\\n2026-11-15 10:00 UTC {2}10 B {2}nas:${path.join(nas!.dir, "share", "REPORT-nas.txt")}\\n`));
-  assert.match(text(everywhere), /\n\[phone: refused: Permission denied: files not granted to laptop\. To allow it, run on phone: cns peer grant laptop files\]/);
+  assert.ok(text(everywhere).endsWith(`\n[${goneNote}]\n[${phoneNote}]`), text(everywhere));
+
+  // phone, named, is asked, and refuses with the grant to give there.
+  const named = found(await client.callTool({ name: "find_files", arguments: { pattern: "report", peers: ["phone"] } }));
+  assert.deepEqual([named.matches, named.notes], [[], ["phone: refused: Permission denied: files not granted to laptop. To allow it, run on phone: cns peer grant laptop files"]]);
 
   // Named peers, and one folder on each: a peer without it says so, with what to pass instead.
   const documents = found(await client.callTool({ name: "find_files", arguments: { pattern: "*.MD", peers: ["studio", "nas"], folder: "Documents" } }));
@@ -83,7 +88,7 @@ test("find_files searches every device linked to the daemon, and every one paire
   // A device that is not reached, named alone: nothing is found, and why is said.
   const away = await client.callTool({ name: "find_files", arguments: { pattern: "report", peers: ["gone"] } });
   assert.deepEqual([found(away).matches, found(away).searched], [[], []]);
-  assert.match(text(away), /^\[No peer could be searched for files named like "report"\]\n\[gone: unreachable: Unknown peer gone\. .+ cns doctor gone shows how/);
+  assert.equal(text(away), `[No peer could be searched for files named like "report"]\n[${goneNote}]`);
 
   // A folder in the pattern is refused before any device is asked, with how to name it.
   const folder = await client.callTool({ name: "find_files", arguments: { pattern: "../report" } });
