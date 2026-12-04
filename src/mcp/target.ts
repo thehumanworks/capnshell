@@ -4,6 +4,7 @@ import type { PeerController, PeerSummary } from "../console.js";
 import { openDeviceLink } from "../device-link.js";
 import type { GrantedShell, SecretSummary, WithSecrets } from "../granted-shell.js";
 import { fingerprint, loadIdentity } from "../identity.js";
+import { reachablePeers } from "../peers.js";
 import type { PtySessionInfo, PtySessionOptions, RunOptions, RunResult, ShellApi } from "../shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
 
@@ -15,7 +16,7 @@ export type PeerFiles = Pick<ShellApi, "stat" | "readdir" | "mkdir" | "glob" | "
   | "writeFileAt" | "hashFile" | "renameFile">;
 
 /** The controller calls the tools make; terminals need a local TTY and are left out. */
-export type ToolController = Pick<PeerController, "peers" | "ptySessions" | "ptySession"> & {
+export type ToolController = Pick<PeerController, "peers" | "info" | "ptySessions" | "ptySession"> & {
   /** `secrets` names mesh secrets the peer reads, which it sets as the command's variables. */
   run(id: string, command: string, options: WithSecrets<RunOptions>): Promise<RunResult>;
   startPtySession(id: string, name: string, options: WithSecrets<PtySessionOptions>): Promise<PtySessionInfo>;
@@ -30,6 +31,11 @@ export interface Link {
   controller: ToolController;
   /** The ID of the peer to use: `requested`, else the only one connected. */
   peer(requested: string | undefined): Promise<string>;
+  /**
+   * Every device this connection may reach, by name, whether or not it answers now, for a tool
+   * that asks them all, such as find_files; without it, the peers the controller lists.
+   */
+  devices?(): Promise<string[]>;
   /** Set once the connection has broken, unless close() broke it. */
   readonly lost: boolean;
   close(): void;
@@ -74,6 +80,7 @@ function limitCalls(open: (signal: AbortSignal) => Promise<Link>): (signal: Abor
     return {
       controller: link.controller,
       peer: (requested) => link.peer(requested),
+      ...link.devices ? { devices: () => link.devices!() } : {},
       get lost() { return link.lost; },
       close() {
         if (counted) {
@@ -114,6 +121,7 @@ export function pairedTarget(expect: { name: string; publicKey: string; addresse
         async peers() {
           return [{ id: DEVICE_PEER, info: await plain(remote.info()), peer: { name: expect.name, fingerprint: fingerprint(expect.publicKey), daemon: false, via } }];
         },
+        async info() { return await plain(remote.info()); },
         async run(_id, command, options) { return await plain(remote.run(command, options)); },
         async ptySessions() { return await plain(remote.ptySessions()); },
         async startPtySession(_id, name, options) {
@@ -233,6 +241,11 @@ export function daemonTarget(statePath?: string, cwd?: string): McpTarget {
         get lost() { return lost; },
         async peer(requested) {
           return resolvePeer(await connection.controller.peers(), requested);
+        },
+        async devices() {
+          // The paired devices linked to the daemon, but not a command's own connection, as the gateway's or a one-off code's is; then those paired here and not linked now.
+          const linked = (await connection.controller.peers()).flatMap((summary) => summary.peer?.daemon ? [summary.peer.name] : []);
+          return [...new Set([...linked, ...reachablePeers(() => {}).filter((entry) => !entry.gateway).map((entry) => entry.name)])];
         },
         close() {
           if (closed) return;

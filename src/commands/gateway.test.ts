@@ -89,7 +89,7 @@ test("approving all tools at a gateway deployed before the skill tools grants wh
 test("a tool an old gateway refuses at approval comes back as what to do, not as an unknown tool", async (t) => {
   const gateway = await fakeGateway(t, { root: "cns gateway 2.2.0" });
   await assert.rejects(capture(() => approve("ABCD-EFGH", { url: gateway.url, yes: true, tools: "read" })),
-    /^Error: The gateway has no tool list_skills\. The gateway runs cns 2\.2\.0, not this cns's [\d.]+, so it may lack tools this cns has\. Redeploy it from this release: cd gateway && npx wrangler@4\.151\.3 deploy \(gateway\/README\.md\)\. Or approve with --tools naming tools it has\.$/);
+    /^Error: The gateway has no tool find_files\. The gateway runs cns 2\.2\.0, not this cns's [\d.]+, so it may lack tools this cns has\. Redeploy it from this release: cd gateway && npx wrangler@4\.151\.3 deploy \(gateway\/README\.md\)\. Or approve with --tools naming tools it has\.$/);
   assert.equal(gateway.approvals.length, 0);
 });
 
@@ -97,8 +97,8 @@ test("a gateway that lists its tools gets only those it has for --tools read, an
   const gateway = await fakeGateway(t, { root: "cns gateway 2.3.1", build: { version: "2.2.0", tools: OLD_TOOLS } });
   const { err } = await capture(() => approve("ABCD-EFGH", { url: gateway.url, yes: true, tools: "read" }));
   assert.deepEqual(gateway.approvals[0]!.tools, READ_TOOLS.filter((tool) => OLD_TOOLS.includes(tool)));
-  assert.match(err, /\(not list_skills, read_skill, search_skills: the gateway lacks them\)/);
-  assert.match(err, /so it cannot grant copy_files, list_skills, read_skill, search_skills, list_secrets\. Redeploy it/);
+  assert.match(err, /\(not find_files, list_skills, read_skill, search_skills: the gateway lacks them\)/);
+  assert.match(err, /so it cannot grant find_files, copy_files, list_skills, read_skill, search_skills, list_secrets\. Redeploy it/);
   await assert.rejects(capture(() => approve("ABCD-EFGH", { url: gateway.url, yes: true, tools: "list_peers,list_skills" })), /The gateway has no tool list_skills\. The gateway runs cns 2\.2\.0/);
   await assert.rejects(capture(() => approve("ABCD-EFGH", { url: gateway.url, yes: true, tools: "format_disk" })), /Unknown tool format_disk\. Tools: list_peers, run_command/);
   assert.equal(gateway.approvals.length, 1);

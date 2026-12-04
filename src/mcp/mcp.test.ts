@@ -236,7 +236,7 @@ test("stdio MCP server runs commands on a paired device and reports failures as 
   assert.match(client.getInstructions() ?? "", /run_command/);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((tool) => tool.name).sort(),
-    ["copy_files", "glob", "kill_session", "list_directory", "list_peers", "list_secrets", "list_sessions", "list_skills", "read_file", "read_screen", "read_skill", "run_command", "search_skills", "send_keys", "start_session", "write_file"]);
+    ["copy_files", "find_files", "glob", "kill_session", "list_directory", "list_peers", "list_secrets", "list_sessions", "list_skills", "read_file", "read_screen", "read_skill", "run_command", "search_skills", "send_keys", "start_session", "write_file"]);
   const run = tools.find((tool) => tool.name === "run_command")!;
   assert.equal(run.annotations?.destructiveHint, true);
   assert.equal(run.annotations?.readOnlyHint, false);

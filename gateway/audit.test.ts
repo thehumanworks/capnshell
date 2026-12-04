@@ -10,6 +10,8 @@ test("the audit log keeps commands and paths, but not file contents or typed key
   assert.equal(call("send_keys", { name: "shell", keys: ["my password", "Enter"] }), "shell: 2 keys");
   assert.equal(call("start_session", { name: "dev" }), "dev: login shell");
   assert.equal(call("glob", { pattern: "**/*.ts", path: "/src" }), "**/*.ts in /src");
+  assert.equal(call("find_files", { pattern: "report" }), "report");
+  assert.equal(call("find_files", { pattern: "*.pdf", folder: "Documents", peers: ["studio", "nas"] }), "*.pdf in Documents on studio, nas");
   assert.equal(call("list_peers", {}), "");
   assert.equal(call("run_command", { command: "npm publish", secrets: ["NPM_TOKEN", "home:API_KEY"] }), "npm publish with secrets NPM_TOKEN, home:API_KEY");
   assert.equal(call("read_skill", { name: "pdf" }), "pdf/SKILL.md");
