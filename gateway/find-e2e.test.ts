@@ -68,7 +68,7 @@ test("through the gateway, find_files searches only the devices approved for the
   const all = await connector(t, object, "all");
   const both = found(await all.callTool(find));
   assert.deepEqual(both.matches.map((match) => `${match.peer}:${match.path}`), [`beta:${path.join(beta.dir, "report-beta.txt")}`, `alpha:${path.join(alpha.dir, "notes", "report-alpha.md")}`]);
-  assert.deepEqual(both.searched.toSorted(), ["alpha", "beta"]);
+  assert.deepEqual([...both.searched].sort(), ["alpha", "beta"]);
   assert.equal(object.auditLog(1)[0]!.detail, "report");
 
   // A device whose daemon stopped is named, with what it takes to reach it, and the other is searched.

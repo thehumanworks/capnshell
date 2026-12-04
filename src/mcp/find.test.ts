@@ -67,8 +67,8 @@ test("find_files searches every device linked to the daemon, and every one paire
     { peer: "studio", path: path.join(studio!.dir, "Documents", "Report 2026.pdf"), size: 9, modified: "2026-11-01T10:00:00.000Z" },
     { peer: "studio", path: path.join(studio!.dir, "Documents", "notes", "report.md"), size: 1, modified: "2026-10-01T10:00:00.000Z" },
   ]);
-  assert.deepEqual(all.searched.toSorted(), ["nas", "studio"]);
-  assert.deepEqual(all.notes.toSorted().map((note) => note.replace(/^(gone: unreachable: ).*( cns doctor gone)/, "$1...$2")), [
+  assert.deepEqual([...all.searched].sort(), ["nas", "studio"]);
+  assert.deepEqual([...all.notes].sort().map((note) => note.replace(/^(gone: unreachable: ).*( cns doctor gone)/, "$1...$2")), [
     "gone: unreachable: ... cns doctor gone shows how this device reaches it; its daemon must run there (cns up), and link to this one's.",
     "phone: refused: Permission denied: files not granted to laptop. To allow it, run on phone: cns peer grant laptop files",
   ]);
