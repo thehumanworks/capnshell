@@ -52,25 +52,29 @@ test("a name is checked as the device's glob matches it, without Bun, as the gat
   let seed = 7;
   const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
   const pick = (chars: string) => Array.from(chars)[Math.floor(random() * Array.from(chars).length)]!;
+  // On Windows the glob takes \ as a separator, as no name there holds one, rather than as an escape: it is no reference
+  // there for a pattern or name that holds one. PATTERN never holds one on any device, as namePattern refuses it.
+  const fair = (text: string) => process.platform !== "win32" || !text.includes("\\");
   let positive = 0;
   const globs = new Set<string>();
   for (let round = 0; round < 5000; round++) {
     const glob = Array.from({ length: 1 + Math.floor(random() * 10) }, () => pick("ab*?[]{},!^-\\é😀.")).join("");
-    globs.add(glob);
     const device = new Bun.Glob(`**/${glob}`);
     const matches = nameMatcher(glob);
     for (let each = 0; each < 10; each++) {
       // Half the names from the pattern itself, so that many match.
       const name = random() < 0.5 ? Array.from({ length: 1 + Math.floor(random() * 5) }, () => pick("ab[]{},!^-\\é😀.*?")).join("")
         : Array.from(glob).map((char) => char === "*" ? pick("ab.") : char).join("");
+      if (!fair(glob) || !fair(name)) continue;
+      globs.add(glob);
       if (device.match(name)) positive++;
       assert.equal(matches(name), device.match(name), `${JSON.stringify(glob)} ${JSON.stringify(name)}`);
     }
   }
-  assert.ok(globs.size > 4000 && positive > 8000, `${globs.size} patterns, ${positive} matched`);
+  assert.ok(globs.size > (process.platform === "win32" ? 2500 : 4000) && positive > 8000, `${globs.size} patterns, ${positive} matched`);
   // A class inside {...} holds its , and }; a [ with no ] after it, even past the }, is itself.
   const braced = ["{[}]}", "{a,[{]}", "*{.md,[}]}", "{a,[b}]", "{a,[b}", "{a,[,]b}", "{[]}]}", "{[]}", "{[!}]}", "{a,b[}x]}"];
-  for (const glob of [...braced, "a{b,{c,d}}", "x{a,b", "[!]]", "[c-a]", "a\\*b", "!*.pdf", "[%-0]"]) {
+  for (const glob of [...braced, "a{b,{c,d}}", "x{a,b", "[!]]", "[c-a]", "a\\*b", "!*.pdf", "[%-0]"].filter(fair)) {
     for (const name of ["}", "{", "a", "x}", "x.md", "{a,b", "{a,}", "[b", ",b", "a,]b", "]", "b}", "ad", "x{a,b", "b", "a*b", "!a.pdf", "."]) {
       assert.equal(nameMatcher(glob)(name), new Bun.Glob(`**/${glob}`).match(name), `${glob} ${name}`);
     }
