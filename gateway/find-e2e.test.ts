@@ -64,12 +64,13 @@ test("through the gateway, find_files searches only the devices approved for the
   assert.equal(named.notes.length, 1);
   assert.match(named.notes[0]!, /^beta: unreachable: Unknown peer beta\. This connector reaches: alpha\. .* cns gateway status, on an owner device, shows the gateway's devices and connectors\.$/);
 
-  // Approved for all, both, newest first; the audit log keeps the pattern.
+  // Approved for all, both, newest first; the audit log keeps the pattern and the devices asked.
   const all = await connector(t, object, "all");
   const both = found(await all.callTool(find));
   assert.deepEqual(both.matches.map((match) => `${match.peer}:${match.path}`), [`beta:${path.join(beta.dir, "report-beta.txt")}`, `alpha:${path.join(alpha.dir, "notes", "report-alpha.md")}`]);
   assert.deepEqual([...both.searched].sort(), ["alpha", "beta"]);
-  assert.equal(object.auditLog(1)[0]!.detail, "report");
+  // Newest first: this call, then alphaOnly's with beta named, then its call that named none.
+  assert.deepEqual(object.auditLog(3).map((entry) => [entry.peer, entry.detail]), [[null, "report on alpha, beta"], ["alpha", "report on alpha, beta"], ["alpha", "report on alpha"]]);
 
   // A device whose daemon stopped is named, with what it takes to reach it, and the other is searched.
   await stopDaemon(beta.state);
