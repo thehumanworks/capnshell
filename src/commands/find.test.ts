@@ -4,7 +4,8 @@ import type { RpcStub } from "capnweb";
 import { AuthError } from "../auth.js";
 import { errorMessage } from "../errors.js";
 import { MAX_TIMEOUT_MS, type ShellApi } from "../shell.js";
-import { ALL_MATCHES, DEVICE_MATCHES, find, leftOut, namePattern, report, searchFailure, searchOn, type Link, type Match, type Searched } from "./find.js";
+import { ALL_MATCHES, DEVICE_MATCHES, leftOut, nameMatcher, namePattern, searchFailure, searchOn, type Link, type Match, type Searched } from "../find.js";
+import { find, report } from "./find.js";
 
 /** Whether the device's glob matches `path`, below the folder searched, and the name in it matches too, as cns find checks it. */
 const matches = (pattern: string, path: string) => {
@@ -43,6 +44,30 @@ test("PATTERN holds no folder, so it cannot reach outside the folder searched", 
     assert.ok(new Bun.Glob(namePattern(pattern).glob).match("Doc/report.pdf"), "the device's glob alone lets it through");
     assert.ok(!matches(pattern, "Doc/report.pdf"), pattern);
     assert.ok(matches(pattern, "a/Docs.txt") || pattern === "Doc[%-0]*", pattern);
+  }
+});
+
+test("a name is checked as the device's glob matches it, without Bun, as the gateway's Worker has none", () => {
+  // Patterns and names of the characters that mean something in a glob, in every mix, at random from a fixed seed.
+  let seed = 7;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const pick = (chars: string) => Array.from(chars)[Math.floor(random() * Array.from(chars).length)]!;
+  let positive = 0;
+  for (let round = 0; round < 3000; round++) {
+    const glob = Array.from({ length: 1 + Math.floor(random() * 8) }, () => pick("ab*?[]{},!^-\\é😀.")).join("");
+    const device = new Bun.Glob(`**/${glob}`);
+    const matches = nameMatcher(glob);
+    for (let each = 0; each < 10; each++) {
+      // Half the names from the pattern itself, so that many match.
+      const name = random() < 0.5 ? Array.from({ length: 1 + Math.floor(random() * 5) }, () => pick("ab[]{},!^-\\é😀.*?")).join("")
+        : Array.from(glob).map((char) => char === "*" ? pick("ab.") : char).join("");
+      if (device.match(name)) positive++;
+      assert.equal(matches(name), device.match(name), `${JSON.stringify(glob)} ${JSON.stringify(name)}`);
+    }
+  }
+  assert.ok(positive > 5000, `${positive} matched`);
+  for (const [glob, name] of [["a{b,{c,d}}", "ad"], ["x{a,b", "x{a,b"], ["[!]]", "a"], ["[c-a]", "b"], ["a\\*b", "a*b"], ["!*.pdf", "!a.pdf"], ["[%-0]", "."]]) {
+    assert.equal(nameMatcher(glob!)(name!), new Bun.Glob(`**/${glob}`).match(name!), `${glob} ${name}`);
   }
 });
 
