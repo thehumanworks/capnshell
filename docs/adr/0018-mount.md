@@ -234,7 +234,9 @@ asked for many devices to feel like one (2026-12-06).
   upgrade`.
 - **Nothing waits on another device.** Requests are served 8 at a time per top-level folder, not 8
   in all, so a device that hangs or is being reached again holds up only its own folder. The top
-  level is listed from the links' state alone, never asked of a device.
+  level is listed from the links' state alone, never asked of a device. Its time and ETag are
+  those of the last change to the folders it lists, so Finder asks again for a window it keeps
+  open.
 - **The top level is read-only** (403): no PUT, MKCOL, DELETE, MOVE or LOCK that makes a file
   there, and no device's folder renamed or deleted. Finder's `.DS_Store` there is refused too.
 - **A move between two devices is 502**, RFC 4918's answer for a move to another server, so nothing

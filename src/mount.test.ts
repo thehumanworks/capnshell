@@ -295,9 +295,19 @@ test("a drive of several devices: a folder for each that has a link, a top level
   assert.equal((await move("/studio/a.txt", "/studio/sub/a.txt")).status, 201);
   assert.equal(await readFile(studio.at("sub", "a.txt"), "utf8"), "studio's");
 
-  // A device that leaves the drive is no longer there.
+  // A device that leaves the drive is no longer there, and the top level's time and ETag change, so a client that keeps its listing asks again.
+  const root = async () => {
+    const found = await (await ask("PROPFIND", "/", { Depth: "0" })).text();
+    return [/<D:getetag>([^<]*)</.exec(found)![1], /<D:getlastmodified>([^<]*)</.exec(found)![1]];
+  };
+  const before = await root();
+  assert.deepEqual(await root(), before, "the same while the same folders are listed");
+  await new Promise((resolve) => setTimeout(resolve, 1000));
   folders.delete("nas");
   assert.deepEqual(await hrefs("/"), ["/", "/studio/"]);
+  const after = await root();
+  assert.notEqual(after[0], before[0]);
+  assert.ok(Date.parse(after[1]!) > Date.parse(before[1]!), `${after[1]} after ${before[1]}`);
   assert.equal((await ask("GET", "/nas/b.txt")).status, 404);
 });
 

@@ -491,12 +491,22 @@ export interface DeviceFolder {
 /**
  * The drive of cns mount --all: at its top level a folder for each device in `folders`, by its
  * name here, while it has a link, and each that device's own drive (mountStore). The top level is
- * read-only: nothing is saved or made there, and no device's folder is renamed or deleted. A move
- * between two devices' folders is 502, as RFC 4918 answers a move to another server, so nothing
- * is half moved; a copy reads from one and saves on the other, whole, as any save.
+ * read-only: nothing is saved or made there, and no device's folder is renamed or deleted. Its
+ * time is that of the last change to the folders it lists, so a client that keeps a listing asks
+ * again. A move between two devices' folders is 502, as RFC 4918 answers a move to another server,
+ * so nothing is half moved; a copy reads from one and saves on the other, whole, as any save.
  */
-export function devicesStore(folders: () => ReadonlyMap<string, DeviceFolder>, started = Date.now()): (finder: boolean) => Store {
+export function devicesStore(folders: () => ReadonlyMap<string, DeviceFolder>): (finder: boolean) => Store {
   const top = (what: string) => new DavError(403, `${what}: the drive's top level is a folder for each device, which stays as it is. Save, make folders and move files inside those.`);
+  let shown: string | undefined;
+  let changed = Date.now();
+  /** The folders the top level lists now, those with a link; once they are not the ones it listed before, its time is now. */
+  const listed = () => {
+    const now = [...folders()].filter(([, folder]) => folder.since !== undefined);
+    const names = now.map(([name]) => name).sort().join("/");
+    if (names !== shown) [shown, changed] = [names, Date.now()];
+    return now;
+  };
   const view = (finder: boolean): Store => {
     /** The drive of the device whose folder `names` start with, and the names inside it; undefined for a name that is no device's here. */
     const inside = (names: string[]) => {
@@ -511,12 +521,15 @@ export function devicesStore(folders: () => ReadonlyMap<string, DeviceFolder>, s
     };
     return {
       async stat(names, fresh) {
-        if (!names.length) return { name: "", folder: true, size: 0, mtimeMs: started };
+        if (!names.length) {
+          listed();
+          return { name: "", folder: true, size: 0, mtimeMs: changed };
+        }
         const found = inside(names);
         return found && await found.store.stat(found.rest, fresh);
       },
       async list(names) {
-        if (!names.length) return [...folders()].flatMap(([name, folder]) => folder.since === undefined ? [] : [{ name, folder: true, size: 0, mtimeMs: folder.since }]);
+        if (!names.length) return listed().map(([name, folder]) => ({ name, folder: true, size: 0, mtimeMs: folder.since! }));
         const { store, rest } = within(names);
         return await store.list(rest);
       },
