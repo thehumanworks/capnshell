@@ -77,7 +77,7 @@ Use `cns <command> --help` for options, and `cns --version` for the version of t
 
 ### Tab completion
 
-`cns completion SHELL` prints a script that completes commands and options, paired devices, a device's named sessions, and the remote path of `cns cp DEVICE:PATH`. Load it once per shell:
+`cns completion SHELL` prints a script that completes commands and options, paired devices, a device's named sessions, and the remote path of `cns cp DEVICE:PATH`, as of `cns open` and `cns mount`. Load it once per shell:
 
 | Shell | Install |
 | --- | --- |
@@ -421,7 +421,7 @@ Linux:    dav://127.0.0.1:4918/ in GNOME Files, webdav://127.0.0.1:4918/ in Dolp
 cns: serving studio:/home/me/projects via the relay (Ctrl-C stops; eject the drive first)
 ```
 
-PATH is read as by `cp`: a relative or `~/` path starts at the device's home. It must be a folder there, and may be a link to one. `--local` picks another port than 4918.
+PATH is read as by `cp`: a relative or `~/` path starts at the device's home. It must be a folder there, and may be a link to one. `--local` picks another port than 4918. `cns mount --all` serves every device in one drive ([below](#every-device-in-one-drive)).
 
 - **Grants.** Each request is the files calls `cp` makes (`stat`, `readdir`, `readFile`, `writeFileAt`, `renameFile`, `mkdir`, `setModified`), and `moveFile` for a rename, checked on the device under its `files` grant as any copy is: no other grant is asked for or given. It goes over the daemon's link to the device, or a connection of its own.
 - **The password.** Every request, OPTIONS too, needs it: 128 random bits, new for each mount, kept only in memory and printed once; any user name goes with it. It is asked for by Digest, so it never crosses the connection, and Basic is taken too. It listens on 127.0.0.1 only, and a request whose `Host` is not `127.0.0.1:PORT` or `localhost:PORT`, or that has an `Origin`, is refused, so a web page cannot reach it. Another user here who learns the password reaches the folder as this device's `files` grant does, until the mount ends.
@@ -438,6 +438,31 @@ PATH is read as by `cp`: a relative or `~/` path starts at the device's home. It
 - **Audit.** The device records the files calls as `cp`'s: `file.read` per file, `file.write` of the partial copy and `file.rename` per save, `file.mkdir`, and `file.move` with both names. Listing records nothing.
 
 A folder listing is a `stat` per entry, about 8 seconds for 10,000 entries at 50 ms, and shows at most 10,000. Permission bits are neither shown nor changed. A file that grows while it is read, such as a log being written, cannot be read through the mount, as each read finds it changed: copy it with `cns cp`. The lines printed for what the drive refuses are quoted for the shell that `SHELL` or `MSYSTEM` names here, or PowerShell on Windows when neither does (Git Bash, MSYS2 and Cygwin get bash's), so another shell started inside that one may need the line quoted its own way: fish reads `\'` and `\\` inside single quotes, so where `SHELL` names fish, a line with a backslash is not printed. [docs/adr/0018-mount.md](docs/adr/0018-mount.md) has the design.
+
+### Every device in one drive
+
+`cns mount --all` serves one drive with a folder for each paired device that lets this one use its files, named as the device is here. Each folder is that device's home:
+
+```
+laptop$ cns mount --all
+Drive:    http://127.0.0.1:4918/  (user: cns, password: Qm3v_8XkTz0rPLa7hWc2dA)
+macOS:    Finder > Go > Connect to Server, then the drive's URL
+Windows:  net use * http://127.0.0.1:4918/ /user:cns *
+Linux:    dav://127.0.0.1:4918/ in GNOME Files, webdav://127.0.0.1:4918/ in Dolphin
+cns: serving a folder for each paired device that lets this one use its files, once it is reached (Ctrl-C stops; eject the drive first)
+cns: serving studio:/home/me as /studio/ via a direct link
+cns: serving nas:/srv/me as /nas/ via the relay
+cns: pi's folder is left out until it can be reached (Cannot connect to pi: Timed out connecting to ws://192.168.1.30:47381); cns doctor pi says why.
+```
+
+To serve only some devices, name them, separated by spaces or, as `cns run` takes them, by commas: `cns mount studio nas`. A `DEVICE:PATH` serves that folder as the device's: `cns mount studio:~/projects nas`, or `cns mount --all studio:~/projects`. Give each `DEVICE:PATH` a word of its own, as a path may hold commas. One `DEVICE:PATH` alone is the drive above, the folder itself, with no folder per device.
+
+- **Each device's folder** is what `cns mount DEVICE:PATH` serves, over that device's own link and its `files` grant, with the same checks and refusals. No device is asked for anything new. The password reaches every folder on the drive.
+- **A device that is not there.** A device that cannot be reached, refuses this one or does not grant `files` is left out of the top level. stderr says so once, with what to run, and the device is asked again, every 15 seconds at most; its folder appears once it answers. A request inside its folder gets 503 while the device cannot be reached, after up to 10 seconds when its link was just lost, and 403 with the reason while it refuses. Each device's folder is served 8 requests at a time apart from the others, so a slow device holds up only its own folder. With `--all`, a device whose record here says it does not grant `files` is not asked: name it to ask it anyway.
+- **Devices that come and go.** With `--all`, a device paired later, or that starts granting `files`, appears without restarting the mount, and a device removed here (`cns peer remove`) disappears. A named device that is removed here disappears too.
+- **The top level** is read-only: nothing is saved or made there, and no device's folder is renamed or deleted (403).
+- **Between two devices**, a move is refused with 502, as WebDAV answers a move to another server, so a file is never half moved. Copy it instead (Option-drag in Finder, Ctrl-drag in Explorer): the drive reads it from one device and saves it whole on the other. Then delete it on the first device.
+- **Exit status.** 1 when it cannot start: a name that is not a paired device, no device that grants `files`, or a port in use. Otherwise it ends only on a signal: 130, 143 or 129. A device that refuses or goes away is left out, and the mount goes on.
 
 ## Forwarding ports
 
