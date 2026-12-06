@@ -379,6 +379,18 @@ test("--secret names secrets, repeated or separated by commas, for a program tha
   }
 });
 
+test("--env and --env-file bind variables for a program that is being started, in the order given", { skip: !posix }, () => {
+  assert.deepEqual(parseOptions(["run", "studio", "--env", "GH_TOKEN=cns://home/GITHUB_PAT", "-E", "A=1,2", "--env-file", ".env.tpl", "--", "env"]).bindings,
+    { env: ["GH_TOKEN=cns://home/GITHUB_PAT", "A=1,2"], envFile: [".env.tpl"] });
+  assert.deepEqual(parseOptions(["shell", "studio", "-F", ".env.tpl"]).bindings, { envFile: [".env.tpl"] });
+  assert.deepEqual(parseOptions(["shell", "studio", "-d", "--session", "app", "--env-file", ".env.tpl", "--env", "A=1"]).startOnly, ["env", "env-file"]);
+  assert.equal(parseOptions(["run", "studio", "--", "env"]).bindings, undefined);
+  assert.throws(() => parseOptions(["shell", "studio", "--attach", "app", "--env-file", ".env.tpl"]), { message: "--attach cannot change --env-file; it was set when the session started." });
+  assert.deepEqual(parseOptions(["run", "studio,pi", "--env", "A=1", "--", "env"]).bindings, { env: ["A=1"] });
+  assert.throws(() => parseOptions(["run", "--all", "--env", "A=1", "--", "env"]),
+    { message: "--env gives its values to each device: name them, as in cns run studio,nas --env VAR=cns://MESH/NAME -- command, rather than --all." });
+});
+
 test("run forwards stdin unless --no-stdin says otherwise", { skip: !posix }, () => {
   assert.equal(parseOptions(["run", "studio", "--", "cat"]).stdin, true);
   assert.equal(parseOptions(["run", "studio", "--no-stdin", "--", "cat"]).stdin, false);
@@ -405,6 +417,8 @@ test("--secret does not go with --when-online or --at, on every platform, before
     assert.throws(() => parseOptions(["run", "nas", "-n", ...queue, "--secret", "API_KEY", "--", "deploy"]), {
       message: "--secret does not go with --when-online or --at: a queued command is kept on this device's disk until it runs, and cns never writes a secret's value there. Run it with --secret once nas is online (cns peers shows it).",
     }, queue.join(" "));
+    assert.throws(() => parseOptions(["run", "nas", "-n", ...queue, "--env", "GH_TOKEN=cns://home/GITHUB_PAT", "--", "deploy"]), /^Error: --env does not go with --when-online or --at/, queue.join(" "));
+    assert.throws(() => parseOptions(["run", "nas", "-n", ...queue, "--env-file", ".env.tpl", "--", "deploy"]), /^Error: --env-file does not go with --when-online or --at/, queue.join(" "));
   }
 });
 
