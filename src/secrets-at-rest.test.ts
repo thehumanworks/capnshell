@@ -11,7 +11,7 @@ import { firstList, nextList, signList, type MemberList, type MeshState } from "
 import { secretFiles, secretInboxFiles } from "./peer-files.js";
 import { LOCKED, rules } from "./protect-rules.js";
 import { dropForReset, finishProtect, holdSecretsHere, onlyHere, protectState, SecretsLock, storedAtRest } from "./secrets-at-rest.js";
-import { newSecretsKey, openVersionKey, readKeyFile, sealVersionKey, writeKeyFile, type KeyFile } from "./secrets-key.js";
+import { newSecretsKey, openVersionKey, readKeyFile, sealVersionKey, wrapPrivateKey, writeKeyFile, type KeyFile } from "./secrets-key.js";
 import { heldSecrets, identityAtRest, keepSecret, openSecret, sealSecret, sealTo, secretsFor, takeSecrets, withIdentityKey, type SecretCopy } from "./secrets.js";
 import { secureReady } from "./secure.js";
 
@@ -238,6 +238,34 @@ test("the daemon takes CNS_SECRETS_KEY out of its environment, and unlocks with 
   assert.match(said.at(-1)!, /is not this device's secrets key/);
   // No message carries a key.
   assert.ok(said.every((message) => !message.includes(privateKey) && !message.includes(other)));
+});
+
+test("a key kept in CNS_SECRETS_KEY is handed on once, for a restart, with its unlock's end; a passphrase device's never is", async (t) => {
+  const { on } = await devices(t);
+  const privateKey = on(studio, () => { const key = beginProtect(); finishProtect(studio); return key; });
+  const said: string[] = [];
+  const lock = on(studio, () => new SecretsLock(studio, { states: () => states, env: { CNS_SECRETS_KEY: privateKey }, say: (message) => said.push(message), now: () => NOW }));
+  on(studio, () => lock.start());
+  assert.deepEqual(on(studio, () => lock.handOver()), { privateKey, until: null });
+  // The daemon that handed it on holds it no more, and has nothing left to hand on.
+  assert.equal(on(studio, () => lock.status()).unlocked, false);
+  assert.equal(on(studio, () => lock.handOver()), undefined);
+  on(studio, () => lock.unlock(privateKey, HOUR));
+  assert.deepEqual(on(studio, () => lock.handOver()), { privateKey, until: NOW + HOUR });
+  assert.ok(said.every((message) => !message.includes(privateKey)));
+
+  // Under a passphrase, the opened key stays where it is.
+  const other = generateIdentity();
+  const passphraseKey = on(other, () => {
+    const pair = newSecretsKey();
+    writeKeyFile({ v: 1, phase: "protected", publicKey: pair.publicKey, createdAt: new Date(NOW).toISOString(), from: "passphrase", wrapped: wrapPrivateKey(pair.privateKey, new TextEncoder().encode("fake-passphrase")) });
+    return pair.privateKey;
+  });
+  const held = on(other, () => lockFor(other));
+  on(other, () => held.unlock(passphraseKey, HOUR));
+  assert.equal(on(other, () => held.handOver()), undefined);
+  assert.equal(on(other, () => held.status()).unlocked, true);
+  held.lock();
 });
 
 test("reads in the daemon's process go through its lock; a device not protected reads as before", async (t) => {

@@ -514,8 +514,10 @@ export function createCli(): AnyCommand {
       describe("Let the daemon read this device's secrets for a while: asks for the passphrase", [
         "The passphrase comes from a hidden prompt, or the first line of stdin. The daemon holds the opened",
         "key in memory for --for, then wipes it; cns secret lock and stopping the daemon wipe it sooner.",
-        "Unlocking again starts the time again. With the key in CNS_SECRETS_KEY, the daemon started with it",
-        "is unlocked while it runs; unlock reads the variable from this command's environment instead.",
+        "Unlocking again starts the time again; a passphrase device restarts locked. With the key in",
+        "CNS_SECRETS_KEY, the daemon started with it is unlocked while it runs, and hands the key on, for the",
+        "rest of its unlock, to the daemon its own restarts and upgrades start; a stop or a reboot does not.",
+        "unlock reads the variable from this command's environment.",
       ].join("\n"))),
     Command.make("lock", { options: { state: stateFlag() } },
       act(async ({ options }) => { await (await protectCommands()).lockSecrets(options); })).pipe(

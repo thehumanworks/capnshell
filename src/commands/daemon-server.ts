@@ -188,6 +188,12 @@ export class ControlApi extends RpcTarget {
   secretsProtect() { return this.#secrets().protect(); }
   /** cns secret unprotect: seal every copy to the identity again and delete the key, which needs the device unlocked. */
   secretsUnprotect() { return this.#secrets().unprotect(); }
+  /**
+   * The restart worker's call, just before it stops this daemon: a key kept in CNS_SECRETS_KEY,
+   * for the next daemon, after which this one is locked; null for a passphrase device, a locked
+   * one or one that is not protected (secrets-restart.ts).
+   */
+  secretsHandOver() { return this.#secrets().handOver() ?? null; }
   peers() { return this.#controller.peers(); }
   info(id: string) { return this.#controller.info(id); }
   /** Pending commands keep running when an attached console detaches. */

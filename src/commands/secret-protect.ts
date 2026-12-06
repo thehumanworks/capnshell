@@ -230,7 +230,7 @@ export async function secretsStatus(options: StateOption & { json?: boolean }): 
   const rows = [
     ["KEY", `${keyFingerprint(file.publicKey)}, ${from}`],
     ["STATE", !daemon ? "locked: the daemon is not running (cns up)" : status!.unlocked ? `unlocked ${until(status!)}`
-      : file.from === "variable" ? `locked (${KEY_VARIABLE}=... cns secret unlock; a restart or an upgrade of the daemon does not keep the key)` : "locked (cns secret unlock)"],
+      : file.from === "variable" ? `locked (${KEY_VARIABLE}=... cns secret unlock; the daemon's own restarts and upgrades keep the key, a stop or a reboot does not)` : "locked (cns secret unlock)"],
     ...status?.waiting ? [["WAITING", `${status.waiting} cop${status.waiting === 1 ? "y" : "ies"}, checked at the next unlock`]] : [],
     ...file.phase === "protecting" ? [["NOTE", "cns secret protect stopped before it finished: run it again"]] : [],
     ...file.phase === "unprotecting" ? [["NOTE", "cns secret unprotect stopped before it finished: unlock and run it again"]] : [],

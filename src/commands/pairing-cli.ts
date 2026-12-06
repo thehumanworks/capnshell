@@ -32,6 +32,7 @@ import { holderDirectory, HOLDERS, socketsTooLong } from "../held-sessions.js";
 import { knownLatestRelease } from "../releases.js";
 import { describeService, installService, installedService, installedServiceRuns, lingering, registeredTask, runTask, startInstalledService, serviceEnvironment, serviceFailed, serviceFile, serviceKind, serviceLog, serviceName, serviceOverrides, SETTING_VARIABLES, startService, TaskGone, taskGone, taskName, uninstallService, type ServiceKind } from "../service.js";
 import { windowsUserSid } from "../config.js";
+import { handBack, handOnTo, handOverFrom, successorEnv, takeKeyVariable } from "./secrets-restart.js";
 import { builtInRelayHint, checkWorkers, usesGateway, type RelayHints } from "../worker-versions.js";
 
 /** How long the invited device waits for the inviting person to decide. */
@@ -320,6 +321,8 @@ async function startTask(state: string): Promise<ControlConnection | undefined> 
 
 /** The restart itself, in its own process: wait `delayMs`, stop the daemon, then start it again as restartPlan says, logging each step. */
 async function restartNow(statePath: string | undefined, delayMs: number, reload: boolean): Promise<void> {
+  // A secrets key in CNS_SECRETS_KEY goes to the next daemon alone, never to a program this process runs (secrets-restart.ts).
+  const inherited = takeKeyVariable();
   await new Promise((resolve) => setTimeout(resolve, delayMs));
   const state = daemonStatePath(statePath);
   const control = await connectControl(state);
@@ -330,6 +333,23 @@ async function restartNow(statePath: string | undefined, delayMs: number, reload
   console.error(`Restarting the daemon (pid ${status.pid})${reload ? " from its service's new file" : ""}.`);
   // The daemon started below would otherwise hold this log open.
   await keepHandlesHere();
+  // Just before it stops: a key kept in CNS_SECRETS_KEY, which the daemon hands on and then locks.
+  const handed = await handOverFrom(state, console.error);
+  const identity = status.identity?.publicKey;
+  let started: ControlConnection | undefined;
+  try { started = await restartDaemon(state, status, installed, plan, reload, successorEnv(handed, inherited)); }
+  catch (error) {
+    if (handed) await handBack(state, handed, identity, console.error);
+    throw error;
+  }
+  try {
+    if (handed) await handOnTo(started, handed, identity, console.error);
+    console.error(paint(process.stderr).green(`Restarted the daemon (pid ${(await started.remote.status()).pid}).`));
+  } finally { started.close(); }
+}
+
+/** Stop the daemon and start it again as `plan` says, the detached one with `env` beside this process's; resolves once it answers. */
+async function restartDaemon(state: string, status: DaemonStatus, installed: ReturnType<typeof installedService>, plan: ReturnType<typeof restartPlan>, reload: boolean, env: Record<string, string>): Promise<ControlConnection> {
   if (plan.stop) {
     // Once stopped, always try to start it again: nobody may be left to run cns up on this device.
     try {
@@ -357,7 +377,7 @@ async function restartNow(statePath: string | undefined, delayMs: number, reload
     console.error(`Starting it detached at ${endpointUrl(status.bind, status.port)}.`);
     // Nothing else starts it again, so try more than once: its port can take a moment to come free.
     for (let attempt = 1; ; attempt++) {
-      try { await startDaemon({ bind: status.bind, port: status.port, url: endpointUrl(status.bind, status.port), state }); break; }
+      try { await startDaemon({ bind: status.bind, port: status.port, url: endpointUrl(status.bind, status.port), state }, { env }); break; }
       catch (error) {
         if (attempt === 3) throw error;
         console.error(`${errorMessage(error)} Trying again.`);
@@ -365,8 +385,7 @@ async function restartNow(statePath: string | undefined, delayMs: number, reload
       }
     }
   }
-  started ??= await awaitControl(state, undefined, service && !detached ? serviceFailure(service, state) : undefined);
-  try { console.error(paint(process.stderr).green(`Restarted the daemon (pid ${(await started.remote.status()).pid}).`)); } finally { started.close(); }
+  return started ?? await awaitControl(state, undefined, service && !detached ? serviceFailure(service, state) : undefined);
 }
 
 /** What decides whether the daemon at `state` keeps its named sessions across a restart, for restartAdvice and sessionsHint. */

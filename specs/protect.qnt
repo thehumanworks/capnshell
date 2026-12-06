@@ -41,7 +41,10 @@
  *   `protect` says so before it asks for the passphrase.
  * - With the key in a variable, "wrapped on disk" reads "with whoever set the variable", and the
  *   set time of a daemon started with it is while it runs (autoLock with an unbounded TIMEOUT);
- *   `cns secret unlock --for` with the variable sets one.
+ *   `cns secret unlock --for` with the variable sets one. A restart cns does itself is `lock`
+ *   followed by `unlock` with the same key, for the time left: the old daemon hands the key to
+ *   the restart and locks, and the new one is unlocked with it (commands/secrets-restart.ts). A
+ *   passphrase device's restart is `lock` alone.
  * - Which key other devices seal to, and what a thief with the identity key can make them do,
  *   is `trust.qnt`.
  * - A program running as the user while the device is unlocked can ask the daemon as the user

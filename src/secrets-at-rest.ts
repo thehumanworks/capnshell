@@ -222,7 +222,12 @@ export interface SecretsControl {
   protect(): { sealed: number; dropped: number };
   /** cns secret unprotect, which needs the device unlocked. */
   unprotect(): { unsealed: number };
+  /** For a restart cns does itself: the key kept in CNS_SECRETS_KEY, for the next daemon, and this one locks. */
+  handOver(): HandedKey | undefined;
 }
+
+/** A key kept in CNS_SECRETS_KEY on its way to the next daemon: the private half, and when its unlock ends, or null while the daemon runs. */
+export interface HandedKey { privateKey: string; until: number | null }
 
 export interface SecretsLockOptions {
   /** The meshes saved here, with the sandboxes this device admitted, for checking what waits. */
@@ -290,8 +295,8 @@ export class SecretsLock {
     const value = this.#variable;
     this.#variable = undefined;
     if (value === undefined) {
-      // As after cns daemon restart or an upgrade: the daemon took the variable out of its environment, so the next one starts without it.
-      if (readKeyFile()?.from === "variable") this.#options.say?.(`Secrets: locked. This device's secrets key is kept in ${KEY_VARIABLE}, which this daemon was started without, as a restart or an upgrade starts it. Run: ${KEY_VARIABLE}=... cns secret unlock, or start the daemon with it set.`);
+      // Started by hand, by its service or after a reboot without the variable; a restart cns does through its service hands the key over in a moment (secrets-restart.ts).
+      if (readKeyFile()?.from === "variable") this.#options.say?.(`Secrets: locked. This device's secrets key is kept in ${KEY_VARIABLE}, which this daemon was started without. A restart cns does itself hands the key on; after a stop, a reboot or a start without it, run: ${KEY_VARIABLE}=... cns secret unlock, or start the daemon with it set.`);
       return;
     }
     let key: string | undefined;
@@ -336,6 +341,22 @@ export class SecretsLock {
     try { this.#promoteAll(file!); } catch (error) { this.#options.say?.(`Secrets: what waited could not be checked: ${(error as Error).message}`); }
     this.#options.unlocked?.();
     return this.status();
+  }
+
+  /**
+   * For a restart cns does itself (the restart worker, commands/secrets-restart.ts): the private
+   * half and until when it is held, for the next daemon alone, and this daemon locks, so that one
+   * daemon holds it at a time. Only for a key kept in CNS_SECRETS_KEY, as the next daemon would
+   * otherwise start without it: a passphrase device's opened key is never handed on, and it
+   * restarts locked. Undefined when there is nothing to hand on.
+   */
+  handOver(): HandedKey | undefined {
+    const file = this.#file();
+    if (file?.from !== "variable" || this.#privateKey === undefined) return undefined;
+    const handed = { privateKey: this.#privateKey, until: this.#limit === Infinity ? null : this.#unlockedAt + this.#limit };
+    this.lock();
+    this.#options.say?.("Secrets: handed the key to the restart, for the next daemon; locked here.");
+    return handed;
   }
 
   /** Wipe the private half and what was opened: cns secret lock, the timer, the daemon stopping. It never fails. */
@@ -459,6 +480,7 @@ export class SecretsLock {
       open: (id, purpose) => this.openById(id, purpose),
       protect: () => this.protect(),
       unprotect: () => this.unprotect(),
+      handOver: () => this.handOver(),
     };
   }
 }
