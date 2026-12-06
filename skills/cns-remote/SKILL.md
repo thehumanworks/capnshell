@@ -52,6 +52,7 @@ cns run --all --timeout 60000 -- 'cns --version'
 - Input is never forwarded: each command sees closed stdin. Up to 8 devices run at once.
 - `--all` is every paired device, mesh members included. A name that is not paired runs
   nothing anywhere. `--secret` needs the devices named, not `--all`.
+- With cns MCP tools, `run_command` with `peers` does the same (see MCP tools below).
 
 ## A device that is offline: queue the command
 
@@ -301,6 +302,15 @@ If your tools include cns MCP tools (from `cns mcp` or the gateway connector), t
 same work: `list_peers`, `run_command` (120 s default deadline), `start_session`,
 `send_keys`, `read_screen`, `list_sessions`, `kill_session`, and `read_file`, `write_file`,
 `list_directory`, `glob`, which need the `files` grant. Pass `peer` when several are linked.
+To run the same command on several devices, such as to check disk space, the cns version or
+a service on each, call `run_command` once with `peers` (names, or `"all"`) rather than once
+per device: it runs on up to 8 at once, each within `timeoutMs`, and returns `results`, each
+with its `peer`, `exitCode`, `stdout` and `stderr`, and `notes` naming each device it did not
+run on (offline, refusing, without the `shell` grant, on a cns too old, or with a command
+not ended 5 s after `timeoutMs`), with what to run there. A command ends only once every
+process it started closes its output, so redirect a background process's output to a file,
+or start it with `start_session`. The devices it ran on share one result's 60,000 characters
+of output, so filter big output on the device. Report each device, those in `notes` too.
 When you do not know which device or folder holds a file, call `find_files` (`pattern`, as
 `cns find` takes it; optional `peers`, `folder`, `timeoutMs`) before listing folders one
 device at a time: it searches every device the server reaches at once and returns each

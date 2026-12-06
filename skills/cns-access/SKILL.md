@@ -26,7 +26,7 @@ until a person on it paired with the other device, or joined a mesh, and chose w
 
 | Grant | Allows |
 | --- | --- |
-| `shell` | Run commands and open terminals. This is everything the user can do there. |
+| `shell` | Run commands and open terminals, also on several devices at once (`cns run --all`, `run_command` with `peers`). This is everything the user can do there. |
 | `files` | Read, write, list and find files (`cns cp`, `cns find`, the MCP file tools and `find_files`). `copy_files` needs it on both devices. Also reads skills. |
 | `skills` | Read `~/.agents/skills` only, without hidden files. Not part of `all`. |
 | `sessions` | All of `sessions:list`, `sessions:create`, `sessions:view`, `sessions:control`, `sessions:kill` |
@@ -183,5 +183,7 @@ replaces it and `--revoke` ends it; devices already listed stay. Only the admin 
 A connector gets nothing until the user approves its sign-in code on one of their devices:
 `cns gateway approve CODE --devices studio --tools read`. Approved for all devices, it also
 reaches devices paired with the gateway later, and the members of meshes whose admin added
-the gateway with `cns mesh add NAME gateway --gateway`. `cns gateway grants`,
-`cns gateway revoke ID` and `cns gateway log` list, stop and audit connectors.
+the gateway with `cns mesh add NAME gateway --gateway`. `run_command` with `peers: "all"`
+runs only on the devices the connector was approved for, each under the grants it gives the
+gateway. `cns gateway grants`, `cns gateway revoke ID` and `cns gateway log` list, stop and
+audit connectors.

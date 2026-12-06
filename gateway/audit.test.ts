@@ -14,6 +14,7 @@ test("the audit log keeps commands and paths, but not file contents or typed key
   assert.equal(call("find_files", { pattern: "*.pdf", folder: "Documents", peers: ["studio", "nas"] }), "*.pdf in Documents on studio, nas");
   assert.equal(call("list_peers", {}), "");
   assert.equal(call("run_command", { command: "npm publish", secrets: ["NPM_TOKEN", "home:API_KEY"] }), "npm publish with secrets NPM_TOKEN, home:API_KEY");
+  assert.equal(call("run_command", { command: "df -h /", cwd: "/srv", peers: ["studio", "nas"] }), "df -h / (in /srv) on studio, nas");
   assert.equal(call("read_skill", { name: "pdf" }), "pdf/SKILL.md");
   assert.equal(call("search_skills", { pattern: "deploy" }), "deploy");
   assert.equal(call("copy_files", { sourcePeer: "studio", source: "~/data", destinationPeer: "nas", destination: "/backup/", recursive: true }), "studio:~/data to nas:/backup/ (recursive)");

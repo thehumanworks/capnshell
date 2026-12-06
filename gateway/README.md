@@ -211,6 +211,32 @@ A connector keeps the tools it was approved for, so one added before 2.37.0 has 
 `find_files`: remove it and add it again to approve it. It changes nothing, so
 `--tools read` includes it.
 
+### Running a command on several devices
+
+`run_command` with `peers`, a list of device names or `"all"`, runs one command on several
+devices at once, as `cns run --all` does: up to 8 at a time, each within the call's
+`timeoutMs`. `"all"` is every device the connector was approved for, and a device it was
+not approved for is never dialed, even when named. A device named twice, as by its name and
+as `p1`, runs it once, and the result names each device as the connector knows it. Each
+device runs the command with the `run` call it answers for one device, under the `shell`
+grant it gives the gateway, and writes its own audit line. A device that is not reached
+within 10 seconds, refuses, or lacks `shell` is named in the result with what to run, and
+so is one whose command has not ended 5 seconds after its `timeoutMs`, so a stopped device
+holds up none of the others. A process the command started in the background that keeps
+its output open does that: redirect that process's output to a file, or start it with
+`start_session`. Once the call returns, the gateway closes its connections, which ends a
+command still running.
+Each device keeps at most 1 MiB of output and sends it whole once the command ends; the
+gateway keeps only the start and end it may show as it arrives, so one call holds at most 8
+devices' whole output at a time, up to 8 MiB, as 8 calls for one device would. The result
+holds 60,000 characters of output from the devices it ran on together, as one device's can,
+and says when that shortened it.
+The audit log names the devices each call asked.
+A gateway deployed before 2.39.0 refuses `peers`, as `cns gateway status` hints when it
+names the older cns the gateway runs: redeploy it. A connector added before 2.39.0 does not
+see `peers`: remove it and add it again. `run_command` runs commands, so `--tools read`
+leaves it out, with or without `peers`.
+
 ## Notes
 
 - cns's encryption uses libsodium.js, which compiles WebAssembly at run time, and Workers
