@@ -479,3 +479,79 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
   const views = [view(false), view(true)];
   return (finder) => views[Number(finder)]!;
 }
+
+/** A paired device's folder on a drive of several (devicesStore), as commands/mount.ts keeps it. */
+export interface DeviceFolder {
+  /** When its link came up, while it has one: the drive's top level lists only such folders. */
+  readonly since: number | undefined;
+  /** Its folder as Finder or another client sees it (mountStore); throws a DavError that says why when it cannot be used now. */
+  view(finder: boolean): Store;
+}
+
+/**
+ * The drive of cns mount --all: at its top level a folder for each device in `folders`, by its
+ * name here, while it has a link, and each that device's own drive (mountStore). The top level is
+ * read-only: nothing is saved or made there, and no device's folder is renamed or deleted. A move
+ * between two devices' folders is 502, as RFC 4918 answers a move to another server, so nothing
+ * is half moved; a copy reads from one and saves on the other, whole, as any save.
+ */
+export function devicesStore(folders: () => ReadonlyMap<string, DeviceFolder>, started = Date.now()): (finder: boolean) => Store {
+  const top = (what: string) => new DavError(403, `${what}: the drive's top level is a folder for each device, which stays as it is. Save, make folders and move files inside those.`);
+  const view = (finder: boolean): Store => {
+    /** The drive of the device whose folder `names` start with, and the names inside it; undefined for a name that is no device's here. */
+    const inside = (names: string[]) => {
+      const folder = folders().get(names[0]!);
+      return folder && { store: folder.view(finder), rest: names.slice(1) };
+    };
+    /** As inside, for a request that needs the device: one that is not on the drive is `status`. */
+    const within = (names: string[], status = 404) => {
+      const found = inside(names);
+      if (!found) throw new DavError(status, `There is no device ${names[0]} on this drive: its top level has a folder for each device it holds.`);
+      return found;
+    };
+    return {
+      async stat(names, fresh) {
+        if (!names.length) return { name: "", folder: true, size: 0, mtimeMs: started };
+        const found = inside(names);
+        return found && await found.store.stat(found.rest, fresh);
+      },
+      async list(names) {
+        if (!names.length) return [...folders()].flatMap(([name, folder]) => folder.since === undefined ? [] : [{ name, folder: true, size: 0, mtimeMs: folder.since }]);
+        const { store, rest } = within(names);
+        return await store.list(rest);
+      },
+      async read(names, start, end, expected) {
+        const { store, rest } = within(names);
+        return await store.read(rest, start, end, expected);
+      },
+      async write(names, body, check) {
+        if (names.length < 2) throw top(`/${names.join("/")} is not saved`);
+        const { store, rest } = within(names, 409);
+        return await store.write(rest, body, check);
+      },
+      async mkdir(names) {
+        if (names.length < 2) throw top(`/${names.join("/")} is not made`);
+        const { store, rest } = within(names, 409);
+        await store.mkdir(rest);
+      },
+      async move(from, to, overwrite) {
+        if (from.length < 2 || to.length < 2) throw top(`/${from.join("/")} is not moved`);
+        if (from[0] !== to[0]) throw new DavError(502, `cns mount moves files within one device's folder, so nothing is half moved: copy ${from.at(-1)} to ${to[0]}, which the drive does, then delete it on ${from[0]}.`);
+        const { store, rest } = within(from);
+        return await store.move(rest, to.slice(1), overwrite);
+      },
+      async remove(names) {
+        if (names.length < 2) throw top(`/${names.join("/")} is not deleted`);
+        const { store, rest } = within(names);
+        await store.remove(rest);
+      },
+      async touch(names, mtimeMs) {
+        if (!names.length) throw top("/ keeps its time");
+        const { store, rest } = within(names);
+        await store.touch(rest, mtimeMs);
+      },
+    };
+  };
+  const views = [view(false), view(true)];
+  return (finder) => views[Number(finder)]!;
+}

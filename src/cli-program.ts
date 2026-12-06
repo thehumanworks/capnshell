@@ -761,12 +761,15 @@ export function createCli(): AnyCommand {
     ].join("\n")));
 
   const mount = Command.make("mount", {
-    folder: operand("folder", "The folder, written DEVICE:PATH"),
-    options: { local: text("local", "l", "port", "The port to listen on here, on 127.0.0.1 only (default: 4918)") },
-  }, act(async ({ folder, options }) => {
+    folders: operands("folder", "The folder, written DEVICE:PATH; or several devices, each DEVICE or DEVICE:PATH, separated by spaces (names alone also by commas), for a folder for each"),
+    options: {
+      local: text("local", "l", "port", "The port to listen on here, on 127.0.0.1 only (default: 4918)"),
+      all: toggle("all", "a", "A folder for each paired device that lets this one use its files, its home unless named DEVICE:PATH"),
+    },
+  }, act(async ({ folders, options }) => {
     const { mount } = await import("./commands/mount.js");
-    process.exitCode = await mount(folder, options);
-  })).pipe(describe("Use a folder on a paired device as a drive here: a WebDAV server on 127.0.0.1, behind a password, for Finder, Explorer and Linux file managers", [
+    process.exitCode = await mount(folders, options);
+  })).pipe(describe("Use a folder on a paired device, or on each, as a drive here: a WebDAV server on 127.0.0.1, behind a password, for Finder, Explorer and Linux file managers", [
       "Serves the folder until Ctrl-C, on 127.0.0.1 only. stdout gets the drive's URL, a password made for",
       "this mount (any user name goes with it) and how to mount it: Finder > Go > Connect to Server, net use",
       "on Windows (net start webclient first, as administrator, if it says the folder is not valid), dav://",
@@ -779,8 +782,16 @@ export function createCli(): AnyCommand {
       "command's memory. A lost link is reached again. Exit 1 when the first attempt fails, 3 when DEVICE no",
       "longer accepts this device, 4 when it no longer lets it use its files, 130 after Ctrl-C: eject the drive",
       "first.",
+      "",
+      "--all, or several devices (studio nas, studio,nas or studio:~/projects nas), serve one drive with a folder",
+      "for each device, named as it is here: its home, or the PATH named. Each is the drive above, over that",
+      "device's own link and files grant. A device that cannot be reached or refuses is left out, said once on",
+      "stderr with what to run, and asked again; with --all, a device paired or granting files later joins and",
+      "one unpaired leaves. Nothing is saved at the top level, and no device's folder is renamed or deleted. A",
+      "move between two devices is refused (502); a copy is made. Exit 130 after Ctrl-C.",
       "Examples: cns mount studio:~/projects    cns mount studio:/srv/www --local 14918",
-    ].join("\n"), "[options] <device:path>"));
+      "          cns mount --all    cns mount studio:~/projects nas",
+    ].join("\n"), "[options] <device:path> | <device[:path]>... | --all"));
 
   const identity = Command.make("identity", { json: toggle("json", "j", "Print { publicKey, fingerprint, createdAt, path } as JSON") }, act(async (options) => {
     const { ensureIdentity, identityPath } = await import("./identity.js");
