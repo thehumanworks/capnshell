@@ -698,6 +698,22 @@ export interface CopyOptions {
 }
 
 /**
+ * The source at `value` on `from`, as copy takes it: its absolute path and what it is. Refused
+ * when nothing is there, and but for a link that `links` skips, when it is a directory without
+ * `recursive` or is not a regular file.
+ */
+export async function copySource(from: Side, value: string, { recursive, links }: Pick<CopyOptions, "recursive" | "links"> = {}): Promise<{ source: string; described: Described }> {
+  const source = from.resolve(value);
+  const described = await relinked(() => from.stat(source));
+  if (!described) throw new Error(`${from.prefix}${source}: No such file or directory.`);
+  if (!(described.link && links === "skip")) {
+    if (described.kind === "directory" && !recursive) throw new Error(`${from.prefix}${source} is a directory; copy it with cns cp -r.`);
+    if (described.kind !== "file" && described.kind !== "directory") throw new Error(`${from.prefix}${source} is not a regular file.`);
+  }
+  return { source, described };
+}
+
+/**
  * Copy `sourceValue` on `from` to `targetValue` on `to`, with scp's rules: a destination that
  * is a directory, or ends with /, receives the source under its own name, unless
  * `noTargetDirectory`; a directory needs `recursive`. Returns how many entries were skipped:
@@ -706,17 +722,13 @@ export interface CopyOptions {
  * could send.
  */
 export async function copy(from: Side, sourceValue: string, to: Side, targetValue: string, options: CopyOptions = {}): Promise<number> {
-  const source = from.resolve(sourceValue);
-  const described = await relinked(() => from.stat(source));
-  if (!described) throw new Error(`${from.prefix}${source}: No such file or directory.`);
+  const { source, described } = await copySource(from, sourceValue, options);
   let skips = 0;
   const skip = (entry: string, reason: string) => { skips++; options.skipped?.(`${from.prefix}${entry}`, reason); };
   if (described.link && options.links === "skip") {
     skip(source, LINK_SKIPPED);
     return skips;
   }
-  if (described.kind === "directory" && !options.recursive) throw new Error(`${from.prefix}${source} is a directory; copy it with cns cp -r.`);
-  if (described.kind !== "file" && described.kind !== "directory") throw new Error(`${from.prefix}${source} is not a regular file.`);
   let target = to.resolve(targetValue);
   const existing = await relinked(() => to.stat(target));
   if (!options.noTargetDirectory && (to.directoryIntent(targetValue) || existing?.kind === "directory")) {

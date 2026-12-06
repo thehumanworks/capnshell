@@ -96,6 +96,8 @@ export interface CpFlags extends GlobalFlags {
   recursive?: boolean;
   /** Copy to the destination itself, never into it: a directory there receives a directory's entries */
   noTargetDirectory?: boolean;
+  /** Copy to every paired device at once; the destination is then :PATH, the path on each */
+  all?: boolean;
 }
 
 export interface OpenArgs {

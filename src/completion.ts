@@ -31,7 +31,7 @@ export const MAX_NAME = 255;
 /** What each operand of a command is, by the command's words after cns. A kind ending in ... is every operand from there on. */
 const OPERANDS: Record<string, readonly string[]> = {
   run: ["device"], shell: ["device"], sessions: ["device"], keys: ["device", "session"], screen: ["device", "session"], kill: ["device", "session"],
-  cp: ["copy..."], open: ["copy"], find: ["pattern", "device..."], ui: ["target"], mcp: ["device"], doctor: ["device"], upgrade: ["device"], wake: ["device"], forward: ["device"], proxy: ["device"], mount: ["folder..."],
+  cp: ["copy", "copies"], open: ["copy"], find: ["pattern", "device..."], ui: ["target"], mcp: ["device"], doctor: ["device"], upgrade: ["device"], wake: ["device"], forward: ["device"], proxy: ["device"], mount: ["folder..."],
   "peer remove": ["device"], "peer grant": ["device"], "peer revoke": ["device"], "peer address": ["device"],
 };
 /** What an option's value is, by the option's name. */
@@ -171,11 +171,21 @@ export async function complete(program: AnyCommand, words: readonly string[], lo
       const slash = current.indexOf("/");
       return slash < 0 ? devices() : (await sessionNames(lookups, current.slice(0, slash))).map((name) => `${current.slice(0, slash)}/${name}`);
     }
-    // cns cp's DEVICE:PATH; cns mount's, or a device alone for its home.
-    if (kind === "copy" || kind === "folder") {
+    // cns cp's DEVICE:PATH, its destination's several devices; cns mount's, or a device alone for its home.
+    if (kind === "copy" || kind === "copies" || kind === "folder") {
       let remote: ReturnType<typeof splitRemote>;
       try { remote = splitRemote(current); } catch { return []; }
-      return remote ? await remotePaths(lookups, remote.target, remote.path) : [...kind === "folder" ? devices() : [], ...devices().map((name) => `${name}:`)];
+      // cns cp's destination may be several devices, studio,nas:PATH: the paths offered are the first's.
+      if (remote) {
+        const { target } = remote;
+        const first = kind === "copies" ? target.split(",")[0]! : target;
+        return (await remotePaths(lookups, first, remote.path)).map((candidate) => `${target}${candidate.slice(first.length)}`);
+      }
+      if (kind === "folder") return [...devices(), ...devices().map((name) => `${name}:`)];
+      // And one more device after those named, each a paired device.
+      const named = kind === "copies" ? current.split(",").slice(0, -1) : [];
+      if (!named.every((name) => devices().includes(name))) return [];
+      return devices().filter((name) => !named.includes(name)).map((name) => `${[...named, name].join(",")}:`);
     }
     return choices;
   };

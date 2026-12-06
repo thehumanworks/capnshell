@@ -8,7 +8,7 @@ export class Cns {
   readonly run: Run;
   /** Open an interactive terminal (PTY) on a paired device, or start a named session */
   readonly shell: Shell;
-  /** Copy files or directories between this device and a paired device, or between two paired devices */
+  /** Copy files or directories between this device and a paired device, between two paired devices, or from here to several */
   readonly cp: Cp;
   /** Open a file on a paired device with this device's default app, from a private copy here */
   readonly open: Open;
@@ -203,7 +203,7 @@ export class Shell {
   }
 }
 
-/** Copy files or directories between this device and a paired device, or between two paired devices */
+/** Copy files or directories between this device and a paired device, between two paired devices, or from here to several */
 export class Cp {
   private runner: CliRunner;
 
@@ -226,6 +226,7 @@ export class Cp {
     if (flags.noWake) { result.push("--no-wake"); }
     if (flags.recursive) { result.push("--recursive"); }
     if (flags.noTargetDirectory) { result.push("--no-target-directory"); }
+    if (flags.all) { result.push("--all"); }
     return result;
   }
 }

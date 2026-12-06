@@ -51,6 +51,11 @@ export function createCli(): AnyCommand {
       const { secretEnv } = await import("./commands/secret-cli.js");
       config = { ...config, env: await secretEnv(config.secrets) };
     }
+    if (config.role === "cp") {
+      const { copyToDevices, runCopy } = await import("./commands/copy-cli.js");
+      process.exitCode = await (config.fleet ? copyToDevices : runCopy)(config);
+      return;
+    }
     if (config.fleet) {
       const { runOnDevices } = await import("./commands/multi-run.js");
       process.exitCode = await runOnDevices(config);
@@ -66,11 +71,6 @@ export function createCli(): AnyCommand {
       void NO_SESSIONS;
       // The device does not let this one start sessions: a terminal that ends with the connection is what remains.
       process.stderr.write(`[cns: ${config.expect.name} does not let this device start sessions; opening a terminal that ends with the connection]\n`);
-    }
-    if (config.role === "cp") {
-      const { runCopy } = await import("./commands/copy-cli.js");
-      process.exitCode = await runCopy(config);
-      return;
     }
     const { startPeer } = await import("./commands/peer.js");
     await startPeer(config);
