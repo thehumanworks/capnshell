@@ -871,8 +871,9 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
       }
       const peers = await choosePeers(link, target, args.peers === "all" ? undefined : args.peers, "run on");
       total = peers.length;
-      // Each peer runs it within its own time, AT_ONCE at a time, so a slow one holds up none of the others.
-      const outcomes = await atOnce(peers, async ({ name, away }): Promise<{ device: string; result: RunResult } | Failed> => {
+      // Each peer runs it within its own time, AT_ONCE at a time, so a slow one holds up none of the others,
+      // and its output is shortened as soon as it comes, so a call never holds each one's whole output.
+      const outcomes = await atOnce(peers, async ({ name, away }): Promise<ReturnType<typeof ran> | Failed> => {
         try {
           if (away) return { device: name, state: "unreachable", reason: away };
           let peerId: string;
@@ -881,13 +882,13 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
             peerId = await link.peer(name);
             await link.controller.info(peerId);
           } catch (error) { return failure(name, error, "unreachable") as Failed; }
-          try { return { device: name, result: await run(peerId) }; }
+          try { return ran(name, await run(peerId), timeoutMs); }
           catch (error) { return failure(name, error, "failed") as Failed; }
         } finally { done++; }
       }, ctx.mcpReq.signal);
-      const results = outcomes.flatMap((outcome) => "result" in outcome ? [ran(outcome.device, outcome.result, timeoutMs)] : []);
+      const results = outcomes.flatMap((outcome) => "structured" in outcome ? [outcome] : []);
       // Devices chose much of each note: every character shows as itself.
-      const notes = outcomes.flatMap((outcome) => "result" in outcome ? [] : [strictlyPrintable(failedNote(target, outcome))]);
+      const notes = outcomes.flatMap((outcome) => "structured" in outcome ? [] : [strictlyPrintable(failedNote(target, outcome))]);
       const names = results.map((result) => strictlyPrintable(result.structured.peer));
       const lines = [`[Ran on ${results.length} of ${peers.length} ${peers.length === 1 ? "peer" : "peers"}${names.length ? `: ${names.join(", ")}` : ""}]`];
       results.forEach((result, index) => lines.push(`=== ${names[index]} ===`, result.text));
