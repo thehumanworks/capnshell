@@ -8,6 +8,7 @@ import {
   type DaemonConfig, type ExpectedPeer, type McpConfig, type PeerConfig, type PeerRole, type SessionsEverywhereConfig,
 } from "./options.js";
 import { getPeer, resolvePeer } from "./peers.js";
+import { quote } from "./completion.js";
 import { looksLikeOneOffCode } from "./one-off.js";
 import type { CodeRunConfig } from "./commands/one-off-cli.js";
 import { MAX_SCREEN_HISTORY, MAX_TIMEOUT_MS, sessionNameSchema } from "./shell.js";
@@ -129,7 +130,7 @@ function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerC
 const NAMED_SESSIONS = "Named sessions run on the device in processes of their own: they survive this command, reconnects\nand restarts of its daemon, and end when they are killed, their program exits, --timeout passes or\nthe device reboots (on Windows, also when its daemon stops). A session whose program has ended\nkeeps its final screen for an hour, or until a new session needs its place. Start one with\ncns shell DEVICE --name NAME.";
 const RUN_HELP = "Everything after -- is the command, in the remote shell's syntax. Several words are joined\nwith spaces, as ssh does; quote what your local shell would otherwise expand, such as $HOME,\nglobs, pipes and ;. One quoted string reaches the remote shell unchanged.\n--secret NAME sets a mesh secret this device reads as the command's variable NAME; MESH:NAME says\nwhich mesh when two hold the name. The value crosses the encrypted link beside the command, never\nin it, and the device needs cns 2.0.0 or later. See cns secret --help.\nWith several devices, studio,nas or --all for every paired device, the command runs on each at\nonce, 8 at a time, each within what it grants this one. Each line of output starts with its device's\nname, on the stream it came from; then a line per device on stderr says how it ended: exited N,\nrefused, unreachable or failed. Exit 0 when the command exited 0 on every device, else 1. Input is\nnot forwarded: each command's stdin is closed, as with -n.\n--when-online and --at hand the command to this device's daemon (cns up) and return at once with\nits ID: the daemon runs it once its link to the device is up, and not before --at, as the device's\ngrants are then. --at takes HH:MM, the next time this clock shows it, or YYYY-MM-DDTHH:MM, local\ntime. cns queue lists queued commands and how each ended, with the last 64 KiB of its output;\ncns queue cancel ID cancels one. --secret and piped input do not go with them: nothing secret is\nkept on disk.\nExamples: cns run studio -- git status    cns run studio -- ls -la /tmp\n          cns run studio -- 'cd /srv && make'    cns run studio -- 'printf \"hello\\n\"'\n          cns run studio --secret home:DEPLOY_KEY -- './deploy.sh'\n          cns run studio,nas -- uptime    cns run --all -- 'cns --version'\n          cns run studio -n --when-online -- 'make test'    cns run nas -n --at 02:00 -- './backup.sh'";
 const SHELL_HELP = "Without a command, starts the remote user's login shell (PowerShell on Windows). At a terminal it\nruns in a session of its own, shell-1, shell-2 and so on, which survives disconnects and ends with the\nshell or when this terminal closes; Ctrl-] detaches and leaves it running for --attach NAME.\nIt is shown as ssh shows a shell: its lines scroll into this terminal's own scrollback, and\nevery key but the detach key goes to the session; --key none sends that one too. CNS_KEY sets\nthe key for cns shell and cns ui alike. As over ssh, clear on the device also clears this\nterminal's scrollback. If cns is killed outright (kill -9) while a full-screen program has the\nterminal, run reset to get the terminal back.\n--kitty-keys passes the kitty keyboard protocol on, for programs that ask for it, such as\nClaude Code and Neovim: they then see Shift+Enter, Ctrl+Enter and the like as their own keys.\nIt needs a terminal that speaks the protocol (kitty, Ghostty, foot, Alacritty, iTerm2, Warp,\nWindows Terminal, Rex; not Apple Terminal) and cns 1.10.0 or later on the device; without\neither it changes nothing and says so. The detach key keeps working. A terminal attached to the\nsame session without it, or cns ui, types plain keys there: Shift+Enter is Enter from that one.\nAfter kill -9 the terminal may type codes such as 9;5u: run reset.\nOtherwise everything after -- is the command, in the remote shell's syntax; several words are\njoined with spaces, as ssh does. A local terminal is switched to raw mode, so keys such as\nCtrl-C go to the remote program. Piped input is forwarded verbatim; send \\x04 yourself for Ctrl-D.\n--screen prints what the terminal shows, like tmux capture-pane; combine it with --timeout to\nsnapshot a program that keeps running.\n--name starts a session that outlives this command; --timeout then limits its lifetime.\n-d --session NAME types the command into the session NAME and returns. The session is a login\nshell that keeps running on the device: the first -d starts it, and each later one types another\ncommand into the same shell, so its directory and variables carry over. A program still running\nthere receives what is typed. Read the result with cns screen, join with --attach, end it with\ncns kill. --cwd, --timeout, --term and --secret apply when the session starts.\n-d --screen waits for the command to end, prints what the session shows from the line it was typed\non, and exits 0 with the session still running, whatever the command's status; when the shell\nexits, with the shell's status. The device's\ncns 2.1.0 or later says when the command ends; with an older one, or on Windows, it is once nothing\nnew shows for two seconds. A command that waits for input keeps it waiting: Ctrl-C stops waiting.\n--secret NAME sets a mesh secret this device reads as the variable NAME of the program or session\nstarted; MESH:NAME says which mesh when two hold the name. Values cross the encrypted link beside\nthe command, never in it. See cns secret --help.\nExamples: cns shell studio    cns shell studio --cwd /srv/app -- 'claude'    printf 'ls\\nexit\\n' | cns shell studio\n          cns shell studio --screen --timeout 5000 -- 'htop'\n          cns shell studio --name build -- 'make watch'    cns shell studio --attach build\n          cns shell studio -d --session work -- 'cd /srv/app && make'    cns screen studio work\n          cns shell -d -D studio -s work -p -- 'make test'\n          cns shell studio --secret NPM_TOKEN -- 'npm publish'";
-const CP_HELP = "Either path, or both, is on a paired device, written DEVICE:PATH. A relative or ~/ remote path\nstarts at the remote user's home. A destination that is a directory, or ends with /, receives\nthe source under its own name; with -T it is the copy itself, so cns cp -r -T ./site\nstudio:/srv/www fills an existing www. New files keep the source's permission bits. -r copies\na directory; links to files are copied as files, links to directories and special files are\nskipped, and the command then exits 1. Between two paired devices the data passes through\nthis one. Needs the files grant on each paired device.\nEach file is written as .NAME.cns-part beside NAME until it is whole, then replaces NAME,\nkeeping its permission bits. When a link drops, cp tries to reach the device again for up to\n2 minutes, then continues each file from the last part the other side confirmed. If it stops,\nrunning the same cns cp again continues from the .NAME.cns-part, here or on a device whose cns\nhashes and renames files. Two cns cp runs to one file at once are not supported: the file can\nend up holding zeros. Ctrl-C exits 130. Progress shows on a terminal.\nExamples: cns cp ./build.tar.gz studio:/tmp/    cns cp studio:~/notes.txt .\n          cns cp -r ./site studio:/srv/    cns cp -r studio:~/photos nas:~/backup/";
+const CP_HELP = "Either path, or both, is on a paired device, written DEVICE:PATH. A relative or ~/ remote path\nstarts at the remote user's home. A destination that is a directory, or ends with /, receives\nthe source under its own name; with -T it is the copy itself, so cns cp -r -T ./site\nstudio:/srv/www fills an existing www. New files keep the source's permission bits. -r copies\na directory; links to files are copied as files, links to directories and special files are\nskipped, and the command then exits 1. Between two paired devices the data passes through\nthis one. Needs the files grant on each paired device.\nTo copy from here to several devices, name them before the colon, studio,nas:PATH, or give --all\nfor every paired device and write :PATH. Each gets the copy cns cp makes to one, 8 at a time.\nThen a line for each says what it got, or why not and what to run, and a last line gives the\ncns cp for those that did not get it. Exit 0 when every device got all of it, else 1.\nEach file is written as .NAME.cns-part beside NAME until it is whole, then replaces NAME,\nkeeping its permission bits. When a link drops, cp tries to reach the device again for up to\n2 minutes, then continues each file from the last part the other side confirmed. If it stops,\nrunning the same cns cp again continues from the .NAME.cns-part, here or on a device whose cns\nhashes and renames files. Two cns cp runs to one file at once are not supported: the file can\nend up holding zeros. Ctrl-C exits 130. Progress shows on a terminal.\nExamples: cns cp ./build.tar.gz studio:/tmp/    cns cp studio:~/notes.txt .\n          cns cp -r ./site studio:/srv/    cns cp -r studio:~/photos nas:~/backup/\n          cns cp ./setup.sh studio,nas,pi:~/bin/    cns cp -r --all ./dotfiles :";
 const OPEN_HELP = "A relative or ~/ PATH starts at the remote user's home. The file is copied, with the files grant\ncns cp uses, into a new private folder in this device's temporary directory, and opened with the\napp this device opens such files with: open on macOS, xdg-open (or gio) on Linux, wslview or\nWindows PowerShell's Invoke-Item in WSL and on Windows. The copy's path is printed, and the first\ncns open a day later removes it. Only these types open, as their apps show them rather than run\nthem; for any other file, copy it with cns cp and open it yourself:\n  .pdf .txt .md .log .json .png .jpg .jpeg .gif .webp .bmp .tif .tiff .heic .heif .avif\n  .mp3 .m4a .aac .wav .flac .ogg .opus .mp4 .m4v .mov .mkv .webm .avi\nExamples: cns open studio:~/report.pdf    cns open nas:/srv/photos/cat.jpg";
 const SESSIONS_HELP = "Without a device, each paired device that lets this one list its sessions is asked at once, through\nthe local daemon's link when it has one. Devices that do not, or do not answer within 10 seconds,\nare named on stderr. Exit 0 when every device asked answered, 1 when one did not.\n--json then prints one entry per device: { device, state, sessions | reason }, where state is\nlisted, not-granted, refused or unreachable.";
 const KEYS_HELP = `Each argument is a tmux-style key name or literal text, up to ${MAX_KEYS} arguments:\n  Enter Tab BTab Escape Space BSpace Up Down Left Right Home End PageUp PageDown\n  Insert Delete F1-F12, and C-, M- or S- prefixes, such as C-c, M-x, C-Left or S-Tab.\nArguments that are not key names are typed as they are. Put -- before text starting with -.\nExamples: cns keys studio build 'make test' Enter    cns keys studio build C-c\n          cns keys studio build -- -n Enter`;
@@ -295,23 +296,34 @@ export function peerCommands(
         noWake: noWakeFlag,
         recursive: toggle("recursive", "r", "Copy directories and everything in them"),
         noTargetDirectory: toggle("no-target-directory", "T", "Copy to the destination itself, never into it: a directory there receives a directory's entries"),
+        all: toggle("all", "a", "Copy to every paired device at once; the destination is then :PATH, the path on each"),
       },
-    }, act(({ source, destination, options: { recursive, noTargetDirectory, ...options } }) => {
+    }, act(({ source, destination, options: { recursive, noTargetDirectory, all, ...options } }) => {
       const from = splitRemote(source);
-      const to = splitRemote(destination);
+      // --all leaves the devices out of DEVICE:PATH, as cns run --all leaves out DEVICE.
+      if (all && !destination.startsWith(":")) throw new Error("With --all, write the destination as :PATH, the path on each device, as in cns cp --all ./setup.sh :bin/.");
+      if (!all && destination.startsWith(":")) throw new Error(`Name the paired device before the colon: DEVICE${destination}; or give --all to copy to every paired device.`);
+      const to = all ? { target: "", path: destination.slice(1) } : splitRemote(destination);
       if (!from && !to) throw new Error("cp needs a path on a paired device, written DEVICE:PATH.");
       if ((!from && !source) || (!to && !destination)) throw new Error("cp needs a local path.");
+      if (from?.target.includes(",")) throw new Error("cp copies from one device: cns cp DEVICE:PATH DESTINATION, once for each device.");
       const copy: CopyRequest = {
         source: from ? { device: from.target, path: from.path } : { path: source },
         destination: to ? { device: to.target, path: to.path } : { path: destination },
         recursive: recursive === true,
         ...noTargetDirectory ? { noTargetDirectory: true } : {},
       };
+      // To several devices: the same copy to each, from this device only, as through this one each would read the source again.
+      if (to && (all || to.target.includes(","))) {
+        if (from) throw new Error(viaHere(from, source, destination, { recursive, noTargetDirectory, all }));
+        const fleet = fleetOf(all ? undefined : to.target, "cns cp ./setup.sh studio,nas:bin/", "copy to");
+        return run({ ...resolveOptions("cp", options, fleet[0]!.name), copy: { ...copy, destination: { path: to.path } }, fleet });
+      }
       // The command connects to the source device when there is one, else to the destination.
       const config = resolveOptions("cp", options, (from ?? to)!.target);
       if (from && to && to.target !== from.target) return run({ ...config, copy, copyTo: resolvePeer(to.target) });
       return run({ ...config, copy });
-    })).pipe(describe("Copy files or directories between this device and a paired device, or between two paired devices", CP_HELP, "[options] <source> <destination>")),
+    })).pipe(describe("Copy files or directories between this device and a paired device, between two paired devices, or from here to several", CP_HELP, "[options] <source> <destination>")),
     Command.make("open", { file: operand("file", "The file, written DEVICE:PATH") }, act(({ file }) => {
       const remote = splitRemote(file);
       if (!remote) throw new Error("open opens a file on a paired device: cns open DEVICE:PATH, such as cns open studio:~/report.pdf.");
@@ -353,11 +365,36 @@ export function peerCommands(
  */
 function runFleet(name: string | undefined, secrets: boolean): ExpectedPeer[] | undefined {
   if (name !== undefined && !name.includes(",")) return undefined;
-  const names = name?.split(",") ?? [];
-  if (names.includes("")) throw new Error("Separate the devices' names with commas alone: cns run studio,nas -- command.");
   if (name === undefined && secrets) throw new Error("--secret gives its values to each device: name them, as in cns run studio,nas --secret NAME -- command, rather than --all.");
-  const devices = severalDevices(names);
-  if (!devices.length) throw new Error("No paired devices to run on. Pair with one first: cns pair.");
+  return fleetOf(name, "cns run studio,nas -- command", "run on");
+}
+
+/**
+ * Why cns cp does not copy `source`, on a paired device, to several devices, and the two cns cp
+ * that do it through this one, quoted for this device's shell: here under the source's own name
+ * (its device's name when the path does not end in one, as a home or a drive's root), then from here as asked.
+ */
+function viaHere(from: { target: string; path: string }, source: string, destination: string, flags: { recursive?: boolean; noTargetDirectory?: boolean; all?: boolean }): string {
+  const shell = process.platform === "win32" ? "pwsh" : "bash";
+  // The last part names the copy here, unless it is no folder's own name: ., .., ~ or a drive's root such as C:.
+  const last = from.path.split(/[\\/]/).filter(Boolean).at(-1);
+  const name = last === undefined || /^(\.\.?|~|[A-Za-z]:)$/.test(last) ? undefined : last;
+  const here = `./${name ?? from.target}`;
+  const r = flags.recursive ? " -r" : "";
+  const first = name ? `cns cp${r} ${quote(shell, source)} .` : `cns cp${r} -T ${quote(shell, source)} ${quote(shell, here)}`;
+  const then = `cns cp${r}${flags.noTargetDirectory ? " -T" : ""}${flags.all ? " --all" : ""} ${quote(shell, here)} ${quote(shell, destination)}`;
+  return `cp copies to several devices only from this device. Copy the source here first, then from here:\n  ${first}\n  ${then}`;
+}
+
+/**
+ * The devices `names` lists, DEVICE,DEVICE, or with none (--all) every paired device, for a command
+ * that reaches several; `example` shows how to list them, and `reach` what the command does to them.
+ */
+function fleetOf(names: string | undefined, example: string, reach: string): ExpectedPeer[] {
+  const listed = names?.split(",") ?? [];
+  if (listed.includes("")) throw new Error(`Separate the devices' names with commas alone: ${example}.`);
+  const devices = severalDevices(listed);
+  if (!devices.length) throw new Error(`No paired devices to ${reach}. Pair with one first: cns pair.`);
   return devices;
 }
 

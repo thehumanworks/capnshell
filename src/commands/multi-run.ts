@@ -78,7 +78,7 @@ class DeviceSink extends RpcTarget implements ExecSink {
 }
 
 /** A refusal, with the command that allows it, or else `otherwise`: a closed connection is no refusal. */
-export function failure(device: string, error: unknown, otherwise: "unreachable" | "failed"): Outcome {
+export function failure(device: string, error: unknown, otherwise: "unreachable" | "failed"): Exclude<Outcome, { state: "exited" }> {
   const message = errorMessage(error);
   if (authExitCode(error) !== 1) return { device, state: "refused", reason: explainDenial(message, device) };
   return { device, state: otherwise, reason: message };

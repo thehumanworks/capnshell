@@ -1,11 +1,16 @@
 import { authExitCode } from "../auth.js";
+import { quote } from "../completion.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import type { PeerConfig } from "../options.js";
 import { secureReady } from "../secure.js";
 import { connectDevice } from "./connect-device.js";
 import { describeVersion } from "../version.js";
 import { explainDenial } from "../peers.js";
-import { continuesCopies, copy, LinkGone, localSide, relinkingSide, size, type CopyProgress, type Linked, type RelinkingSide, type Side } from "./copy.js";
+import {
+  continuesCopies, copy, copySource, LinkGone, localSide, PARALLEL_FILES, relinkingSide, size,
+  type CopyProgress, type CopyRequest, type Linked, type RelinkingSide, type Side,
+} from "./copy.js";
+import { AT_ONCE, atOnce, failure, summaryLine, type Outcome } from "./multi-run.js";
 import { openOrWake } from "./wake.js";
 
 export { size };
@@ -139,18 +144,12 @@ export async function runCopy(config: PeerConfig): Promise<number> {
     opened.set(device, side);
     if (!continuesCopies(side.info)) {
       continues = false;
-      say(`${device} runs ${describeVersion(side.info.version)}, which cannot continue a partial copy, so if this copy stops, running it again starts over; update cns there to continue copies`);
+      say(cannotContinue(device, side));
     }
     return side;
   };
   const parts = new Set<string>();
-  // Ctrl-C ends the copy where it is, with what to run to continue it.
-  const interrupt = () => {
-    meter?.clear();
-    const next = kept(parts, continues);
-    process.stderr.write(`cns: stopped${next ? `; ${next}` : ""}\n`);
-    process.exit(130);
-  };
+  const interrupt = () => stopped(meter, parts, continues);
   process.once("SIGINT", interrupt);
   try {
     const from = await sideOf(source.device);
@@ -178,6 +177,123 @@ export async function runCopy(config: PeerConfig): Promise<number> {
     process.off("SIGINT", interrupt);
     for (const side of opened.values()) side.close();
   }
+}
+
+/** What cns cp says of a device whose cns cannot continue a partial copy (continuesCopies). */
+const cannotContinue = (device: string, side: RelinkingSide) =>
+  `${device} runs ${describeVersion(side.info.version)}, which cannot continue a partial copy, so if this copy stops, running it again starts over; update cns there to continue copies`;
+
+/** Ctrl-C ends the copy where it is, with what to run to continue it, and exits 130. */
+function stopped(meter: Meter | undefined, parts: ReadonlySet<string>, continues: boolean): never {
+  meter?.clear();
+  const next = kept(parts, continues);
+  process.stderr.write(`cns: stopped${next ? `; ${next}` : ""}\n`);
+  process.exit(130);
+}
+
+/** What became of the copy to one of several devices: copied, or as cns run on several devices says of one it did not finish on. */
+export type DeviceCopy = Exclude<Outcome, { state: "exited" }>
+  | { device: string; state: "copied"; target: string; files: number; bytes: number; skipped: number };
+
+/** Why the copy to one of several devices failed once it was reached, and what to run. */
+export function copyFailure(device: string, error: unknown): DeviceCopy {
+  // A cns from before a call cp makes, such as writeFileAt.
+  if (/^'\w+' is not a function/.test(errorMessage(error))) return { device, state: "failed", reason: `${device} runs a cns too old to copy files to. Run cns upgrade ${device}.` };
+  return failure(device, error, "failed");
+}
+
+/** The line that says what a device got, or why it got nothing and what to run. */
+export function deviceCopyLine(outcome: DeviceCopy): string {
+  if (outcome.state !== "copied") return summaryLine(outcome);
+  const { device, target, files, bytes, skipped } = outcome;
+  // The device chose the path: each character shows as itself.
+  return strictlyPrintable(`cns: ${device}: copied ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}, to ${target}${skipped ? `; ${skipped} skipped` : ""}`);
+}
+
+/** The last line: how many devices have the copy, and the cns cp that copies to the others. */
+export function copiesLine(outcomes: readonly DeviceCopy[], request: CopyRequest, shell: "bash" | "pwsh" = process.platform === "win32" ? "pwsh" : "bash"): string {
+  const rest = outcomes.filter((outcome) => outcome.state !== "copied").map((outcome) => outcome.device);
+  const copied = `cns: copied to ${outcomes.length - rest.length} of ${outcomes.length} device${outcomes.length === 1 ? "" : "s"}`;
+  if (!rest.length) return copied;
+  const options = `${request.recursive ? " -r" : ""}${request.noTargetDirectory ? " -T" : ""}`;
+  const again = `cns cp${options} ${quote(shell, request.source.path)} ${quote(shell, `${rest.join(",")}:${request.destination.path}`)}`;
+  return strictlyPrintable(`${copied}; to try ${rest.join(", ")} again: ${again}`);
+}
+
+/**
+ * `cns cp SOURCE DEVICE,DEVICE:PATH` and `cns cp --all SOURCE :PATH`: from this device to each of
+ * `config.fleet`, the copy cns cp makes to one, AT_ONCE devices at a time, each over its own link
+ * and within the files grant it gives this one. Once all are done, a line for each device says
+ * what it got, or why not and what to run, in the order named, and a last line sums up. Returns
+ * the exit status: 0 when every device got the whole copy, else 1; Ctrl-C exits 130.
+ */
+export async function copyToDevices(config: PeerConfig): Promise<number> {
+  const request = config.copy!;
+  const { source, destination, recursive, noTargetDirectory } = request;
+  const devices = config.fleet!;
+  const from = localSide();
+  // What is wrong with the source is wrong for every device: said once, before any is reached.
+  await copySource(from, source.path, { recursive });
+  await secureReady();
+  const meter = meterFor(process.stderr);
+  const say = (message: string) => meter ? meter.note(`cns: ${message}`) : process.stderr.write(`cns: ${message}\n`);
+  // An entry of the source skipped on each device is said once.
+  const said = new Set<string>();
+  const skipped = (entry: string, reason: string) => {
+    const message = `skipped ${strictlyPrintable(entry)}: ${reason}`;
+    if (!said.has(message)) say(message);
+    said.add(message);
+  };
+  // One line for all devices, without a total, which depends on the devices that answer.
+  const progress: CopyProgress | undefined = meter && { total() {}, moved: (bytes) => meter.moved(bytes), kept: (bytes) => meter.kept(bytes) };
+  // All devices together copy as many files at once as one device does, and so take no more memory or open files.
+  const parallel = Math.max(1, Math.floor(PARALLEL_FILES / Math.min(AT_ONCE, devices.length)));
+  const parts = new Set<string>();
+  let continues = true;
+  const interrupt = () => stopped(meter, parts, continues);
+  process.once("SIGINT", interrupt);
+  let outcomes: DeviceCopy[];
+  try {
+    outcomes = await atOnce(devices, async (device): Promise<DeviceCopy> => {
+      const { name } = device;
+      // As with cns run on several devices, a device that does not answer is not woken.
+      let to: RelinkingSide;
+      try {
+        to = await relinkingSide(name, async (signal): Promise<Linked> => {
+          const { remote, info, lost, close } = await connectDevice(device, signal);
+          return { files: remote, info, lost, close };
+        }, { retryMs: RETRY_MS, say, final: lasting, hint: () => continuesCopies(to.info) ? "Copying to it again continues from the partial copy." : "Copying to it again starts over." });
+      } catch (error) {
+        return failure(name, error, "unreachable");
+      }
+      try {
+        if (!continuesCopies(to.info)) {
+          continues = false;
+          say(cannotContinue(name, to));
+        }
+        let target = "";
+        let files = 0;
+        let bytes = 0;
+        const skips = await copy(from, source.path, to, destination.path, {
+          recursive, noTargetDirectory, progress, parts, parallel, skipped,
+          note: (message) => say(strictlyPrintable(message)),
+          into: (at) => { target = at; },
+          copied: (_source, _target, size) => { files++; bytes += size; },
+        });
+        return { device: name, state: "copied", target, files, bytes, skipped: skips };
+      } catch (error) {
+        return copyFailure(name, error);
+      } finally {
+        to.close();
+      }
+    });
+  } finally {
+    process.off("SIGINT", interrupt);
+  }
+  meter?.end();
+  for (const outcome of outcomes) process.stderr.write(`${deviceCopyLine(outcome)}\n`);
+  process.stderr.write(`${copiesLine(outcomes, request)}\n`);
+  return outcomes.every((outcome) => outcome.state === "copied" && !outcome.skipped) ? 0 : 1;
 }
 
 /**

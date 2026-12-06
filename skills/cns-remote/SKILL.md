@@ -96,6 +96,8 @@ cns cp studio:logs/app.log ./app.log      # relative or ~/ remote paths start at
 cns cp -r ./site studio:/srv/
 cns cp -r studio:~/photos nas:~/backup/   # device to device, through this one
 cns cp -r -T ./site studio:/srv/www       # into www itself, never www/site
+cns cp ./setup.sh studio,nas,pi:~/bin/    # from here to several devices at once
+cns cp -r --all ./dotfiles :~/            # to every paired device: the destination is :PATH
 ```
 
 `cp` needs the `files` grant on each device it uses. A destination that is a directory, or
@@ -123,6 +125,11 @@ place, and a directory there is refused.
   files are written in place and a copy that stops starts over. A copy from one to here that
   stops leaves its `.NAME.cns-part`, which the next run copies over from the start.
 - Progress shows only when stderr is a terminal, so piped output holds no progress lines.
+- To several devices, each gets the copy `cns cp` makes to one, up to 8 at once. stderr then has
+  one line per device: `cns: DEVICE: copied N files, SIZE, to PATH`, or `refused: ...` with the
+  grant to ask for, `unreachable: ...` or `failed: ...`, and a last line with the `cns cp` for the
+  devices that did not get it. Run that one, not the whole command again. Exit 0 only when every
+  device got all of it. The source must be on this device: copy one from a device here first.
 
 When you do not know which device or folder holds a file:
 

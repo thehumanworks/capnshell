@@ -75,7 +75,7 @@ test("commands and options come from the program, without hidden ones", async ()
   assert.ok(!top.includes("__complete"));
   assert.deepEqual(await at(["s"]), ["screen", "secret", "serve", "sessions", "shell", "skills", "status", "stop"]);
   assert.deepEqual(await at(["peer", "re"]), ["remove", "revoke"]);
-  assert.deepEqual(await at(["cp", "-"]), ["--help", "--no-target-directory", "--no-wake", "--recursive"]);
+  assert.deepEqual(await at(["cp", "-"]), ["--all", "--help", "--no-target-directory", "--no-wake", "--recursive"]);
   assert.deepEqual(await at(["forward", "-"]), ["--device", "--help", "--json", "--keep", "--list", "--local", "--no-wake", "--state", "--stop"]);
   for (const command of ["run", "shell"]) assert.ok((await at([command, "--no"])).includes("--no-wake"), command);
   assert.deepEqual(await at(["-"]), ["--help", "--token-file", "--usage-spec", "--version"]);
@@ -146,6 +146,22 @@ test("cns cp completes DEVICE: and then the device's paths, one directory at a t
   assert.deepEqual(await at(["cp", "studio:My Docs/"]), ["studio:My Docs/report.txt"]);
   assert.deepEqual(await at(["cp", "notes.txt", "studio:/srv/ap"]), ["studio:/srv/app/", "studio:/srv/apt.log"]);
   assert.deepEqual(await at(["cp", "studio:/nowhere/"]), []);
+});
+
+test("cns cp completes several devices, studio,nas:, and then the first one's paths", async () => {
+  assert.deepEqual(await at(["cp", "./setup.sh", "studio,"]), ["studio,nas:", "studio,stash:"]);
+  assert.deepEqual(await at(["cp", "./setup.sh", "studio,n"]), ["studio,nas:"]);
+  assert.deepEqual(await at(["cp", "./setup.sh", "nas,studio,"]), ["nas,studio,stash:"]);
+  assert.deepEqual(await at(["cp", "./setup.sh", "studio,nas:~/My"]), ["studio,nas:~/My Docs/"]);
+  assert.deepEqual(await at(["cp", "./setup.sh", "studio,nas:/srv/ap"]), ["studio,nas:/srv/app/", "studio,nas:/srv/apt.log"]);
+  // A local path with a comma, or a name that is not a paired device, is left to the shell.
+  assert.deepEqual(await at(["cp", "./a,"]), []);
+  assert.deepEqual(await at(["cp", "notes,"]), []);
+  // The source, and cns open, take one device.
+  assert.deepEqual(await at(["cp", "studio,"]), []);
+  assert.deepEqual(await at(["cp", "-r", "studio,nas:~/My"]), []);
+  assert.deepEqual(await at(["open", "studio,"]), []);
+  assert.deepEqual(await at(["open", "studio,nas:~/My"]), []);
 });
 
 test("cns open completes one DEVICE:PATH, as cns cp does", async () => {
