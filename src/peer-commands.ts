@@ -8,6 +8,7 @@ import {
   type DaemonConfig, type ExpectedPeer, type McpConfig, type PeerConfig, type PeerRole, type SessionsEverywhereConfig,
 } from "./options.js";
 import { getPeer, resolvePeer } from "./peers.js";
+import { quote } from "./completion.js";
 import { looksLikeOneOffCode } from "./one-off.js";
 import type { CodeRunConfig } from "./commands/one-off-cli.js";
 import { MAX_SCREEN_HISTORY, MAX_TIMEOUT_MS, sessionNameSchema } from "./shell.js";
@@ -301,6 +302,7 @@ export function peerCommands(
       const from = splitRemote(source);
       // --all leaves the devices out of DEVICE:PATH, as cns run --all leaves out DEVICE.
       if (all && !destination.startsWith(":")) throw new Error("With --all, write the destination as :PATH, the path on each device, as in cns cp --all ./setup.sh :bin/.");
+      if (!all && destination.startsWith(":")) throw new Error(`Name the paired device before the colon: DEVICE${destination}; or give --all to copy to every paired device.`);
       const to = all ? { target: "", path: destination.slice(1) } : splitRemote(destination);
       if (!from && !to) throw new Error("cp needs a path on a paired device, written DEVICE:PATH.");
       if ((!from && !source) || (!to && !destination)) throw new Error("cp needs a local path.");
@@ -313,7 +315,7 @@ export function peerCommands(
       };
       // To several devices: the same copy to each, from this device only, as through this one each would read the source again.
       if (to && (all || to.target.includes(","))) {
-        if (from) throw new Error(`cp copies to several devices only from this device. Copy the source here first, with cns cp${recursive ? " -r" : ""} ${source} ., then copy it from here.`);
+        if (from) throw new Error(viaHere(from, source, destination, { recursive, noTargetDirectory, all }));
         const fleet = fleetOf(all ? undefined : to.target, "cns cp ./setup.sh studio,nas:bin/", "copy to");
         return run({ ...resolveOptions("cp", options, fleet[0]!.name), copy: { ...copy, destination: { path: to.path } }, fleet });
       }
@@ -365,6 +367,21 @@ function runFleet(name: string | undefined, secrets: boolean): ExpectedPeer[] | 
   if (name !== undefined && !name.includes(",")) return undefined;
   if (name === undefined && secrets) throw new Error("--secret gives its values to each device: name them, as in cns run studio,nas --secret NAME -- command, rather than --all.");
   return fleetOf(name, "cns run studio,nas -- command", "run on");
+}
+
+/**
+ * Why cns cp does not copy `source`, on a paired device, to several devices, and the two cns cp
+ * that do it through this one, quoted for this device's shell: here under the source's own name
+ * (its device's name for a home, whose name is not known here), then from here as asked.
+ */
+function viaHere(from: { target: string; path: string }, source: string, destination: string, flags: { recursive?: boolean; noTargetDirectory?: boolean; all?: boolean }): string {
+  const shell = process.platform === "win32" ? "pwsh" : "bash";
+  const name = from.path.split(/[\\/]/).filter((part) => part && part !== "~" && part !== "." && part !== "..").at(-1);
+  const here = `./${name ?? from.target}`;
+  const r = flags.recursive ? " -r" : "";
+  const first = name ? `cns cp${r} ${quote(shell, source)} .` : `cns cp${r} -T ${quote(shell, source)} ${quote(shell, here)}`;
+  const then = `cns cp${r}${flags.noTargetDirectory ? " -T" : ""}${flags.all ? " --all" : ""} ${quote(shell, here)} ${quote(shell, destination)}`;
+  return `cp copies to several devices only from this device. Copy the source here first, then from here:\n  ${first}\n  ${then}`;
 }
 
 /**

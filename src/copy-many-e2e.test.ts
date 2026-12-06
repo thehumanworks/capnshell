@@ -87,7 +87,7 @@ test("cns cp to several devices copies to each at once, and one that refuses or 
   assert.deepEqual([folder.code, folder.stderr], [1, `${tree} is a directory; copy it with cns cp -r.\n`]);
   // A source on a paired device is not copied to several: copy it here first.
   const remote = await cp(["-r", "studio:dotfiles", "nas,phone:"]);
-  assert.deepEqual([remote.code, remote.stderr], [1, "cp copies to several devices only from this device. Copy the source here first, with cns cp -r studio:dotfiles ., then copy it from here.\n"]);
+  assert.deepEqual([remote.code, remote.stderr], [1, "cp copies to several devices only from this device. Copy the source here first, then from here:\n  cns cp -r studio:dotfiles .\n  cns cp -r ./dotfiles nas,phone:\n"]);
   // A name that is not a paired device copies nothing anywhere.
   await writeFile(script, "changed");
   const misspelt = await cp([script, "studio,nsa:bin/"]);

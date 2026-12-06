@@ -157,7 +157,9 @@ test("cns cp completes several devices, studio,nas:, and then the first one's pa
   // A local path with a comma, or a name that is not a paired device, is left to the shell.
   assert.deepEqual(await at(["cp", "./a,"]), []);
   assert.deepEqual(await at(["cp", "notes,"]), []);
-  // cns open takes one device.
+  // The source, and cns open, take one device.
+  assert.deepEqual(await at(["cp", "studio,"]), []);
+  assert.deepEqual(await at(["cp", "-r", "studio,nas:~/My"]), []);
   assert.deepEqual(await at(["open", "studio,"]), []);
   assert.deepEqual(await at(["open", "studio,nas:~/My"]), []);
 });

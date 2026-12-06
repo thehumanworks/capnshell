@@ -31,7 +31,7 @@ export const MAX_NAME = 255;
 /** What each operand of a command is, by the command's words after cns. A kind ending in ... is every operand from there on. */
 const OPERANDS: Record<string, readonly string[]> = {
   run: ["device"], shell: ["device"], sessions: ["device"], keys: ["device", "session"], screen: ["device", "session"], kill: ["device", "session"],
-  cp: ["copies..."], open: ["copy"], find: ["pattern", "device..."], ui: ["target"], mcp: ["device"], doctor: ["device"], upgrade: ["device"], wake: ["device"], forward: ["device"], proxy: ["device"], mount: ["copy"],
+  cp: ["copy", "copies"], open: ["copy"], find: ["pattern", "device..."], ui: ["target"], mcp: ["device"], doctor: ["device"], upgrade: ["device"], wake: ["device"], forward: ["device"], proxy: ["device"], mount: ["copy"],
   "peer remove": ["device"], "peer grant": ["device"], "peer revoke": ["device"], "peer address": ["device"],
 };
 /** What an option's value is, by the option's name. */
@@ -174,7 +174,7 @@ export async function complete(program: AnyCommand, words: readonly string[], lo
     if (kind === "copy" || kind === "copies") {
       let remote: ReturnType<typeof splitRemote>;
       try { remote = splitRemote(current); } catch { return []; }
-      // cns cp also copies to several devices, studio,nas:PATH: the paths offered are the first's.
+      // cns cp's destination may be several devices, studio,nas:PATH: the paths offered are the first's.
       if (remote) {
         const { target } = remote;
         const first = kind === "copies" ? target.split(",")[0]! : target;
