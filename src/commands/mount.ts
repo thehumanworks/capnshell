@@ -328,8 +328,7 @@ export async function mount(words: readonly string[], options: { local?: string;
       void folder.ended.then((final) => finish(final.code, final.message));
     } else {
       /** The folders as the devices are saved here now: one no longer paired as it was leaves, one paired since joins. */
-      const refresh = () => {
-        const now = wanted(() => {});
+      const refresh = (now = wanted(() => {})) => {
         for (const [name, folder] of folders) {
           if (now.get(name)?.publicKey === folder.publicKey) continue;
           folder.stop();
@@ -345,7 +344,7 @@ export async function mount(words: readonly string[], options: { local?: string;
           folders.set(name, folder);
         }
       };
-      refresh();
+      refresh(devices);
       // Looked at once a second, once a request is let in, so a listing shows the devices as they are paired now.
       const admit = () => {
         if (Date.now() - looked <= 1000) return;
