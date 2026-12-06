@@ -318,8 +318,8 @@ test("a key too short to find in a reply, or that no header can carry, is not se
   assert.equal(api.sent.length, 0);
 });
 
-/** The last release without --broker; CI fetches its tag (test.yml). */
-const OLDER = "v2.39.0";
+/** A release from before --broker, whose tag CI fetches (test.yml). */
+const OLDER = "v2.34.0";
 const olderHeld = holdsCommit(OLDER);
 
 test("cns run DEVICE --broker: the key stays on this device, the command on the other calls the API, and a device without the broker starts nothing", {
@@ -368,7 +368,7 @@ test("cns run DEVICE --broker: the key stays on this device, the command on the 
   assert.match(missing.stderr, /^cns:\/\/home\/NOPE \(--broker openai\) does not resolve: this device holds no secret NOPE in home\..* Nothing was started\.$/m);
   const refused = await devices.cli(laptop, ["run", "old", "--cwd", work, "--broker", route(api.port), "--", "touch started"]);
   assert.equal(refused.code, 1, refused.output);
-  assert.match(refused.stderr, /old runs cns 2\.39\.0, from before --broker, so nothing was started there\. Update cns on old to 2\.40\.0 or later\./);
+  assert.match(refused.stderr, /old runs cns 2\.34\.0, from before --broker, so nothing was started there\. Update cns on old to 2\.40\.0 or later\./);
   assert.equal(existsSync(path.join(work, "started")), false);
   assert.equal(api.sent.length, 1);
 });
