@@ -271,10 +271,10 @@ async function withSession<T>(link: Link, peerId: string, sessionName: string, u
   finally { session[Symbol.dispose](); }
 }
 
-/** What run_command says of a command that ran on `peer`: how it ended, and each of its streams within MAX_RESULT_CHARS. */
-function ran(peer: string, result: RunResult, timeoutMs: number): { text: string; structured: z.infer<typeof ranOutput> } {
-  const stdout = clip(result.stdout);
-  const stderr = clip(result.stderr);
+/** What run_command says of a command that ran on `peer`: how it ended, and each of its streams within `limit` characters. */
+function ran(peer: string, result: RunResult, timeoutMs: number, limit = MAX_RESULT_CHARS): { text: string; structured: z.infer<typeof ranOutput>; clipped: boolean } {
+  const stdout = clip(result.stdout, limit);
+  const stderr = clip(result.stderr, limit);
   const status = result.timedOut ? `Timed out after ${timeoutMs} ms; its processes were killed`
     : result.exitCode !== null ? `Exit code ${result.exitCode}` : `Killed by ${result.signal ?? "a signal"}`;
   const lines = [`${status} (${result.elapsedMs} ms).`];
@@ -288,8 +288,16 @@ function ran(peer: string, result: RunResult, timeoutMs: number): { text: string
       peer, exitCode: result.exitCode, signal: result.signal, timedOut: result.timedOut, elapsedMs: result.elapsedMs,
       stdout: stdout.text, stderr: stderr.text, truncated: result.truncated || stdout.clipped || stderr.clipped,
     },
+    clipped: stdout.clipped || stderr.clipped,
   };
 }
+
+/** The output a run_command result with peers holds from all of them: no more than one peer's can. */
+export const MAX_PEERS_OUTPUT_CHARS = 2 * MAX_RESULT_CHARS;
+/** How long a peer has to answer before its command is sent, so one that does not holds up none of the others. */
+const REACH_MS = 10_000;
+/** How long past its timeoutMs a peer has to say how its command ended, as its link can stop answering. */
+const RUN_GRACE_MS = 5_000;
 
 /** Lines read_file returns when the call does not say. */
 export const DEFAULT_READ_LINES = 2000;
@@ -498,10 +506,10 @@ interface Unlisted { peer: string; reason: string }
 
 const utc = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
-/** `promise`, or an error once `ms` pass. */
-function within<T>(ms: number, promise: Promise<T>): Promise<T> {
+/** `promise`, or an error, saying `why`, once `ms` pass. */
+function within<T>(ms: number, promise: Promise<T>, why = `no answer within ${ms / 1000} seconds`): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${ms / 1000} seconds`)), ms); });
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(why)), ms); });
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
@@ -705,15 +713,28 @@ async function hashOn(call: FileCall, file: string): Promise<{ sha256: string | 
 
 /**
  * The peers `names` names, else every one this server may reach, answering or not: those linked to
- * the local daemon and those paired here, or those a gateway connector was approved for. Each once.
+ * the local daemon and those paired here, or those a gateway connector was approved for. Each once,
+ * as cns run takes a device named twice: `twice` names each that is a peer named before another way.
  */
-async function choosePeers(link: Link, target: McpTarget, names: readonly string[] | undefined, doing: string): Promise<Reachable[]> {
+async function choosePeers(link: Link, target: McpTarget, names: readonly string[] | undefined, doing: string): Promise<{ peers: Reachable[]; twice: string[] }> {
   const known = link.devices ? await link.devices() : undefined;
   const listed: Reachable[] = names?.map((name) => known?.find((device) => device.name === name) ?? { name })
     ?? known ?? (await link.controller.peers()).map((summary) => ({ name: summary.peer?.name ?? summary.id }));
-  const peers = listed.filter((device, index) => listed.findIndex((other) => other.name === device.name) === index);
+  const first = new Map<string, string>();
+  const peers: Reachable[] = [];
+  const twice: string[] = [];
+  for (const device of listed) {
+    // By the peer a name gives, as a name and an ID give the same one; a name that gives none, by itself.
+    const id = device.away ? undefined : await link.peer(device.name).catch(() => undefined);
+    const key = id === undefined ? `name ${device.name}` : `peer ${id}`;
+    const earlier = first.get(key);
+    if (earlier === undefined) {
+      first.set(key, device.name);
+      peers.push(device);
+    } else if (earlier !== device.name) twice.push(`${device.name}: the same peer as ${earlier}, so asked once.`);
+  }
   if (!peers.length) throw new Error(`${target.label} reaches no peers to ${doing}; list_peers shows the peers it reaches.`);
-  return peers;
+  return { peers, twice };
 }
 
 /** The note for a peer a call that asks several could not use: why, and what to run. */
@@ -863,35 +884,58 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
       const timeoutMs = args.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
       // Only a call that names secrets sends the option, so every other call still runs on a peer with an older cns.
       const options = { cwd: args.cwd ?? target.cwd, timeoutMs, ...args.secrets ? { secrets: args.secrets } : {}, ...localEnv(env) };
-      const run = (peerId: string) => link.controller.run(peerId, args.command, options)
-        .catch(async (error: unknown) => { throw await older(error, link, peerId, "secrets for agents", SECRETS_RELEASE); });
+      const tooOld = (error: unknown, peerId: string) => older(error, link, peerId, "secrets for agents", SECRETS_RELEASE);
       if (args.peers === undefined) {
         const peerId = await link.peer(args.peer);
-        return ran(peerId, await run(peerId), timeoutMs);
+        return ran(peerId, await link.controller.run(peerId, args.command, options).catch(async (error: unknown) => { throw await tooOld(error, peerId); }), timeoutMs);
       }
-      const peers = await choosePeers(link, target, args.peers === "all" ? undefined : args.peers, "run on");
+      const { peers, twice } = await choosePeers(link, target, args.peers === "all" ? undefined : args.peers, "run on");
       total = peers.length;
-      // Each peer runs it within its own time, AT_ONCE at a time, so a slow one holds up none of the others,
-      // and its output is shortened as soon as it comes, so a call never holds each one's whole output.
+      // The peers share the output one peer's result can hold. Each one's comes whole, up to the 1 MiB a peer keeps, and is
+      // shortened as it comes, so a call holds at most AT_ONCE peers' whole output at a time.
+      const limit = Math.min(MAX_RESULT_CHARS, Math.floor(MAX_PEERS_OUTPUT_CHARS / (2 * peers.length)));
+      // Each peer is reached, then runs it, within its own time, AT_ONCE at a time, so a slow one holds up none of the others.
+      // Closing the call's link once all are done ends any command still running.
       const outcomes = await atOnce(peers, async ({ name, away }): Promise<ReturnType<typeof ran> | Failed> => {
         try {
           if (away) return { device: name, state: "unreachable", reason: away };
           let peerId: string;
           // Reached first, as find_files reaches each peer, so that one that does not answer is told from a command that failed.
           try {
-            peerId = await link.peer(name);
-            await link.controller.info(peerId);
+            peerId = await within(REACH_MS, (async () => {
+              const id = await link.peer(name);
+              await link.controller.info(id);
+              return id;
+            })());
           } catch (error) { return failure(name, error, "unreachable") as Failed; }
-          try { return ran(name, await run(peerId), timeoutMs); }
-          catch (error) { return failure(name, error, "failed") as Failed; }
+          try {
+            const answer = link.controller.run(peerId, args.command, options);
+            // With timeoutMs 0 the call waits as long as the peer's link answers, which gives up on one that stops within 45 seconds.
+            const result = timeoutMs ? await within(timeoutMs + RUN_GRACE_MS, answer, `no answer ${RUN_GRACE_MS / 1000} seconds after its timeoutMs of ${timeoutMs} ms`) : await answer;
+            return ran(name, result, timeoutMs, limit);
+          } catch (error) {
+            const told = await tooOld(error, peerId);
+            if (told !== error) return { device: name, state: "failed", reason: errorMessage(told) };
+            const outcome = failure(name, error, "failed") as Failed;
+            if (outcome.state !== "failed") return outcome;
+            const reason = /^RPC session was shut down/.test(outcome.reason) ? `lost the connection to ${name}` : outcome.reason;
+            return { ...outcome, reason: `${reason.replace(/[.\s]*$/, ".")} ${target.unreachable?.(name) ?? `Run cns doctor ${name} to see why.`}` };
+          }
         } finally { done++; }
       }, ctx.mcpReq.signal);
       const results = outcomes.flatMap((outcome) => "structured" in outcome ? [outcome] : []);
       // Devices chose much of each note: every character shows as itself.
-      const notes = outcomes.flatMap((outcome) => "structured" in outcome ? [] : [strictlyPrintable(failedNote(target, outcome))]);
+      const notes = [...outcomes.flatMap((outcome) => "structured" in outcome ? [] : [failedNote(target, outcome)]), ...twice].map(strictlyPrintable);
+      if (limit < MAX_RESULT_CHARS && results.some((result) => result.clipped)) {
+        notes.push(`each peer's stdout and stderr were shortened to ${limit} characters, as ${peers.length} peers share the ${MAX_PEERS_OUTPUT_CHARS} one result holds. ` +
+          "Name fewer peers, or redirect the output to a file and read it with read_file.");
+      }
       const names = results.map((result) => strictlyPrintable(result.structured.peer));
       const lines = [`[Ran on ${results.length} of ${peers.length} ${peers.length === 1 ? "peer" : "peers"}${names.length ? `: ${names.join(", ")}` : ""}]`];
-      results.forEach((result, index) => lines.push(`=== ${names[index]} ===`, result.text));
+      results.forEach((result, index) => {
+        lines.push(`=== ${names[index]} ===`, result.text);
+        if (result.structured.timedOut) lines.push("[To let it finish, pass a larger timeoutMs; for work that keeps running, use start_session.]");
+      });
       for (const note of notes) lines.push(`[${note}]`);
       return { text: lines.join("\n"), structured: { results: results.map((result) => result.structured), notes } };
     });
@@ -1109,7 +1153,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     annotations: observing,
   }, async (args, ctx) => invoke(target, ctx, "Searching", async (link) => {
     const pattern = namePattern(args.pattern, FIND_ARGUMENTS);
-    const peers = await choosePeers(link, target, args.peers, "search");
+    const { peers, twice } = await choosePeers(link, target, args.peers, "search");
     // Unless named, a peer that does not let this device use its files, as saved here, is not asked, as cns find does.
     const asked = args.peers ? peers : peers.filter((device) => !device.grants || device.grants.includes("files"));
     const skipped = peers.filter((device) => !asked.includes(device)).map((device) => device.name);
@@ -1126,7 +1170,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     const { matches, over } = newestFirst(searched, FIND_ARGUMENTS);
     // Devices chose much of each note and path: every character shows as itself.
     const notes = [...searched.flatMap((result) => result.state !== "found" ? [failedNote(target, result)] : foundNotes(result, FIND_ARGUMENTS)),
-      ...skipped.length ? [notAsked(skipped)] : []].map(strictlyPrintable);
+      ...skipped.length ? [notAsked(skipped)] : [], ...twice].map(strictlyPrintable);
     if (pattern.named.spent) notes.push(tooComplex(FIND_ARGUMENTS));
     if (over) notes.push(over);
     const answered = searched.flatMap((result) => result.state === "found" ? [result.device] : []);

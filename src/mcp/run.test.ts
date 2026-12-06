@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { Client, InMemoryTransport, type CallToolResult } from "@modelcontextprotocol/client";
@@ -8,7 +9,7 @@ import { connectControl, stopDaemon } from "../commands/daemon.js";
 import { ShellApi, type RunResult } from "../shell.js";
 import { cliEnvironment, cliInvocation, settledLink, testDevices } from "../test-support.js";
 import { CNS_VERSION } from "../version.js";
-import { createMcpServer, MAX_RESULT_CHARS } from "./server.js";
+import { createMcpServer, MAX_PEERS_OUTPUT_CHARS, MAX_RESULT_CHARS } from "./server.js";
 import type { McpTarget, ToolController } from "./target.js";
 
 interface Ran { peer: string; exitCode: number | null; timedOut: boolean; stdout: string; stderr: string; truncated: boolean }
@@ -18,6 +19,7 @@ function ran(result: unknown) {
   return (result as CallToolResult).structuredContent as { results: Ran[]; notes: string[] };
 }
 const byPeer = (results: readonly Ran[]) => [...results].sort((a, b) => a.peer < b.peer ? -1 : 1);
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test("run_command with peers runs the command on each device at once, and names each it did not run on with what to run", { skip: process.platform === "win32", timeout: 180000 }, async (t) => {
   const devices = await testDevices(t, "cns-mcp-run-");
@@ -30,7 +32,8 @@ test("run_command with peers runs the command on each device at once, and names 
   await devices.pair(gone!, laptop!);
   const control = await connectControl(laptop!.state);
   t.after(() => control.close());
-  for (const name of ["studio", "nas", "phone"]) await settledLink(control, name);
+  const studioId = await settledLink(control, "studio");
+  for (const name of ["nas", "phone"]) await settledLink(control, name);
   // gone is paired with laptop, but its daemon has stopped.
   await stopDaemon(gone!.state);
   for (const deadline = Date.now() + 15000; (await control.controller.peers()).some((peer) => peer.peer?.name === "gone");) {
@@ -63,9 +66,14 @@ test("run_command with peers runs the command on each device at once, and names 
   assert.match(text(everywhere), /\n=== nas ===\nExit code 3 \(\d+ ms\)\.\n--- stderr ---\nnas err\n/);
   assert.ok(text(everywhere).endsWith(`\n[${phoneNote}]\n[${goneNote}]`), text(everywhere));
   // Each device ran it under its own grant, and wrote its own audit line.
-  for (const device of [studio!, nas!]) {
-    assert.ok(readAuditLog(path.join(device.dir, "audit.log")).some((entry) => entry.action === "run" && entry.peer === "laptop" && entry.target === command), device.name);
-  }
+  const runs = (device: typeof studio, line: string) => readAuditLog(path.join(device!.dir, "audit.log"))
+    .filter((entry) => entry.action === "run" && entry.peer === "laptop" && entry.target === line && entry.phase === undefined).length;
+  assert.deepEqual([runs(studio, command), runs(nas, command)], [1, 1]);
+
+  // studio named by its name and by its ID now is one device: the command runs there once.
+  const twice = ran(await call({ command, peers: ["studio", studioId] }));
+  assert.deepEqual([twice.results.map((result) => result.peer), twice.notes], [["studio"], [`${studioId}: the same peer as studio, so asked once.`]]);
+  assert.equal(runs(studio, command), 2);
 
   // Named, they run at the same time: each exits 0 only once it sees that the other has started.
   const started = (device: typeof studio) => `'${path.join(device!.dir, "started")}'`;
@@ -97,11 +105,26 @@ test("run_command with peers runs the command on each device at once, and names 
   const both = await call({ command: "true", peer: "studio", peers: ["nas"] });
   assert.equal((both as CallToolResult).isError, true);
   assert.equal(text(both), "Pass peer for one peer, or peers for several, not both.");
+
+  // nas's daemon stops answering mid-command: studio's result comes, and nas is given up on soon after its timeoutMs, not when its link times out.
+  const marker = path.join(nas!.dir, "started-stopped");
+  const daemon = (JSON.parse(readFileSync(nas!.state, "utf8")) as { pid: number }).pid;
+  t.after(() => { try { process.kill(daemon, "SIGCONT"); } catch { /* Gone. */ } });
+  const sent = Date.now();
+  const stopping = call({ command: `touch "$HOME/started-stopped"; sleep 1; basename "$HOME"`, peers: ["studio", "nas"], timeoutMs: 3000 });
+  while (!existsSync(marker)) await pause(20);
+  process.kill(daemon, "SIGSTOP");
+  const stopped = ran(await stopping);
+  process.kill(daemon, "SIGCONT");
+  assert.ok(Date.now() - sent < 15000, `${Date.now() - sent} ms`);
+  assert.deepEqual(stopped.results.map((result) => [result.peer, result.stdout]), [["studio", "studio\n"]]);
+  assert.deepEqual(stopped.notes, ["nas: failed: no answer 5 seconds after its timeoutMs of 3000 ms. " +
+    "cns doctor nas shows how this device reaches it; its daemon must run there (cns up), and link to this one's."]);
 });
 
 test("run_command with peers shortens each peer's output on its own, names a peer too old for the call, and sends env only to peers named", async (t) => {
   const handshake = (version: string) => ({ ...new ShellApi().info(), version });
-  const infos: Record<string, ReturnType<typeof handshake>> = { loud: handshake(CNS_VERSION), quiet: handshake(CNS_VERSION), old: handshake("2.2.0") };
+  const infos: Record<string, ReturnType<typeof handshake>> = { loud: handshake(CNS_VERSION), quiet: handshake(CNS_VERSION), old: handshake("2.2.0"), late: handshake(CNS_VERSION) };
   const given: Record<string, object> = {};
   const target: McpTarget = {
     label: "the test peers",
@@ -114,8 +137,8 @@ test("run_command with peers shortens each peer's output on its own, names a pee
             given[id] = options;
             // A cns from before secrets for agents refuses the option, as its schema did.
             if (id === "old" && "secrets" in options) throw new Error('Unrecognized key: "secrets"');
-            const stdout = id === "loud" ? `start${"x".repeat(MAX_RESULT_CHARS * 2)}end` : "quiet";
-            return { stdout, stderr: "", exitCode: 0, signal: null, signalNumber: null, timedOut: false, truncated: false, elapsedMs: 1 };
+            const stdout = id === "loud" ? `start${"x".repeat(MAX_RESULT_CHARS * 2)}end` : id === "late" ? "" : "quiet";
+            return { stdout, stderr: "", exitCode: id === "late" ? null : 0, signal: null, signalNumber: null, timedOut: id === "late", truncated: false, elapsedMs: 1 };
           },
         } as unknown as ToolController,
         async peer(requested) { return requested!; },
@@ -133,11 +156,19 @@ test("run_command with peers shortens each peer's output on its own, names a pee
   await client.connect(clientSide);
   t.after(async () => { await client.close(); await server.close(); });
 
-  const result = ran(await client.callTool({ name: "run_command", arguments: { command: "x", peers: "all", secrets: ["API_KEY"] } }));
-  const [loud, quiet] = result.results;
-  assert.deepEqual([loud!.peer, loud!.truncated, loud!.stdout.length <= MAX_RESULT_CHARS + 100, loud!.stdout.startsWith("start"), loud!.stdout.endsWith("end")], ["loud", true, true, true, true]);
+  const called = await client.callTool({ name: "run_command", arguments: { command: "x", peers: "all", secrets: ["API_KEY"] } });
+  const result = ran(called);
+  const [loud, quiet, late] = result.results;
+  // Four peers share the output one result holds: each stream at most an eighth of it.
+  const share = MAX_PEERS_OUTPUT_CHARS / 8;
+  assert.deepEqual([loud!.peer, loud!.truncated, loud!.stdout.length <= share + 100, loud!.stdout.startsWith("start"), loud!.stdout.endsWith("end")], ["loud", true, true, true, true]);
   assert.deepEqual([quiet!.peer, quiet!.truncated, quiet!.stdout], ["quiet", false, "quiet"]);
-  assert.deepEqual(result.notes, ["old: failed: old runs cns 2.2.0, from before secrets for agents, so nothing was done there. Update cns on old to 2.3.0 or later."]);
+  assert.deepEqual([late!.peer, late!.timedOut], ["late", true]);
+  assert.deepEqual(result.notes, [
+    "old: failed: old runs cns 2.2.0, from before secrets for agents, so nothing was done there. Update cns on old to 2.3.0 or later.",
+    `each peer's stdout and stderr were shortened to ${share} characters, as 4 peers share the ${MAX_PEERS_OUTPUT_CHARS} one result holds. Name fewer peers, or redirect the output to a file and read it with read_file.`,
+  ]);
+  assert.match(text(called), /\n=== late ===\nTimed out after 120000 ms; its processes were killed \(1 ms\)\.\n\(no output\)\n\[To let it finish, pass a larger timeoutMs; for work that keeps running, use start_session\.\]\n/);
 
   // Values from where the server runs go only to the peers a call names.
   const everyone = await client.callTool({ name: "run_command", arguments: { command: "x", peers: "all", env: ["CNS_TEST_RUN_TOKEN"] } }) as CallToolResult;

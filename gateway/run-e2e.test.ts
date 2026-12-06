@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { Client, InMemoryTransport, type CallToolResult } from "@modelcontextprotocol/client";
@@ -61,17 +62,34 @@ test("through the gateway, run_command on several peers runs only on the devices
   assert.equal(named.notes.length, 1);
   assert.match(named.notes[0]!, /^beta: unreachable: Unknown peer beta\. This connector reaches: alpha\. .* cns gateway status, on an owner device, shows the gateway's devices and connectors\.$/);
   assert.equal(runs(beta), 0);
+  // p1 is alpha too, for a connector that reaches one device: the command runs there once.
+  const twice = ran(await alphaOnly.callTool({ name: "run_command", arguments: { command, peers: ["alpha", "p1"] } }));
+  assert.deepEqual([twice.results.map((result) => result.peer), twice.notes], [["alpha"], ["p1: the same peer as alpha, so asked once."]]);
 
   // Approved for all, alpha and beta run it, each under its own grant to the gateway, and gamma refuses with the grant to give.
   const all = await connector(t, object, "all");
   const every = ran(await all.callTool({ name: "run_command", arguments: { command, peers: "all" } }));
   assert.deepEqual(every.results.map((result) => [result.peer, result.exitCode, result.stdout]), [["alpha", 0, "alpha\n"], ["beta", 0, "beta\n"]]);
   assert.deepEqual(every.notes, ["gamma: refused: Permission denied: shell not granted to gateway. To allow it, run on gamma: cns peer grant gateway shell"]);
-  assert.deepEqual([runs(alpha), runs(beta)], [3, 1]);
+  assert.deepEqual([runs(alpha), runs(beta)], [4, 1]);
   // The gateway's log keeps the command and the devices each call asked, newest first.
-  assert.deepEqual(object.auditLog(3).map((entry) => [entry.peer, entry.detail]), [
-    [null, `${command} on alpha, beta, gamma`], ["alpha", `${command} on alpha, beta`], ["alpha", `${command} on alpha`],
+  assert.deepEqual(object.auditLog(4).map((entry) => [entry.peer, entry.detail]), [
+    [null, `${command} on alpha, beta, gamma`], ["alpha", `${command} on alpha, p1`], ["alpha", `${command} on alpha, beta`], ["alpha", `${command} on alpha`],
   ]);
+
+  // beta's daemon stops answering mid-command: alpha's result comes, and beta is given up on soon after its timeoutMs.
+  const daemon = (JSON.parse(readFileSync(beta.state, "utf8")) as { pid: number }).pid;
+  t.after(() => { try { process.kill(daemon, "SIGCONT"); } catch { /* Gone. */ } });
+  const sent = Date.now();
+  const stopping = all.callTool({ name: "run_command", arguments: { command: `touch "$HOME/started-stopped"; sleep 1; ${command}`, peers: ["alpha", "beta"], timeoutMs: 3000 } });
+  while (!existsSync(path.join(beta.dir, "started-stopped"))) await new Promise((resolve) => setTimeout(resolve, 20));
+  process.kill(daemon, "SIGSTOP");
+  const stopped = ran(await stopping);
+  process.kill(daemon, "SIGCONT");
+  assert.ok(Date.now() - sent < 15000, `${Date.now() - sent} ms`);
+  assert.deepEqual(stopped.results.map((result) => [result.peer, result.stdout]), [["alpha", "alpha\n"]]);
+  assert.equal(stopped.notes.length, 1);
+  assert.match(stopped.notes[0]!, /^beta: failed: no answer 5 seconds after its timeoutMs of 3000 ms\. To reach beta, the gateway must be paired with it/);
 
   // A device whose daemon stopped is named, with what it takes to reach it, and the others run.
   await stopDaemon(beta.state);
