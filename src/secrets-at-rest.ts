@@ -289,7 +289,11 @@ export class SecretsLock {
   start(): void {
     const value = this.#variable;
     this.#variable = undefined;
-    if (value === undefined) return;
+    if (value === undefined) {
+      // As after cns daemon restart or an upgrade: the daemon took the variable out of its environment, so the next one starts without it.
+      if (readKeyFile()?.from === "variable") this.#options.say?.(`Secrets: locked. This device's secrets key is kept in ${KEY_VARIABLE}, which this daemon was started without, as a restart or an upgrade starts it. Run: ${KEY_VARIABLE}=... cns secret unlock, or start the daemon with it set.`);
+      return;
+    }
     let key: string | undefined;
     try { key = keyFromVariable(value); }
     catch (error) { this.#options.say?.(`Secrets: ${(error as Error).message}`); return; }

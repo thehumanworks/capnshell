@@ -20,6 +20,7 @@ import { z } from "zod";
 import { checkPrivateDirectory, isPrivateFile, makePrivateDirectory } from "./config.js";
 import { errorMessage, printable, strictlyPrintable } from "./errors.js";
 import { HOLDER_PROTOCOL, holderRecordSchema, holderSocket, LineTransport, type HolderApi, type HolderRecord, type HolderStart } from "./holder.js";
+import { programEnv } from "./program-env.js";
 import {
   FINISHED_SESSION_MS, MAX_NAMED_PTYS, programOptionsSchema, PtyRegistry, revocable, sessionNameSchema,
   type AttachOptions, type CaptureOptions, type HandleScope, type KeysOptions, type NamedPty, type PtyAttachment, type PtyExit,
@@ -184,7 +185,7 @@ export async function connectHolder(record: Pick<HolderRecord, "socket" | "token
 /** Start a holder for a session and return its record once it runs the program. */
 export function startHolder(start: HolderStart, startMs = 10_000, { file, args } = selfInvocation(["daemon", "hold", start.name])): Promise<HolderRecord> {
   // Its own session and process group, so that nothing that ends the daemon's ends it.
-  const child = spawn(file, args, { detached: true, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  const child = spawn(file, args, { detached: true, stdio: ["ignore", "ignore", "inherit", "ipc"], env: programEnv(process.env) });
   return new Promise<HolderRecord>((resolve, reject) => {
     const timer = setTimeout(() => finish(new Error(`The session's holder did not start within ${startMs / 1000} seconds.`)), startMs);
     const onMessage = (message: { ready?: unknown; error?: unknown }) => {

@@ -52,3 +52,21 @@ export async function openHeld(identity: Identity, held: HeldSecret, purpose: st
   try { return new Uint8Array(await daemon.control.remote.secretOpen(held.id, purpose)); }
   finally { daemon.control.close(); }
 }
+
+/** What a run that stopped because secrets are locked says to do. */
+export const UNLOCK_HINT = "Run: cns secret unlock";
+
+/**
+ * Whether secrets are locked on this device now (specs/refs.qnt, specs/inject.qnt): protected,
+ * and no daemon here holds the key unlocked. A protected device whose daemon is not running is
+ * locked, as nothing can open a value there. A device that is not protected never is.
+ */
+export async function secretsLocked(identity: Identity): Promise<boolean> {
+  const here = secretsHeldHere()?.status();
+  if (here) return here.phase !== "plain" && !here.unlocked;
+  if (!isProtected()) return false;
+  const daemon = await secretsDaemon(identity.publicKey);
+  if (!daemon) return true;
+  daemon.control.close();
+  return !daemon.status.unlocked;
+}

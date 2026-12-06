@@ -45,11 +45,16 @@ export function createCli(): AnyCommand {
       process.exitCode = await queueRun(config);
       return;
     }
-    // --secret: read and open the secrets here, before anything connects. They travel as the
-    // program's environment in the command's options, never in the command's text.
-    if (config.secrets) {
-      const { secretEnv } = await import("./commands/secret-cli.js");
-      config = { ...config, env: await secretEnv(config.secrets) };
+    // --secret, --env and --env-file: read and open the secrets here, before anything connects.
+    // They travel as the program's environment in the command's options, never in the command's
+    // text. --env and --env-file come after --secret, so they win for a variable both name.
+    if (config.secrets || config.bindings) {
+      const [{ secretEnv }, { bound }] = await Promise.all([import("./commands/secret-cli.js"), import("./commands/secret-refs.js")]);
+      const secrets = config.secrets ? await secretEnv(config.secrets) : {};
+      const bindings = config.bindings ? await bound(config.bindings, "remote-run") : { env: {}, secret: [] };
+      // What this device opened is concealed in the output here; a literal of --env that replaces a --secret is not (ADR 0027).
+      const secretVariables = [...Object.keys(secrets).filter((name) => !Object.hasOwn(bindings.env, name)), ...bindings.secret];
+      config = { ...config, env: { ...secrets, ...bindings.env }, secretVariables };
     }
     if (config.role === "cp") {
       const { copyToDevices, runCopy } = await import("./commands/copy-cli.js");
@@ -347,7 +352,13 @@ export function createCli(): AnyCommand {
       "laptop $ op read op://dev/npm/token | cns secret set home:NPM_TOKEN --device ci",
       "studio $ cns secret get OPENAI_API_KEY                       (prints the value)",
       "studio $ cns secret run --only OPENAI_API_KEY -- 'python agent.py'",
+      "studio $ cns secret run --env GH_TOKEN=cns://home/GITHUB_PAT -- gh pr list",
+      "studio $ cns secret run --env-file .env.tpl -- ./server         (DATABASE_URL=cns://home/PROD_DB_URL)",
       "laptop $ cns run studio --secret OPENAI_API_KEY -- 'python agent.py'",
+      "studio $ cns secret inject -i config.tpl -o config.json         ({{ cns://home/API_KEY }} in config.tpl)",
+      "laptop $ cns secret import .env --only 'AWS_*'",
+      "laptop $ cns secret send NPM_TOKEN                            (a code for a machine that is not paired)",
+      "other  $ cns secret receive 42-orbit-canyon-velvet > token",
       "",
       "A secret is named NAME, or MESH:NAME to say which mesh. The mesh may be left out when it is",
       "clear: for get, rm, run and --secret, when one mesh holds the name; for set, when this device is",
@@ -378,6 +389,9 @@ export function createCli(): AnyCommand {
       options: {
         only: list("only", "o", "names", "Set only these: NAME or MESH:NAME, separated by commas or given again"),
         exclude: list("exclude", "x", "names", "Set every secret but these"),
+        env: list("env", "E", "VAR=VALUE", "Set the variable VAR, and no secret but the ones named so: to a literal, or to a mesh secret written cns://MESH/NAME; given again for more"),
+        envFile: list("env-file", "F", "file", "Set the variables a file names, VAR=VALUE a line, values literal or cns://MESH/NAME; --env wins over it"),
+        noMask: toggle("no-mask", "m", "Conceal nothing: the command gets this terminal, and prints the values as they are"),
       },
     }, act(async ({ command: words, options }, invocation) => {
       // As with cns run: the command follows the delimiter.
@@ -394,18 +408,80 @@ export function createCli(): AnyCommand {
       "quoted string reaches the shell unchanged, so quote $NAME to have it read there and not here.",
       "As the words are joined, the shell also reads a word that holds spaces or shell characters, such as",
       "a file name from a script: quote it for the shell, as over ssh.",
-      "The command gets this terminal or these pipes, and cns exits with its status.",
+      "The command gets this terminal or these pipes as its input, and cns exits with its status.",
+      "Each secret's value it was given is concealed in what it prints: cns replaces it, its URL-encoded",
+      "and its base64 forms with <concealed by cns> on stdout and stderr, however the output is cut. For",
+      "that the command's stdout and stderr are pipes, not this terminal, so programs may print without",
+      "colors or progress bars; text that could be the start of a value waits until more output or the",
+      "command's end shows what it is. A value under 4 bytes is not concealed, and cns says so on stderr.",
+      "cns secret run ends when the command's output closes, so a program it leaves running in the",
+      "background keeps it waiting: send that program's output elsewhere. --no-mask gives the command this",
+      "terminal and conceals nothing. Concealing stops accidents, such as a verbose log or a stack trace; a",
+      "command that means to show a value can, by spelling it another way.",
       "Every member of a mesh can set a secret of any name. Without --only, a variable that tells programs",
       "what to run or where to connect, such as PATH, BASH_ENV, NODE_OPTIONS or HTTPS_PROXY, stops the",
       "command when another device set it: name it with --only, or leave it out with --exclude. cns cannot",
       "know every program's variables, so use --only when a mesh has members you would not let run commands",
       "here.",
-      "Examples: cns secret run -- ./deploy.sh    cns secret run --only NPM_TOKEN -- npm publish",
+      "--env VAR=VALUE and --env-file FILE name the variables instead, and the command gets those and no",
+      "other secret: a value is a literal, or cns://MESH/NAME for a mesh secret, under any variable's name.",
+      "An env file has VAR=VALUE lines, # comments and blank lines, an optional export, and values bare or",
+      "in single or double quotes; nothing in it is expanded or run, so $(...) and ${...} stay as they are.",
+      "Files are read in order, then --env, and a later binding of a variable wins. Every reference is",
+      "resolved before the command starts: if one does not, nothing starts, the message names it, and cns",
+      "exits with status 2. They do not go with --only or --exclude. Only the references' values are",
+      "concealed: a variable whose last binding is a literal, such as LOG_LEVEL=debug, is shown as printed.",
+      "Examples: cns secret run -- ./deploy.sh   cns secret run --only NPM_TOKEN -- npm publish --verbose",
       "          cns secret run --exclude work:API_KEY -- 'terraform plan | tee plan.txt'",
+      "          cns secret run --env GH_TOKEN=cns://home/GITHUB_PAT -- gh pr list",
+      "          cns secret run --env-file .env.tpl --env LOG_LEVEL=debug -- ./server",
+      "          cns secret run --no-mask --only DB_URL -- psql",
     ].join("\n"), "[options] -- <command...>")),
+    Command.make("inject", {
+      options: {
+        input: text("input", "i", "template", "The template: a file in which each {{ cns://MESH/NAME }} becomes that secret's value"),
+        output: text("output", "o", "file", "Write the result to this file, private to you, in place of stdout"),
+        force: toggle("force", "F", "Replace the file even when inject did not write it, or it changed since"),
+      },
+    }, act(async ({ options }) => { const { injectSecrets } = await import("./commands/secret-inject.js"); await injectSecrets(options); })).pipe(
+      describe("Fill a template's {{ cns://MESH/NAME }} with mesh secrets, to stdout or to a private file", [
+        "Each {{ cns://MESH/NAME }} in the template, with or without spaces inside the braces, becomes the",
+        "value of the secret NAME in the mesh MESH, as it is: nothing is quoted or escaped. The rest of the",
+        "template is kept byte for byte. Every reference is resolved before anything is written: if one does",
+        "not, nothing is written, the message names it, and cns exits with status 2.",
+        "Without -o, the result goes to stdout. With -o FILE, it goes to a temporary file in FILE's folder,",
+        "readable by you alone (mode 0600; on Windows, an ACL for your user), flushed to the disk, and then",
+        "renamed over FILE in one step, so FILE is never seen half written. A temporary file left by a run",
+        "that was killed is removed by the next run. cns notes what it wrote; an existing FILE is replaced",
+        "only when cns secret inject wrote it and it has not changed since, else nothing is written and",
+        "the message says why. --force replaces it all the same.",
+        "Examples: cns secret inject -i config.tpl -o config.json    cns secret inject -i .npmrc.tpl > .npmrc",
+      ].join("\n"), "-i <template> [-o <file>] [options]")),
+    Command.make("import", {
+      file: operand("file", "An env file: VAR=VALUE lines"),
+      options: {
+        mesh: text("mesh", "m", "mesh", "The mesh to set them in (default: the only mesh this device is in)"),
+        only: list("only", "o", "patterns", "Import only these variables: names, or patterns with * and ?, such as 'AWS_*', separated by commas or given again"),
+        exclude: list("exclude", "x", "patterns", "Leave these variables out"),
+        device: secretDevice("Only this member, besides this device, may read them"),
+        state: stateFlag(),
+      },
+    }, act(async ({ file, options }) => { const { importSecrets } = await import("./commands/secret-import.js"); await importSecrets(file, options); })).pipe(
+      describe("Set one secret for each variable of an env file; the file is not changed", [
+        "Each VAR=VALUE of the file becomes the secret VAR, as cns secret set would set it, in the mesh",
+        "--mesh names or the only one this device is in. The file is read as --env-file reads one: nothing",
+        "in it is expanded or run. A variable given twice is set to its last value. Names and a count are",
+        "printed, never a value. A variable that cns secret set would refuse, such as a name that is not a",
+        "secret's name, an empty value or a secret another member set, is named on stderr and left out; the",
+        "others are set, and cns exits with status 1.",
+        "Examples: cns secret import .env    cns secret import .env --only 'AWS_*' --mesh home",
+      ].join("\n"), "<file> [options]")),
     Command.make("list", {
       mesh: optionalOperand("mesh"),
-      options: { json: toggle("json", "j", "Print a JSON array: { mesh, name, for, setBy, version, setAt } per secret; for is null for the whole mesh") },
+      options: {
+        json: toggle("json", "j", "Print a JSON array: { mesh, name, for, setBy, version, setAt } per secret; for is null for the whole mesh"),
+        olderThan: text("older-than", "o", "age", "Only the secrets set longer ago than this, such as 90d or 12h (s, m, h or d): the ones to rotate"),
+      },
     }, act(async ({ mesh, options }) => { await (await secretCommands()).listSecrets(mesh, options); })).pipe(
       describe("List the secrets this device can read, by name; never their values")),
     Command.make("rm", {
@@ -450,6 +526,34 @@ export function createCli(): AnyCommand {
     Command.make("status", { options: { json: toggle("json", "j", "Print JSON: { protected, phase, key, from, daemon, unlocked, until, waiting }"), state: stateFlag() } },
       act(async ({ options }) => { await (await protectCommands()).secretsStatus(options); })).pipe(
       describe("Show whether this device's secrets are protected, and locked or unlocked until when")),
+    Command.make("send", {
+      secret: operand("secret", "NAME, or MESH:NAME to say which mesh"),
+      options: { expires: text("expires", "e", "minutes", "How long the code works (default: 10, at most 60)") },
+    }, act(async ({ secret: name, options }) => { await (await import("./commands/secret-send.js")).sendSecret(name, options); })).pipe(
+      describe("Hand a secret to a machine that is not paired: show a code that works once, and wait", [
+        "On this device:        cns secret send NPM_TOKEN                     (shows a code and waits)",
+        "On the other machine:  cns secret receive 42-orbit-canyon-velvet > token",
+        "The other machine needs cns, not a pairing or a mesh. The code goes through the relay built into",
+        "cns, which cannot read the value; the first four letters of each word are enough. The value",
+        "leaves this device once, sealed for the machine that typed the code, and the code is spent as it",
+        "leaves: if that connection is cut then, run cns secret send again for a new code. Three failed",
+        "tries end the offer, whatever failed: a wrong code, or an exchange cut off or garbled. So do",
+        "--expires (10 minutes by default), Ctrl-C and cns stopping. Nothing is saved on either side: this",
+        "device holds the value in memory while it waits, and wipes it as the offer ends. It says when the",
+        "value left, when a try failed and how many are left, and why the offer ended.",
+        "Exit 0 once the value left; 3 when the offer ended unused; 130 on Ctrl-C.",
+      ].join("\n"), "[options] [MESH:]NAME")),
+    Command.make("receive", {
+      code: operands("code", "The code cns secret send shows, such as 42-orbit-canyon-velvet", 1),
+      options: { output: text("output", "o", "file", "Write the value to this new file, readable only by you, instead of stdout; an existing file is never replaced") },
+    }, act(async ({ code, options }) => { await (await import("./commands/secret-send.js")).receiveSecretByCode(code, options); })).pipe(
+      describe("Take the secret behind a code from cns secret send, on any machine with cns, paired or not", [
+        "Writes the value to stdout as it is, with a line break only at a terminal, or with -o to a new file",
+        "that only you can read. Nothing else is saved here: no pairing, no identity. The sender sees when",
+        "it arrived. A wrong code, or an exchange cut off, costs one of the code's three tries.",
+        "Exit 0 when the value arrived; 3 when the code was wrong, used, expired or ended; 1 when the relay",
+        "cannot be reached or another machine is using the code right now (try again).",
+      ].join("\n"), "[options] <code...>")),
     helpCommand(["cns", "secret"]),
   ]));
 

@@ -22,7 +22,7 @@ const NO_WAIT = process.platform === "win32" ? 0 : constants.O_NONBLOCK ?? 0;
  * and NTFS logs the rename itself. The rename has taken effect by then, so a directory that cannot
  * be synced, as on some network file systems, leaves the save made rather than reported as failed.
  */
-function syncDirectory(directory: string): void {
+export function syncDirectory(directory: string): void {
   if (process.platform === "win32") return;
   try {
     const fd = openSync(directory, "r");
@@ -206,6 +206,8 @@ export const secretInboxFiles = privateFiles(() => path.join(configDirectory(), 
 export const revokedFiles = privateFiles(() => path.join(configDirectory(), "revoked"), "revoked device");
 /** The commands queued for paired devices, one file per command, named by its id (queue.ts). */
 export const queueFiles = privateFiles(() => path.join(configDirectory(), "queue"), "queued command");
+/** What cns secret inject wrote at each target, one file per target, named by a hash of the target's path (inject-file.ts). */
+export const injectNotes = privateFiles(() => path.join(configDirectory(), "inject"), "inject note");
 /** This device's own settings that its daemon reads, one file each in the configuration directory itself, such as auto-upgrade (auto-upgrade.ts). */
 export const settingFiles = privateFiles(configDirectory, "setting");
 

@@ -4,6 +4,7 @@ import sodium from "libsodium-wrappers-sumo";
 import { z } from "zod";
 import { errorMessage } from "./errors.js";
 import { settingFiles, writeAtomically } from "./peer-files.js";
+import { SECRETS_KEY_VARIABLE } from "./program-env.js";
 import type { Phase } from "./protect-rules.js";
 
 /**
@@ -21,8 +22,8 @@ import type { Phase } from "./protect-rules.js";
  * ECIES, as text that starts with `encrypted:`, beside the public half it was sealed to.
  */
 
-/** The variable that holds the private half on a machine nobody types at: cns secret protect --key-env. */
-export const KEY_VARIABLE = "CNS_SECRETS_KEY";
+/** The variable that holds the private half on a machine nobody types at: cns secret protect --key-env. No program cns starts gets it (program-env.ts). */
+export const KEY_VARIABLE = SECRETS_KEY_VARIABLE;
 /** How long cns secret unlock, and protect after it, leave the device unlocked. */
 export const DEFAULT_UNLOCK_MS = 8 * 60 * 60 * 1000;
 /** The longest unlock --for allows: a week. */

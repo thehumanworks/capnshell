@@ -113,6 +113,15 @@ function hardenWindowsDirectory(target: string): void {
   privateOnWindows.delete(path.resolve(target).toLowerCase());
 }
 
+/**
+ * Give a file cns just created, while it is still empty, an ACL that lets in only this user,
+ * SYSTEM and Administrators: on Windows, what mode 0600 is elsewhere. A file otherwise takes its
+ * folder's ACL, which may let others read it.
+ */
+export function makePrivateFileOnWindows(target: string): void {
+  run("icacls.exe", [target, "/inheritance:r", "/grant:r", `*${windowsUserSid()}:F`, "*S-1-5-18:F", "*S-1-5-32-544:F", "/q"]);
+}
+
 /** Create a private directory, if it is missing; on Windows, also restrict its ACL. */
 export function makePrivateDirectory(target: string): void {
   if (existsSync(target)) return;

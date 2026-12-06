@@ -10,6 +10,8 @@ import {
 import { listSkillFiles, listSkills, readSkillFile } from "./skills.js";
 import { NetworkProxy, PortForward, portSchema } from "./forward.js";
 import { bash, commandSchema, optionsSchema, powershell, powershellArgs, type RunOptions } from "./platform.js";
+import { filterFor } from "./concealed-output.js";
+import { programEnv } from "./program-env.js";
 import {
   HandleScope, MAX_PTYS, openUnnamedPty, ptyOptionsSchema, PtyRegistry,
   type PtyOptions, type PtySession, type PtySessionOptions, type PtySink, type SessionHost,
@@ -29,6 +31,21 @@ export {
 } from "./pty.js";
 
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
+
+/**
+ * The mesh secrets this device opened for a command, by the options object it runs with: run
+ * conceals their values in what the command prints (ADR 0027). Only code here sets them
+ * (granted-shell.ts), never a caller: the variables a caller sends in `env` are the caller's to
+ * conceal, as only it knows which are secrets and which are literals such as LOG_LEVEL=debug.
+ */
+const ownSecrets = new WeakMap<object, Readonly<Record<string, string>>>();
+
+/** `options`, whose `env` holds `secrets`, this device's own: run conceals them. */
+export function concealing<T extends object>(options: T, secrets: Readonly<Record<string, string>>): T {
+  ownSecrets.set(options, secrets);
+  return options;
+}
+
 /** Forks per shell that have not been released. */
 export const MAX_FORKS = 32;
 /** Commands running at once per shell. */
@@ -145,7 +162,10 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
 
   info(): ShellInfo { return localShellInfo(); }
 
-  /** Start a command in a fresh noninteractive shell and resolve with how it ended once it has closed. */
+  /**
+   * Start a command in a fresh noninteractive shell and resolve with how it ended once it has closed.
+   * `filter` conceals the values of this device's own secrets among its variables in what it prints (`concealing`).
+   */
   #start(command: string, options: RunOptions, stdin = false) {
     if (this.#closed) throw new Error("This shell session is closed.");
     // RPC callers are not necessarily TypeScript: validate at the trust boundary.
@@ -160,7 +180,8 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
     const started = Date.now();
     const child = spawn(executable, args, {
       cwd,
-      ...env ? { env: { ...process.env, ...env } } : {},
+      // Never CNS_SECRETS_KEY, whether this process has it or the caller sent it (program-env.ts).
+      env: programEnv({ ...process.env, ...env }),
       stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: true,
       detached: !windows,
@@ -191,26 +212,28 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
         });
       });
     });
-    return { child, ended };
+    return { child, ended, filter: filterFor(ownSecrets.get(options)) };
   }
 
   async run(command: string, options: RunOptions = {}): Promise<RunResult> {
-    const { child, ended } = this.#start(command, options);
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
+    const { child, ended, filter } = this.#start(command, options);
+    const stdout: Uint8Array[] = [];
+    const stderr: Uint8Array[] = [];
     let remaining = MAX_OUTPUT_BYTES;
     let truncated = false;
     // Keep draining after the shared cap; max-buffer helpers usually kill the
     // process instead, which would change the shell's exit status and semantics.
-    const capture = (chunks: Buffer[], data: Buffer) => {
+    const capture = (chunks: Uint8Array[], data: Uint8Array) => {
       const length = Math.min(remaining, data.length);
       if (length) chunks.push(data.subarray(0, length));
       remaining -= length;
       if (length < data.length) truncated = true;
     };
-    child.stdout!.on("data", (data) => capture(stdout, data));
-    child.stderr!.on("data", (data) => capture(stderr, data));
+    // The values are concealed before the cap, so that the cap never cuts one and shows its start.
+    child.stdout!.on("data", (data: Buffer) => capture(stdout, filter ? filter.write("stdout", data) : data));
+    child.stderr!.on("data", (data: Buffer) => capture(stderr, filter ? filter.write("stderr", data) : data));
     const result = await ended;
+    if (filter) { capture(stdout, filter.end("stdout")); capture(stderr, filter.end("stderr")); }
     return { ...result, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), truncated };
   }
 
@@ -228,7 +251,7 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
   async exec(sink: ExecSink, command: string, options: RunOptions = {}, input?: ExecInput): Promise<ExecResult> {
     if (!sink || (typeof sink !== "object" && typeof sink !== "function")) throw new Error("An exec sink is required.");
     if (input !== undefined && input !== null && typeof input !== "object" && typeof input !== "function") throw new Error("An exec input must be an object with a read method.");
-    const { child, ended } = this.#start(command, options, !!input);
+    const { child, ended, filter } = this.#start(command, options, !!input);
     const stdout = child.stdout!;
     const stderr = child.stderr!;
     let pending = Promise.resolve();
@@ -240,7 +263,7 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
       failure = error ?? new Error(fallback);
       killTree(child);
     };
-    const forward = (stream: "stdout" | "stderr", data: Buffer) => {
+    const forward = (stream: "stdout" | "stderr", data: Uint8Array) => {
       if (failure !== undefined) return;
       waiting++;
       stdout.pause();
@@ -256,8 +279,12 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
         }
       });
     };
-    stdout.on("data", (data: Buffer) => forward("stdout", data));
-    stderr.on("data", (data: Buffer) => forward("stderr", data));
+    const deliver = (stream: "stdout" | "stderr", data: Uint8Array) => {
+      const shown = filter ? filter.write(stream, data) : data;
+      if (shown.length) forward(stream, shown);
+    };
+    stdout.on("data", (data: Buffer) => deliver("stdout", data));
+    stderr.on("data", (data: Buffer) => deliver("stderr", data));
     if (input && child.stdin) {
       const stdin = child.stdin;
       // A command that exits, or closes its input, before reading all of it is not an error.
@@ -292,6 +319,8 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
       exited = true;
       child.stdin?.destroy();
     }
+    // The output has ended: what the filters held back goes out after the rest.
+    if (filter) for (const stream of ["stdout", "stderr"] as const) { const rest = filter.end(stream); if (rest.length) forward(stream, rest); }
     // A released shell's caller is gone: do not wait on its sink.
     await Promise.race([pending, this.#released.promise]);
     if (failure !== undefined) throw failure;

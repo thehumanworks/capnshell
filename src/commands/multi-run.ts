@@ -1,5 +1,6 @@
 import { RpcTarget } from "capnweb";
 import { authExitCode } from "../auth.js";
+import { filterFor, secretsOf, type OutputFilter } from "../concealed-output.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { ensureIdentity, type Identity } from "../identity.js";
@@ -62,17 +63,19 @@ export class PrefixedLines {
   }
 }
 
-/** A device's output to this process's stdout and stderr, through `lines`; written before it is acknowledged. */
+/** A device's output to this process's stdout and stderr, through `filter` when it got secrets, and `lines`; written before it is acknowledged. */
 class DeviceSink extends RpcTarget implements ExecSink {
   #lines: PrefixedLines;
   #stdio: StdioSink;
-  constructor(lines: PrefixedLines, stdio: StdioSink) {
+  #filter: OutputFilter | undefined;
+  constructor(lines: PrefixedLines, stdio: StdioSink, filter?: OutputFilter) {
     super();
     this.#lines = lines;
     this.#stdio = stdio;
+    this.#filter = filter;
   }
   async output(stream: "stdout" | "stderr", data: Uint8Array): Promise<void> {
-    const lines = this.#lines.push(stream, data);
+    const lines = this.#lines.push(stream, this.#filter ? this.#filter.write(stream, data) : data);
     if (lines.length) await this.#stdio.output(stream, lines);
   }
 }
@@ -128,9 +131,11 @@ async function runOn(device: ExpectedPeer, config: PeerConfig, identity: Identit
   const { command, cwd, timeoutMs } = config;
   // Only a command that names secrets sends the option, so every other command still runs on a device with an older cns.
   const env = config.env ? { env: config.env } : {};
+  // This device opened the secrets it sent, so it conceals them in each device's output; the literals of --env are shown (ADR 0027).
+  const filter = filterFor(secretsOf(config.env, config.secretVariables));
   try {
     // Input is never forwarded: each command's stdin is closed, as with -n. A link that ends rejects the call.
-    const exit = await plain(link.remote.exec(new DeviceSink(lines, stdio), command!, { cwd, timeoutMs, ...env }));
+    const exit = await plain(link.remote.exec(new DeviceSink(lines, stdio, filter), command!, { cwd, timeoutMs, ...env }));
     return { device: device.name, state: "exited", exit };
   } catch (error) {
     return failure(device.name, config.env ? beforeSecrets(error, device.name) : error, "failed");
@@ -138,7 +143,8 @@ async function runOn(device: ExpectedPeer, config: PeerConfig, identity: Identit
     signal.removeEventListener("abort", close);
     close();
     for (const stream of ["stdout", "stderr"] as const) {
-      const last = lines.end(stream);
+      const held = filter ? lines.push(stream, filter.end(stream)) : Buffer.alloc(0);
+      const last = Buffer.concat([held, lines.end(stream)]);
       if (last.length) await stdio.output(stream, last).catch(() => {});
     }
   }

@@ -68,6 +68,7 @@ laptop $ cns shell studio
 | `mesh create/add/join/token/remove/leave/delete NAME` | Group paired devices so each reaches the others (see [Meshes](#meshes)). |
 | `secret set/get/list/rm [MESH:]NAME` | Share secrets, such as API keys, with a mesh's members. |
 | `secret run -- '<command>'` | Run a command on this device with those secrets as environment variables. |
+| `secret send [MESH:]NAME`, `secret receive CODE` | Hand one secret to a machine that is not paired, by a code that works once (see [Sending a secret to a machine that is not paired](#sending-a-secret-to-a-machine-that-is-not-paired)). |
 | `mcp [DEVICE]` | Serve MCP tools on a paired device, or on the devices linked to the daemon. |
 | `attach` | Open a console for the local daemon. |
 | `stop` | Stop the local daemon and its sessions. |
@@ -212,6 +213,11 @@ studio $ cns secret get home:OPENAI_API_KEY                   # the one in the m
 studio $ cns secret list                                      # names, never values
 studio $ cns secret run --only OPENAI_API_KEY -- 'python agent.py'            # here, with the secret as a variable
 studio $ cns run laptop --secret home:OPENAI_API_KEY -- 'python agent.py'     # on laptop, the same
+studio $ cns secret run --env GH_TOKEN=cns://home/GITHUB_PAT -- gh pr list    # under a variable name you choose
+studio $ cns secret run --env-file .env.tpl -- ./server                       # names and references in a file you can commit
+studio $ cns secret inject -i config.tpl -o config.json                       # a config file filled from a template
+laptop $ cns secret import .env --only 'AWS_*'                                # one secret per variable of an env file
+laptop $ cns secret list --older-than 90d                                     # the ones to rotate
 laptop $ cns secret rm home:NPM_TOKEN --device ci
 ```
 
@@ -224,6 +230,101 @@ laptop $ cns secret rm home:NPM_TOKEN --device ci
 - **Values.** `set` reads the value from a hidden prompt, or from stdin less one final line break, never from an argument, so it stays out of `ps` and shell history. `get` prints it on stdout, with a line break only at a terminal. Values hold up to 16 KiB; names are environment variable names. A value that becomes a variable must be text without a NUL byte; `run` and `--secret` refuse one that is not. A device keeps up to 64 secrets per mesh.
 - **How it travels.** The value is encrypted once per version, and its key is sealed to the device key of each member that may read it. Each device keeps its copy in `secrets/` in the configuration directory as a private file that holds only ciphertext, so `get` works offline. Daemons pass secrets to each other over their encrypted links, beside the member list; the relay and the gateway see nothing they can open. A change reaches linked members within seconds, and others when they next link to any member. The setting device's daemon must run for its first copies to go out.
 - **Leaving.** A member removed from the mesh, or that leaves it, deletes its copies and gets no new versions, but keeps what it read: after losing a device, change its secrets at their source and set them again. Once the admin removes a member, the others delete the secrets it set. [docs/adr/0007-mesh-secrets.md](docs/adr/0007-mesh-secrets.md) has the design.
+- **Which to rotate.** `cns secret list --older-than 90d` lists only the secrets whose current version was set longer ago than that (`s`, `m`, `h` or `d`), in the table and in `--json`.
+
+#### Naming the variable: `--env` and `--env-file`
+
+`--env VAR=VALUE` sets the variable `VAR` to a literal, or to a mesh secret written as a reference, `cns://MESH/NAME`, under whatever name the program reads. `--env-file FILE` does the same for each line of a file, which holds names and references but no value, so it is safe to commit:
+
+```console
+$ cns secret run --env GH_TOKEN=cns://home/GITHUB_PAT -- gh pr list
+
+$ cat .env.tpl
+DATABASE_URL=cns://home/PROD_DB_URL
+LOG_LEVEL=debug
+$ cns secret run --env-file .env.tpl -- ./server
+$ cns run studio --env-file .env.tpl --env LOG_LEVEL=info -- ./server
+```
+
+- **Exactly what is named.** With either option, the command gets the variables they name and no other secret, so `--only` and `--exclude` do not go with them; `cns secret run` refuses the combination and says which to use. The rest of your environment is passed on as always.
+- **All or nothing.** Every reference is resolved before the command starts, file after file, then each `--env`. If one does not resolve (no such secret or mesh here, a secret two members set, or a value that is not text), nothing starts, the message names the reference and where it was given, such as `cns://home/PROD_DB_URL (.env.tpl, line 1) does not resolve: ...`, and `cns` exits with status 2. A value that starts with `cns://` is always a reference, so a mistyped one fails rather than passing as text.
+- **The last binding wins.** A variable named twice takes its last value: a later line of a file, a later file, and `--env` over `--env-file`. A reference that is overridden is still resolved, so it must exist.
+- **The file.** `NAME=VALUE` lines, `#` comments and blank lines, an optional `export ` before a name, and values bare, in single quotes or in double quotes, where `\n`, `\"` and `\\` are read; a quoted value may span lines. Nothing in it is expanded or run: `$(...)`, backticks and `${...}` are plain text. cns reads it with a parser of its own: common dotenv parsers run `$(...)` as they read, which a file someone else may have written must never do. A line it cannot read stops the run with the file and line number, never the line's text.
+- **On another device.** `cns run DEVICE` and `cns shell DEVICE` take both options as they take `--secret`: this device resolves the references and sends the variables beside the command, never in it, and `--env` and `--env-file` come after `--secret`, so they win for a variable both name. As with `--secret`, they do not go with `--when-online`, `--at` or `--all`.
+- **MCP.** `run_command` and `start_session` keep their `secrets` argument, names that the device running the program opens itself; references are for the command line.
+
+#### Filling a file: `cns secret inject`
+
+Programs that read credentials from a file get one written from a template, in which each `{{ cns://MESH/NAME }}` (spaces inside the braces are optional) becomes that secret's value:
+
+```console
+$ cat config.tpl
+{"token": "{{ cns://home/API_TOKEN }}", "db": "{{ cns://home/PROD_DB_URL }}"}
+$ cns secret inject -i config.tpl -o config.json
+Wrote config.json (2 secrets, mode 0600).
+$ cns secret inject -i config.tpl          # to stdout
+```
+
+- **Values as they are.** A value is put in place without quoting or escaping; the rest of the template is kept byte for byte, other `{{ ... }}` included.
+- **Nothing on failure.** Every reference is resolved before anything is written. One that does not resolve writes nothing, names the reference, and exits with status 2.
+- **Never half written.** With `-o FILE`, the result goes to a temporary file in `FILE`'s folder, created readable by you alone (mode 0600; on Windows, an ACL for your user, SYSTEM and Administrators) before anything is written to it, then flushed to the disk and renamed over `FILE` in one step. A temporary file left by a run that was killed, which holds the values, is removed by the next run.
+- **Not overwriting your edits.** cns notes what it wrote at each `FILE` (its size, modification time and inode, taken from the temporary file just before the rename) in `inject/` in the configuration directory. An existing `FILE` is replaced only when the note matches it: a file inject did not write, or one that changed since, stops the run with the reason and nothing written. `--force` replaces it all the same. A run that was killed between the rename and the note leaves a file the next run does not know as its own; that run then needs `--force`. A write to `FILE` in the moment between cns's last look and its rename is replaced, and an edit that keeps a file's size within one tick of its clock is not seen.
+
+#### Importing an env file: `cns secret import`
+
+```console
+$ cns secret import .env --only 'AWS_*'
+Set AWS_ACCESS_KEY_ID
+Set AWS_SECRET_ACCESS_KEY
+Set AWS_REGION
+Set 3 secrets on home, readable by every member of home, now and later. .env was not changed.
+```
+
+Each variable of the file becomes a secret of its name, set as `cns secret set` sets one: in the mesh `--mesh` names, or the only one this device is in, for every member or with `--device` for one, and readable on members once this device's daemon passes them on. The file is read by the same parser as `--env-file`, so nothing in it runs, and a variable given twice is set to its last value. `--only` and `--exclude` take names or patterns with `*` and `?`, separated by commas or given again. It prints names and a count, never a value, and does not change the file. A variable that `cns secret set` would refuse (a name that is not a secret's name, an empty value, a value over 16 KiB, or a name another member set) is named on stderr and left out, the others are set, and `cns` exits with status 1.
+
+#### Sending a secret to a machine that is not paired
+
+To give one secret, once, to a machine that will not join the mesh, such as a colleague's laptop or a fresh CI runner, without pasting it into a chat:
+
+```console
+laptop $ cns secret send NPM_TOKEN
+Code: 42-orbit-canyon-velvet
+On the other machine, run: cns secret receive 42-orbit-canyon-velvet
+Waiting to hand over NPM_TOKEN (the code works once and expires in 10 minutes)...
+
+other $ cns secret receive 42-orbit-canyon-velvet > token
+Received NPM_TOKEN. The code no longer works.
+
+laptop: Handed over NPM_TOKEN: the other machine has it. The code no longer works.
+```
+
+- **Who can take it.** The first machine that types the code, with cns installed: it needs no pairing, mesh or identity, and the first four letters of each word are enough. `send` reads the secret as `get` does: the one set for this device alone before the mesh's, and `MESH:NAME` when two meshes hold the name. `receive` writes the value to stdout as it is, with a line break only at a terminal, or with `-o FILE` to a new file only you can read (mode 0600; on Windows, an ACL for you, SYSTEM and Administrators). It never replaces a file, and a name that is taken stops it before the code is used.
+- **Once.** The value leaves this device once, sealed for the machine that proved the code, and the code is spent as it leaves, not when the other machine has it: this device cannot tell a value that was lost from an acknowledgement that was, and spending it on arrival could deliver twice. If the connection is cut at that moment, the other machine has nothing; run `cns secret send` again. While one machine exchanges the code, another is told it is in use.
+- **How it ends.** Three failed tries end the offer, whatever failed: a wrong code, a reply that cannot be read, or a machine that left in the middle of the exchange, which includes the code typed into another command such as `cns pair`. So do the expiry (`--expires MINUTES`, 10 by default, at most 60), Ctrl-C, and losing the relay. An offer that ended answers nothing. `send` says when the value left and whether the other machine said it arrived, when a try failed and how many are left, and why the offer ended. `send` exits 0 once the value left, 3 when the offer ended unused, 130 on Ctrl-C; `receive` exits 0 when the value arrived, 3 when the code was wrong, used, expired or ended, 1 when the relay cannot be reached or another machine is using the code right now.
+- **What is kept.** Nothing, on either side. The sending device holds the value in memory while it waits and wipes it as the offer ends; the other machine saves nothing but the file `-o` names.
+- **How it travels.** As a pairing code: a PAKE (CPace) through a room on the relay, under a use of its own, so a code from `cns pair`, `cns serve` or `cns mesh token --code` never fetches a secret, and the other way round. The relay sees neither the words nor the value. Anyone who can reach the relay can end an offer by spending its three tries, as rooms are numbered from 1 and a live code's room is easy to find: that stops the handover, and discloses nothing. [ADR 0030](docs/adr/0030-sending-a-secret-with-a-one-time-code.md) has the design.
+
+#### Concealing values in output
+
+A command that was given secrets can print one by accident: a verbose flag, a stack trace, `env`. cns replaces every secret's value it gave the command with `<concealed by cns>` in what the command prints, before you or an agent see it. Only secrets: a literal such as `--env LOG_LEVEL=debug` is shown as printed.
+
+```console
+$ cns secret run --only NPM_TOKEN -- npm publish --verbose
+npm verb authorization: Bearer <concealed by cns>
+
+$ cns run studio --env LOG_LEVEL=debug --env GH_TOKEN=cns://home/GITHUB_PAT -- 'echo $LOG_LEVEL $GH_TOKEN'
+debug <concealed by cns>
+
+$ cns secret run --no-mask --only NPM_TOKEN -- ./needs-a-terminal
+```
+
+- **Where.** `cns secret run`; `cns run DEVICE` with `--secret`, or references in `--env` and `--env-file`, on one device or several; and the MCP tool `run_command` with `secrets` or `env`, through `cns mcp` or the gateway.
+- **Who conceals.** The device that opened a secret, as only it knows which values are secrets. For `cns secret run` and `cns run`, that is this device: it opens the secrets it sends, conceals them in what it shows, and shows the literals. A variable's last binding decides: `--env TOKEN=plain` after `--secret TOKEN` is a literal, and `--env TOKEN=cns://home/TOKEN` after a literal is a secret. For `run_command`'s `secrets`, the device that runs the command opens them and conceals them before the output leaves it, for `cns mcp` and the gateway alike, unless it runs a cns from before concealing; `cns mcp` conceals the `env` values it sends. A device conceals nothing a caller sent: a caller on a cns from before concealing sees its values as printed, as before.
+- **What.** Each value, its URL-encoded form (as `encodeURIComponent` writes it) and its base64 forms, standard and URL-safe, padded and not, on stdout and stderr. Values that overlap or touch show as one mask. A value shorter than 4 bytes is not concealed, as it would match everywhere; `cns secret run` says so on stderr, by the secret's name.
+- **However it is cut.** Output arrives in pieces, so text that could be the start of a value waits until the next output or the command's end shows what it is. Output with no value in it passes unchanged, byte for byte, at once; a prompt that ends in the first characters of a value shows without them until then.
+- **A pipe, not the terminal.** To conceal, `cns secret run` gives the command pipes for its stdout and stderr; its stdin stays as it was, and its exit status and signals are as before. Programs then see no terminal and may print without colors or progress bars, and `cns secret run` ends once the command's output closes, so a program it leaves running in the background with that output keeps it waiting. `--no-mask` (`-m`) gives the command the terminal and conceals nothing.
+- **Not concealed.** Live terminals: `cns shell`, sessions (`--name`, `-d`, `--screen`) and the MCP tools `start_session` and `read_screen`, as control codes can cut a value in ways a filter cannot follow. `cns secret get` prints the value, as asked.
+- **It stops accidents.** A command that means to show a value can: reversed, in pieces with other text between them, or in an encoding cns does not list, such as the base64 of a value inside longer text. Give a command only the secrets it needs. [docs/adr/0027-concealing-secret-values.md](docs/adr/0027-concealing-secret-values.md) has the design and [specs/conceal.qnt](specs/conceal.qnt) the rules it keeps.
 
 #### Locking a device's secrets
 
@@ -295,7 +396,7 @@ cns run studio --cwd /tmp --timeout 10000 -- 'pwd; ls -la'
 
 On a terminal, `cns` prints errors in red, warnings in yellow, results that succeeded in green, and the headers of help and tables in bold. A pipe or a file gets plain text, and so do `--json`, `--usage-spec` and the output of remote commands, which `cns` passes on unchanged. `NO_COLOR=1` turns color off; `FORCE_COLOR=1` turns it on even in a pipe, and `FORCE_COLOR=0` turns it off. Windows Terminal and the Windows 10 and 11 console show it as other terminals do.
 
-`run` streams remote stdout and stderr to the corresponding local streams as they are produced, byte for byte, without prompts or added newlines, and propagates the exit status. A timeout exits with status 124. When the local reader goes away, as with `| head`, the remote command is killed and `run` exits with 141, as a local command ends on SIGPIPE.
+`run` streams remote stdout and stderr to the corresponding local streams as they are produced, byte for byte, without prompts or added newlines, and propagates the exit status. The one change: a mesh secret's value given with `--secret`, or by a reference in `--env` or `--env-file`, shows as `<concealed by cns>` (see [Concealing values in output](#concealing-values-in-output)). A timeout exits with status 124. When the local reader goes away, as with `| head`, the remote command is killed and `run` exits with 141, as a local command ends on SIGPIPE.
 
 Every command starts a fresh noninteractive shell. Shell variables and standalone `cd` commands do not persist; use `:cwd` or combine operations in one command. For interactive programs, editors and TUIs, use [`shell`](#interactive-terminals-pty).
 
@@ -893,9 +994,9 @@ The file tools take paths in the peer's own syntax. A relative path starts from 
 
 `copy_files` moves files between peers without their bytes passing through the agent: it is the copy `cns cp STUDIO:PATH NAS:PATH` makes, with both ends on peers, so the bytes go from one peer to the other through the `cns mcp` process (or the gateway, for a connector), never over a pairing of the two devices with each other. It takes `sourcePeer`, `source`, `destinationPeer`, `destination` and `recursive`, with `cns cp`'s rules for a destination that is a directory or ends with `/`, and `noTargetDirectory` for `cns cp -T`'s. It needs the `files` grant on both peers, as the other file tools do; it adds no grant. Where the copy's path exists it copies nothing, unless `overwrite` is true: then a file there is replaced, and a folder is merged into the one there, its files of the same name replaced and its others kept. Unlike `cns cp`, it follows no link: a source that is a link, a link in a folder, and a file or folder at the destination that is a link, as in a merge, are skipped and listed in `skipped`. Each file is written to a `.NAME.cns-part` beside NAME and renamed into place once whole. After the copy, each peer hashes its own file with `hashFile`, and the result lists up to 100 files with both SHA-256s, by path; `files` counts them all. A peer on a cns from before 2.22.0 cannot hash, and its files show `hash not available: NAME runs an older cns`, rather than being read back. A call stops after `timeoutMs` (5 minutes by default, at most an hour), keeping a file cut short as its partial copy. Its error names the `copy_files` call and the `cns cp` that finish the copy where it went, continuing the partial copies: for a folder under its own name, a copy into the folder that holds it; for one under a new name, a copy to the folder itself with `noTargetDirectory` (`-T`), so a retry never nests the copy inside the first. A longer copy belongs to `cns cp`, which also waits for a dropped link. Through the local daemon, the daemon must run a cns with `copy_files`; an older one gives the `cns daemon restart` to run. Through the gateway, one call copies at most 128 MiB, a file that grows past that while it is copied is stopped, and two copies run at once for the whole gateway ([gateway/README.md](gateway/README.md)). A connector keeps the tools it was approved for, so one added before 2.26.0 has no `copy_files`: once the gateway is redeployed, remove the connector and add it again to get it.
 
-`secrets: ["API_KEY", "work:TOKEN"]` on `run_command` or `start_session` names mesh secrets that the peer itself holds, as a member of their mesh. The peer opens its own copies and sets them as the program's variables, as `cns secret run --only` does there, so the values never pass through `cns mcp`, the gateway or the agent's results, unless the program prints them. It needs what the call needs anyway (`shell`, or `sessions:create` for a session), with which a program could read the secrets on that device already, so no grant changes. `list_secrets` needs `shell`. The peer needs cns 2.3.0 or later; an older one refuses before starting anything. There are no tools to print, set or remove a secret: keep a secret off devices agents use with `cns secret set --device`.
+`secrets: ["API_KEY", "work:TOKEN"]` on `run_command` or `start_session` names mesh secrets that the peer itself holds, as a member of their mesh. The peer opens its own copies and sets them as the program's variables, as `cns secret run --only` does there, so the values never pass through `cns mcp`, the gateway or the agent's results, unless the program prints them; then the peer puts `<concealed by cns>` in their place in `run_command`'s output, though not on a session's screen ([Concealing values in output](#concealing-values-in-output)). It needs what the call needs anyway (`shell`, or `sessions:create` for a session), with which a program could read the secrets on that device already, so no grant changes. `list_secrets` needs `shell`. The peer needs cns 2.3.0 or later; an older one refuses before starting anything. There are no tools to print, set or remove a secret: keep a secret off devices agents use with `cns secret set --device`.
 
-`cns mcp --env GITHUB_TOKEN,NPM_TOKEN` (or `CNS_MCP_ENV`) offers variables of the `cns mcp` process itself, such as ones the MCP client's configuration sets, to the same tools: `env: ["GITHUB_TOKEN"]` sets it, with its value there, for the program on the device, and the agent never sees the value unless the program prints it. Only the names listed are offered, and the tool's schema lists them; without `--env`, there is no `env` argument. The gateway has no environment of its own to pass on, so it offers `secrets` only.
+`cns mcp --env GITHUB_TOKEN,NPM_TOKEN` (or `CNS_MCP_ENV`) offers variables of the `cns mcp` process itself, such as ones the MCP client's configuration sets, to the same tools: `env: ["GITHUB_TOKEN"]` sets it, with its value there, for the program on the device, and the agent never sees the value unless the program prints it, and then as `<concealed by cns>` in `run_command`'s output. Only the names listed are offered, and the tool's schema lists them; without `--env`, there is no `env` argument. The gateway has no environment of its own to pass on, so it offers `secrets` only.
 
 By default the client starts `cns mcp` and talks to it over stdin and stdout. With a device's name, `cns mcp studio`, the tools use that paired device, reaching it for each call as `cns run` does: over the local daemon's link to it, or a connection of their own. Without one (`--state PATH` names another daemon) they use the devices linked to this device's daemon, chosen by name in each call, which suits devices that only link out to yours. `--cwd PATH` (or `CNS_CWD`) sets the working directory for calls that do not pass `cwd`.
 
@@ -1054,6 +1155,8 @@ Pushing a tag `vX.Y.Z` that matches `package.json`'s version runs `.github/workf
 A paired device can do on this one what it was granted, as the user running the daemon: `shell` and `sessions:create` amount to running any command, `skills` reads only `~/.agents/skills`, without its hidden files, `port:N` reaches only that port on localhost, and `proxy` reaches every TCP port of the hosts on this device's private local networks, but not this device itself. Pairing, `cns mesh join` and `cns mesh token` let the other side use `all` unless `--grant` or `--allow` says less: give less to a device that does not need it all, and take it back with `cns peer revoke` or `cns mesh allow`. A member of a mesh this device joined can do what `cns mesh allow` lets members do here (see [Meshes](#meshes)), and can read the secrets set for every member of that mesh (see [Mesh secrets](#mesh-secrets)). Only paired devices that authenticate with their identities can connect, and every link is encrypted end to end (see [Paired devices](#paired-devices)), so the daemon listens on every interface by default; `--bind` narrows it. Browser-origin WebSocket requests are rejected. A paired device's daemon that this device lets use something learns this device's network cards over their link, for `cns wake`: each MAC address with its IPv4 address and prefix on a local network, whichever addresses `--bind` listens on. That grants it nothing more; one command's connection, a device granted nothing and the cns gateway, which never opens a daemon link, learn none.
 
 A one-off code from `cns serve` lets whoever holds it run one command of their choosing as the serving user, once the person at `cns serve` allows it, or at once with `--yes`. Show the code only to the device it is meant for, and read the command before you allow it.
+
+A code from `cns secret send` gives the secret to the first machine that types it. Show it only to the person it is for. If `cns secret send` says it handed the secret over and that person has nothing, someone else took it: change the secret at its source.
 
 Daemon control uses authenticated Cap’n Web RPC on a separate loopback endpoint, with its token in private local state. Keep the state directory private. Commands queued with `cns run --when-online` or `--at` wait there in plain text, never with a secret's value, and reach only the identity they were queued for, with what it grants when they run. Peer selection prevents accidental routing; it is not an authorization boundary or sandbox.
 
