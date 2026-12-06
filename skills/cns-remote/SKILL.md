@@ -165,7 +165,16 @@ Explorer, an editor), rather than copy files back and forth:
 ```sh
 cns mount studio:~/projects                  # WebDAV on 127.0.0.1:4918, until Ctrl-C
 cns mount studio:/srv/www --local 14918      # another port here when 4918 is taken
+cns mount --all                              # one drive, a folder for each device that grants files
+cns mount studio:~/projects nas              # one drive: /studio/ is ~/projects there, /nas/ nas's home
 ```
+
+- With `--all` or several devices, the drive has a folder per device, named as the device is
+  here, and stderr says `cns: serving studio:PATH as /studio/ via ...` for each as it is
+  reached. A device that cannot be reached or refuses is left out, with a line that says why and
+  what to run, and joins once it answers; the mount goes on. Nothing can be saved at the top
+  level, and a move between two devices' folders is refused (502): copy, then delete on the
+  first device with the `cns run` line the refusal prints.
 
 - Run it as a background process and wait for its stderr line `cns: serving studio:PATH via
   ...`. stdout has the drive's URL, a password made for this mount, and how to mount it on

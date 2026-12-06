@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
@@ -56,10 +57,10 @@ async function listing(dav: Dav, uri: string, depth = "1", headers: Record<strin
   return [...(await response.text()).matchAll(/<D:href>([^<]*)<\/D:href>/g)].map((match) => decodeURIComponent(match[1]!)).sort();
 }
 
-/** `cns mount` on `device`, once it serves: the child, its port and its password. */
-async function mounting(t: TestContext, device: TestDevice, folder: string, cns?: string[]) {
+/** `cns mount` of `folder`, or with those words, on `device`, once it serves: the child, its port and its password. */
+async function mounting(t: TestContext, device: TestDevice, folder: string | string[], cns?: string[]) {
   const port = await unusedPort("127.0.0.1");
-  const child = launchCli(t, ["mount", folder, "--local", port], { env: device.env }, cns);
+  const child = launchCli(t, ["mount", ...[folder].flat(), "--local", port], { env: device.env }, cns);
   child.child.stdin.end();
   await child.waitFor("cns: serving ");
   const password = /password: ([A-Za-z0-9_-]{22})\)/.exec(child.stdout)?.[1];
@@ -372,4 +373,164 @@ test("a device on a cns without moveFile or renameFile: saves are written in pla
   assert.equal((await dav("PROPFIND", "/", { headers: { Depth: "0" } })).status, 403);
   assert.equal(await within(child.exited, "the mount ending once studio was removed here", () => child.output), 3, child.output);
   assert.match(child.stderr, /cns: No paired device is saved as studio\. Pair with it first: cns pair\. cns peers lists the paired devices\.\n$/);
+});
+
+/** What the drive's top level lists, asked again until `ready` holds for it, for up to `ms`. */
+async function until(dav: Dav, ready: (listed: string[]) => boolean, what: string, output: () => string, ms = 45000): Promise<string[]> {
+  for (const deadline = Date.now() + ms; ;) {
+    const listed = await listing(dav, "/");
+    if (ready(listed)) return listed;
+    if (Date.now() > deadline) throw new Error(`Waiting for ${what}; the drive lists ${listed.join(" ")}:\n${output()}`);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+test("--all: a folder for each paired device that grants files; one that cannot be reached or does not grant files holds up nothing; the top level stays; a move between two devices is refused; a device paired later joins, one unpaired leaves",
+  { skip: !posix, timeout: 180000 }, async (t) => {
+  const devices = await testDevices(t, "cns-mount-all-");
+  const laptop = await devices.device("laptop");
+  const [studio, nas, box, pi] = [await devices.device("studio"), await devices.device("nas"), await devices.device("box"), await devices.device("pi")];
+  for (const device of [studio, nas, box, pi]) await devices.up(device);
+  for (const device of [studio, nas, pi]) await devices.pair(device, laptop, { hostGrants: "files" });
+  await devices.pair(box, laptop, { hostGrants: "shell" });
+  await writeFile(path.join(studio.dir, "a.txt"), "studio's");
+  await writeFile(path.join(nas.dir, "n.txt"), "nas's");
+  await symlink(path.join(nas.dir, "n.txt"), path.join(studio.dir, "link.txt"));
+  // pi stops, and its port takes connections and answers none: each attempt to reach it waits until it gives up.
+  assert.equal((await devices.cli(pi, ["stop", "--state", pi.state])).code, 0);
+  const sockets = new Set<net.Socket>();
+  const silent = net.createServer((socket) => { sockets.add(socket); socket.on("error", () => {}); });
+  await new Promise<void>((resolve) => silent.listen(Number(pi.port), "127.0.0.1", resolve));
+  const quiet = () => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); silent.close(resolve); });
+  t.after(quiet);
+
+  const { child, port, password, dav } = await mounting(t, laptop, "--all");
+  assert.equal(child.stdout, [
+    `Drive:    http://127.0.0.1:${port}/  (user: cns, password: ${password})`,
+    "macOS:    Finder > Go > Connect to Server, then the drive's URL",
+    `Windows:  net use * http://127.0.0.1:${port}/ /user:cns *`,
+    `Linux:    dav://127.0.0.1:${port}/ in GNOME Files, webdav://127.0.0.1:${port}/ in Dolphin`,
+    "",
+  ].join("\n"));
+  assert.match(child.stderr, /^cns: serving a folder for each paired device that lets this one use its files, once it is reached \(Ctrl-C stops; eject the drive first\)\n/);
+  await child.waitFor(`cns: serving studio:${studio.dir} as /studio/ via a direct link\n`);
+  await child.waitFor(`cns: serving nas:${nas.dir} as /nas/ via a direct link\n`);
+
+  // While the first attempt to reach pi still waits, the top level and the other folders answer at once, and pi's says why.
+  assert.deepEqual(await listing(dav, "/"), ["/", "/nas/", "/studio/"]);
+  assert.ok((await listing(dav, "/studio/")).includes("/studio/a.txt"));
+  const reaching = await dav("PROPFIND", "/pi/", { headers: { Depth: "1" } });
+  assert.equal(reaching.status, 503);
+  assert.equal(await reaching.text(), "pi is being reached; its folder shows on the drive once it is.\n");
+  assert.equal(child.stderr.includes("pi's folder"), false, child.stderr);
+
+  // Each folder is the drive cns mount DEVICE:PATH serves, over that device's link: links refused, deletes refused with the line that deletes.
+  assert.equal(await (await dav("GET", "/studio/a.txt")).text(), "studio's");
+  assert.equal((await dav("GET", "/studio/link.txt")).status, 403);
+  assert.equal((await dav("PUT", "/nas/new.txt", { body: "new" })).status, 201);
+  assert.equal(await readFile(path.join(nas.dir, "new.txt"), "utf8"), "new");
+  let before = child.stderr.length;
+  assert.equal((await dav("DELETE", "/studio/a.txt")).status, 403);
+  await child.waitFor(`To delete it, run: ${hint((quote) => `rm -- ${quote(path.join(studio.dir, "a.txt"))}`)}\n`, before);
+
+  // The top level: nothing saved or made there, and no device's folder renamed or deleted.
+  for (const [method, uri] of [["PUT", "/x.txt"], ["MKCOL", "/made"], ["DELETE", "/studio/"], ["DELETE", "/"]] as const) {
+    assert.equal((await dav(method, uri, method === "PUT" ? { body: "x" } : {})).status, 403, `${method} ${uri}`);
+  }
+  const move = (from: string, to: string) => dav("MOVE", from, { headers: { Destination: `http://127.0.0.1:${port}${to}` } });
+  assert.equal((await move("/studio/", "/renamed/")).status, 403);
+  assert.equal((await move("/studio/a.txt", "/a.txt")).status, 403);
+  assert.deepEqual(await listing(dav, "/"), ["/", "/nas/", "/studio/"]);
+
+  // Between two devices a move is refused, with the line that deletes the original, and nothing moves; a copy is made, and saved whole.
+  before = child.stderr.length;
+  assert.equal((await move("/studio/a.txt", "/nas/a.txt")).status, 502);
+  await child.waitFor(`MOVE /studio/a.txt: cns mount moves files within one device's folder, so nothing is half moved: copy a.txt to nas, which the drive does, then delete the original. To delete it, run: ${hint((quote) => `rm -- ${quote(path.join(studio.dir, "a.txt"))}`)}\n`, before);
+  assert.deepEqual((await readdir(nas.dir)).filter((name) => name.includes("a.txt")), []);
+  assert.equal((await dav("COPY", "/studio/a.txt", { headers: { Destination: `http://127.0.0.1:${port}/nas/a.txt` } })).status, 201);
+  assert.deepEqual([await readFile(path.join(studio.dir, "a.txt"), "utf8"), await readFile(path.join(nas.dir, "a.txt"), "utf8")], ["studio's", "studio's"]);
+
+  // box does not let this device use its files: it is not asked, nor on the drive.
+  assert.equal((await dav("PROPFIND", "/box/", { headers: { Depth: "0" } })).status, 404);
+  assert.equal(child.stderr.includes("box"), false, child.stderr);
+
+  // pi could not be reached: said once, and its folder says why; once it is back, it joins.
+  await child.waitFor("cns: pi's folder is left out until it can be reached (");
+  const away = await dav("GET", "/pi/x.txt");
+  assert.equal(away.status, 503);
+  assert.match(await away.text(), /^pi's folder is left out until it can be reached \(.+\); cns doctor pi says why\.\n$/);
+  await quiet();
+  await devices.up(pi, pi.port);
+  await until(dav, (listed) => listed.includes("/pi/"), "pi to join", () => child.output);
+  await child.waitFor(`cns: serving pi:${pi.dir} as /pi/ via a direct link\n`);
+  assert.equal(child.stderr.split("pi's folder is left out").length, 2, child.stderr);
+
+  // nas stops, and is asked again while its record here is away and once it is back: no request comes between, and nas comes back.
+  const record = path.join(laptop.dir, "peers", "nas");
+  const aside = path.join(path.dirname(laptop.dir), "nas-record");
+  before = child.output.length;
+  assert.equal((await devices.cli(nas, ["stop", "--state", nas.state])).code, 0);
+  await child.waitFor("cns: nas's folder is left out until it can be reached (", before);
+  await rename(record, aside);
+  await child.waitFor("cns: nas's folder is left out: No paired device is saved as nas. Pair with it first: cns pair.", before);
+  await rename(aside, record);
+  await devices.up(nas, nas.port);
+  await child.waitFor("cns: reconnected to nas via a direct link\n", before);
+  assert.deepEqual(await listing(dav, "/"), ["/", "/nas/", "/pi/", "/studio/"]);
+  assert.equal(await (await dav("GET", "/nas/n.txt")).text(), "nas's");
+
+  // A device paired later joins; one removed here leaves.
+  const late = await devices.device("late");
+  await devices.up(late);
+  await devices.pair(late, laptop, { hostGrants: "files" });
+  await until(dav, (listed) => listed.includes("/late/"), "late to join", () => child.output);
+  assert.equal((await devices.cli(laptop, ["peer", "remove", "nas"])).code, 0);
+  await until(dav, (listed) => !listed.includes("/nas/"), "nas to leave", () => child.output);
+  await child.waitFor("cns: nas's folder left the drive: nas is no longer paired here as it was, or no longer lets this device use its files.\n");
+  assert.equal((await dav("GET", "/nas/n.txt")).status, 404);
+  assert.deepEqual(await listing(dav, "/"), ["/", "/late/", "/pi/", "/studio/"]);
+
+  child.child.kill("SIGINT");
+  assert.equal(await child.exited, 130, child.output);
+});
+
+test("named devices: DEVICE:PATH names a device's folder; one that does not grant files is left out with what to run there, and joins once it does",
+  { skip: !posix, timeout: 120000 }, async (t) => {
+  const devices = await testDevices(t, "cns-mount-named-");
+  const laptop = await devices.device("laptop");
+  const [studio, box] = [await devices.device("studio"), await devices.device("box")];
+  for (const device of [studio, box]) await devices.up(device);
+  await devices.pair(studio, laptop, { hostGrants: "files" });
+  await devices.pair(box, laptop, { hostGrants: "shell" });
+  await mkdir(path.join(studio.dir, "proj"));
+  await writeFile(path.join(studio.dir, "proj", "p.txt"), "p");
+  await writeFile(path.join(box.dir, "b.txt"), "b");
+
+  // A DEVICE:PATH is a word of its own; each name is a paired device; --all needs one that grants files.
+  const joined = await devices.cli(laptop, ["mount", "box,studio:proj"]);
+  assert.equal(joined.code, 1, joined.output);
+  assert.match(joined.stderr, /Give each DEVICE:PATH a word of its own, as a PATH may hold commas: cns mount box studio:proj\n/);
+  const unknown = await devices.cli(laptop, ["mount", "studio,nowhere"]);
+  assert.equal(unknown.code, 1, unknown.output);
+  assert.match(unknown.stderr, /No paired device is saved as nowhere\./);
+  const none = await devices.cli(box, ["mount", "--all"]);
+  assert.equal(none.code, 1, none.output);
+  assert.match(none.stderr, /No paired device lets this one use its files; cns peers shows what each grants\. To allow it, run on one: cns peer grant NAME files/);
+
+  const { child, dav } = await mounting(t, laptop, ["studio:proj", "box"]);
+  await child.waitFor(`cns: serving studio:${path.join(studio.dir, "proj")} as /studio/ via a direct link\n`);
+  const refusal = "box's folder is left out: box does not let this device use its files. To allow it, run on box: cns peer grant laptop files";
+  await child.waitFor(`cns: ${refusal}\n`);
+  assert.deepEqual(await listing(dav, "/"), ["/", "/studio/"]);
+  assert.deepEqual(await listing(dav, "/studio/"), ["/studio/", "/studio/p.txt"]);
+  const refused = await dav("GET", "/box/b.txt");
+  assert.deepEqual([refused.status, await refused.text()], [403, `${refusal}\n`]);
+
+  // Granted on box: its folder joins once box is asked again.
+  assert.equal((await devices.cli(box, ["peer", "grant", "laptop", "files", "--state", box.state])).code, 0);
+  await until(dav, (listed) => listed.includes("/box/"), "box to join", () => child.output);
+  assert.equal(await (await dav("GET", "/box/b.txt")).text(), "b");
+  assert.equal(child.stderr.split(refusal).length, 2, "said once, though asked again");
+  child.child.kill("SIGINT");
+  assert.equal(await child.exited, 130, child.output);
 });

@@ -106,11 +106,17 @@ export function runLine(device: string, platform: string, command: (quote: Quote
   return `cns run ${device} -- ${word(line, here === "PowerShell" ? "PowerShell" : "Bash")}`;
 }
 
+/** A device's drive (mountStore), which also says how to delete a file there, as it does not. */
+export interface MountView extends Store {
+  /** How to delete what `names` name: `To delete it, run: LINE` (as a refused DELETE says it). */
+  deleting(names: string[]): Promise<string>;
+}
+
 /**
  * The drive over a paired device's folder `root`, through `use`: as Finder sees it, with its own
  * files in memory, or as any other client, which sees and writes the device's own.
  */
-export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS }: MountOptions): (finder: boolean) => Store {
+export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS }: MountOptions): (finder: boolean) => MountView {
   const paths = platform === "win32" ? path.win32 : path.posix;
   const at = (names: string[]) => names.length ? paths.join(root, ...names) : root;
   const key = (names: string[]) => names.join("/");
@@ -214,6 +220,10 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
     if (!found) throw new DavError(404, `There is nothing at ${at(names)} on ${device}.`);
     return found;
   };
+  // ADR 0017 has not decided how a paired device's files are removed (its removeFile). Until it
+  // has, a delete is refused with the command that does it with the shell grant; a device that
+  // lists removeFile would then get it here, by root and name, as moveFile is.
+  const deleting = async (names: string[]) => instead("delete it", removeCommand(platform, at(names), (await existing(names)).kind === "directory"));
   const folder = async (names: string[]) => {
     if ((await find(names))?.kind !== "directory") throw new DavError(409, `There is no folder ${at(names)} on ${device} to hold it.`);
   };
@@ -309,7 +319,7 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
   // One save per name, in any case, at a time: the next waits for it, so the last to end wins, whole.
   const saving = new Map<string, Promise<unknown>>();
 
-  const view = (finder: boolean): Store => {
+  const view = (finder: boolean): MountView => {
     const finders = (names: string[]) => finder && names.length > 0 && finderName(names.at(-1)!, folds);
     return {
       async stat(names, fresh) {
@@ -458,14 +468,15 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
           return;
         }
         if (!names.length) throw new DavError(403, "The drive's root stays.");
-        const found = await existing(names);
-        // ADR 0017 has not decided how a paired device's files are removed (its removeFile). Until it
-        // has, a delete is refused with the command that does it with the shell grant; a device that
-        // lists removeFile would then get it here, by root and name, as moveFile is.
-        const recursive = found.kind === "directory";
-        const why = `did not delete ${at(names)} on ${device}: cns mount does not delete files yet. ${instead("delete it", removeCommand(platform, at(names), recursive))}`;
+        const why = `did not delete ${at(names)} on ${device}: cns mount does not delete files yet. ${await deleting(names)}`;
         say(why);
         throw new DavError(403, why);
+      },
+      async deleting(names) {
+        checked(names);
+        // Finder's own are in memory here, not on the device, whose own may have the same name.
+        if (finders(names)) { finderFile(names); return "The drive deletes this one, as Finder's own files are in its memory."; }
+        return await deleting(names);
       },
       async touch(names, mtimeMs) {
         checked(names);
@@ -473,6 +484,95 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
         await existing(names);
         await call((files) => files.setModified(at(names), mtimeMs));
         forget(names);
+      },
+    };
+  };
+  const views = [view(false), view(true)];
+  return (finder) => views[Number(finder)]!;
+}
+
+/** A paired device's folder on a drive of several (devicesStore), as commands/mount.ts keeps it. */
+export interface DeviceFolder {
+  /** When its link came up, while it has one: the drive's top level lists only such folders. */
+  readonly since: number | undefined;
+  /** Its folder as Finder or another client sees it (mountStore); throws a DavError that says why when it cannot be used now. */
+  view(finder: boolean): MountView;
+}
+
+/**
+ * The drive of cns mount --all: at its top level a folder for each device in `folders`, by its
+ * name here, while it has a link, and each that device's own drive (mountStore). The top level is
+ * read-only: nothing is saved or made there, and no device's folder is renamed or deleted. Its
+ * time is that of the last change to the folders it lists, so a client that keeps a listing asks
+ * again. A move between two devices' folders is 502, as RFC 4918 answers a move to another server,
+ * so nothing is half moved; a copy reads from one and saves on the other, whole, as any save.
+ */
+export function devicesStore(folders: () => ReadonlyMap<string, DeviceFolder>): (finder: boolean) => Store {
+  const top = (what: string) => new DavError(403, `${what}: the drive's top level is a folder for each device, which stays as it is. Save, make folders and move files inside those.`);
+  let shown: string | undefined;
+  let changed = Date.now();
+  /** The folders the top level lists now, those with a link; once they are not the ones it listed before, its time is now. */
+  const listed = () => {
+    const now = [...folders()].filter(([, folder]) => folder.since !== undefined);
+    const names = now.map(([name]) => name).sort().join("/");
+    if (names !== shown) [shown, changed] = [names, Date.now()];
+    return now;
+  };
+  const view = (finder: boolean): Store => {
+    /** The drive of the device whose folder `names` start with, and the names inside it; undefined for a name that is no device's here. */
+    const inside = (names: string[]) => {
+      const folder = folders().get(names[0]!);
+      return folder && { store: folder.view(finder), rest: names.slice(1) };
+    };
+    /** As inside, for a request that needs the device: one that is not on the drive is `status`. */
+    const within = (names: string[], status = 404) => {
+      const found = inside(names);
+      if (!found) throw new DavError(status, `There is no device ${names[0]} on this drive: its top level has a folder for each device it holds.`);
+      return found;
+    };
+    return {
+      async stat(names, fresh) {
+        if (!names.length) {
+          listed();
+          return { name: "", folder: true, size: 0, mtimeMs: changed };
+        }
+        const found = inside(names);
+        return found && await found.store.stat(found.rest, fresh);
+      },
+      async list(names) {
+        if (!names.length) return listed().map(([name, folder]) => ({ name, folder: true, size: 0, mtimeMs: folder.since! }));
+        const { store, rest } = within(names);
+        return await store.list(rest);
+      },
+      async read(names, start, end, expected) {
+        const { store, rest } = within(names);
+        return await store.read(rest, start, end, expected);
+      },
+      async write(names, body, check) {
+        if (names.length < 2) throw top(`/${names.join("/")} is not saved`);
+        const { store, rest } = within(names, 409);
+        return await store.write(rest, body, check);
+      },
+      async mkdir(names) {
+        if (names.length < 2) throw top(`/${names.join("/")} is not made`);
+        const { store, rest } = within(names, 409);
+        await store.mkdir(rest);
+      },
+      async move(from, to, overwrite) {
+        if (from.length < 2 || to.length < 2) throw top(`/${from.join("/")} is not moved`);
+        const { store, rest } = within(from);
+        if (from[0] !== to[0]) throw new DavError(502, `cns mount moves files within one device's folder, so nothing is half moved: copy ${from.at(-1)} to ${to[0]}, which the drive does, then delete the original. ${await store.deleting(rest)}`);
+        return await store.move(rest, to.slice(1), overwrite);
+      },
+      async remove(names) {
+        if (names.length < 2) throw top(`/${names.join("/")} is not deleted`);
+        const { store, rest } = within(names);
+        await store.remove(rest);
+      },
+      async touch(names, mtimeMs) {
+        if (!names.length) throw top("/ keeps its time");
+        const { store, rest } = within(names);
+        await store.touch(rest, mtimeMs);
       },
     };
   };

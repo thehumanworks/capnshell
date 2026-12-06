@@ -47,12 +47,14 @@ export interface DavOptions {
   say(message: string): void;
   /** Called for each request once it is authenticated, before it is served: a DavError it throws is the answer. */
   admit?(): void;
+  /** PARALLEL requests at once in each top-level folder, rather than in all: each is another device's (cns mount --all). */
+  lanes?: boolean;
 }
 
 const REALM = "cns";
 /** How long a Digest nonce is good for: then the client is asked again, without the password. */
 const NONCE_MS = 10 * 60 * 1000;
-/** Requests served at once; more wait their turn. */
+/** Requests served at once, in all or in each lane; more wait their turn. */
 const PARALLEL = 8;
 /** The most a LOCK, PROPPATCH or MKCOL body may hold: each is a few hundred bytes of XML, or none. */
 const BODY_BYTES = 64 * 1024;
@@ -142,13 +144,18 @@ function authenticator(password: string): (request: Request) => Response | undef
   };
 }
 
-/** A turn among `size`: what it resolves with ends the turn. */
-function turns(size: number): () => Promise<() => void> {
-  let free = size;
-  const waiting: Array<() => void> = [];
-  const release = () => { const next = waiting.shift(); if (next) next(); else free++; };
-  return () => new Promise((resolve) => {
-    if (free > 0) { free--; resolve(release); } else waiting.push(() => resolve(release));
+/** A turn among `size` in a lane: what it resolves with ends the turn. A lane none uses is dropped. */
+function turns(size: number): (lane: string) => Promise<() => void> {
+  const lanes = new Map<string, { free: number; waiting: Array<() => void> }>();
+  return (name) => new Promise((resolve) => {
+    let lane = lanes.get(name);
+    if (!lane) lanes.set(name, lane = { free: size, waiting: [] });
+    const release = () => {
+      const next = lane.waiting.shift();
+      if (next) next();
+      else if (++lane.free === size) lanes.delete(name);
+    };
+    if (lane.free > 0) { lane.free--; resolve(release); } else lane.waiting.push(() => resolve(release));
   });
 }
 
@@ -190,7 +197,7 @@ function properties(body: string): Array<{ space: string; name: string; value: s
 }
 
 /** The fetch handler of cns mount's server: each request checked, then answered from `store`. */
-export function davHandler({ store: files, password, port, say, admit }: DavOptions): (request: Request) => Promise<Response> {
+export function davHandler({ store: files, password, port, say, admit, lanes = false }: DavOptions): (request: Request) => Promise<Response> {
   // Only programs on this device that name it so: a page in a browser, or a name another site
   // points at 127.0.0.1 (DNS rebinding), sends another Host or an Origin.
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, ...port === 80 ? ["127.0.0.1", "localhost"] : []]);
@@ -310,7 +317,8 @@ export function davHandler({ store: files, password, port, say, admit }: DavOpti
     }
     const challenge = authorized(request);
     if (challenge) return challenge;
-    const done = await turn();
+    // A device that is slow to answer, or whose link is being reached again, holds up only its own folder.
+    const done = await turn(lanes ? new URL(request.url).pathname.split("/")[1] ?? "" : "");
     try {
       admit?.();
       return await serve(request, namesOf(new URL(request.url)), typeof files === "function" ? files(request) : files);
