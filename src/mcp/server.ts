@@ -6,6 +6,7 @@ import { DEFAULT_UNTIL_MS, describeExit, formatSessions } from "../session-text.
 import { copy, duration, PARALLEL_FILES, remoteSide, size, type Side } from "../commands/copy.js";
 import { AT_ONCE, atOnce, failure } from "../commands/multi-run.js";
 import { shellWord } from "../commands/upgrade.js";
+import { concealResult, variablePatterns } from "../concealed-output.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { ALL_MATCHES, DEVICE_MATCHES, FIND_TIMEOUT_MS, foundNotes, namePattern, newestFirst, searchOn, tooComplex, type Failed, type Link as SearchLink, type Narrowing, type Searched } from "../find.js";
 import { CNS_VERSION, describeVersion, reportedVersion, versionOrder } from "../version.js";
@@ -36,7 +37,7 @@ const instructions = `cns runs commands and terminal programs on other machines 
 - To find a file by name when you do not know which peer or folder holds it, use find_files: it searches every peer at once and lists the matches newest first.
 - To move a file or directory from one peer to another, use copy_files, not read_file and write_file: the bytes go from peer to peer, and only counts, sizes and hashes come back.
 - Peers keep agent skills in ~/.agents/skills: list_skills shows each one's name and description, read_skill reads its SKILL.md and then the files it points to, and search_skills finds text in them. When a task matches a skill's description, read that skill first and follow it.
-- For mesh secrets, such as API keys and tokens, list_secrets shows the names a peer holds. Pass names as secrets to run_command or start_session: the peer sets them as the program's environment variables, and their values never appear in results unless the program prints them. Do not print them.
+- For mesh secrets, such as API keys and tokens, list_secrets shows the names a peer holds. Pass names as secrets to run_command or start_session: the peer sets them as the program's environment variables, and their values never appear in results unless the program prints them. A value run_command's program prints comes back as <concealed by cns> from a peer on a current cns; a session's screen shows it as it is. Do not print them.
 - Name a peer by the name list_peers gives it. A paired device keeps its name, but its ID (such as p4) changes whenever it reconnects, so pass an ID only for a peer that has no name. When several peers are connected, pass peer to choose one.`;
 
 const peer = z.string().min(1).max(64).optional()
@@ -52,7 +53,8 @@ const dimension = z.int().min(1).max(1000);
 const secrets = z.array(z.string().regex(/^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}:)?[A-Za-z_][A-Za-z0-9_]{0,127}$/, "A secret is NAME, or MESH:NAME when two meshes hold the name."))
   .min(1).max(MAX_ENV_VARIABLES).optional()
   .describe("Mesh secrets the peer holds, such as API keys, to set as the program's environment variables: each NAME, or MESH:NAME, from list_secrets. " +
-    "The peer opens its own copies, so values never pass through this server or show in results unless the program prints them.");
+    "The peer opens its own copies, so values never pass through this server or show in results unless the program prints them; " +
+    "in run_command's output the peer then puts <concealed by cns> in their place.");
 
 const exitSchema = z.object({
   exitCode: z.int().nullable(),
@@ -842,7 +844,8 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
   const env = names.length ? {
     env: z.array(z.enum(names as [string, ...string[]])).min(1).max(MAX_ENV_VARIABLES).optional()
       .describe(`Variables from where this MCP server runs to set for the program, by name: ${names.join(", ")}. ` +
-        "The server sends their values over the encrypted link, so they never show in results unless the program prints them."),
+        "The server sends their values over the encrypted link, so they never show in results unless the program prints them, " +
+        "and in run_command's output it puts <concealed by cns> in their place."),
   } : {};
   const passed = names.length ? `\n- Variables from where this server runs can be set for programs by name: pass env, such as ["${names[0]}"], to run_command or start_session. They are ${names.join(", ")}. Do not print them.` : "";
   const mcp = new McpServer({ name: "cns", title: "Cap'n Shell", version: CNS_VERSION }, { instructions: instructions + passed });
@@ -910,10 +913,12 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
       const timeoutMs = args.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
       // Only a call that names secrets sends the option, so every other call still runs on a peer with an older cns.
       const options = { cwd: args.cwd ?? target.cwd, timeoutMs, ...args.secrets ? { secrets: args.secrets } : {}, ...localEnv(env) };
+      // The peer conceals the values env gave it; this server does too, as a peer on an older cns does not (ADR 0027).
+      const { patterns } = variablePatterns(options.env);
       const tooOld = (error: unknown, peerId: string) => older(error, link, peerId, "secrets for agents", SECRETS_RELEASE);
       if (args.peers === undefined) {
         const peerId = await link.peer(args.peer);
-        return ran(peerId, await link.controller.run(peerId, args.command, options).catch(async (error: unknown) => { throw await tooOld(error, peerId); }), timeoutMs);
+        return ran(peerId, concealResult(await link.controller.run(peerId, args.command, options).catch(async (error: unknown) => { throw await tooOld(error, peerId); }), patterns), timeoutMs);
       }
       const { peers, twice } = await choosePeers(link, target, args.peers === "all" ? undefined : args.peers, "run on");
       total = peers.length;
@@ -938,7 +943,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
           try {
             const answer = link.controller.run(peerId, args.command, options);
             // With timeoutMs 0 the call waits as long as the peer's link answers, which gives up on one that stops within 45 seconds.
-            const result = timeoutMs ? await within(timeoutMs + RUN_GRACE_MS, answer, late) : await answer;
+            const result = concealResult(timeoutMs ? await within(timeoutMs + RUN_GRACE_MS, answer, late) : await answer, patterns);
             // Its output comes whole, up to the 1 MiB a peer keeps, and only what any share of the output may show is held,
             // so a call holds at most AT_ONCE peers' whole output at a time.
             const stdout = keep(result.stdout);
