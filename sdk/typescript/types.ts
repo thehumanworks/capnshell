@@ -810,13 +810,15 @@ export interface ProxyFlags extends GlobalFlags {
 }
 
 export interface MountArgs {
-  /** The folder, written DEVICE:PATH */
-  folder: string;
+  /** The folder, written DEVICE:PATH; or several devices, each DEVICE or DEVICE:PATH, separated by spaces (names alone also by commas), for a folder for each */
+  folder?: string[];
 }
 
 export interface MountFlags extends GlobalFlags {
   /** The port to listen on here, on 127.0.0.1 only (default: 4918) */
   local?: string;
+  /** A folder for each paired device that lets this one use its files, its home unless named DEVICE:PATH */
+  all?: boolean;
 }
 
 export interface IdentityFlags extends GlobalFlags {

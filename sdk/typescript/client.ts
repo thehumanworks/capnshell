@@ -60,7 +60,7 @@ export class Cns {
   readonly forward: Forward;
   /** Reach hosts on a paired device's local networks: a SOCKS5 proxy on 127.0.0.1 here whose connections leave from there */
   readonly proxy: Proxy;
-  /** Use a folder on a paired device as a drive here: a WebDAV server on 127.0.0.1, behind a password, for Finder, Explorer and Linux file managers */
+  /** Use a folder on a paired device, or on each, as a drive here: a WebDAV server on 127.0.0.1, behind a password, for Finder, Explorer and Linux file managers */
   readonly mount: Mount;
   /** Show this device's identity for pairing, creating it on first use */
   readonly identity: Identity;
@@ -1952,18 +1952,18 @@ export class Proxy {
   }
 }
 
-/** Use a folder on a paired device as a drive here: a WebDAV server on 127.0.0.1, behind a password, for Finder, Explorer and Linux file managers */
+/** Use a folder on a paired device, or on each, as a drive here: a WebDAV server on 127.0.0.1, behind a password, for Finder, Explorer and Linux file managers */
 export class Mount {
   private runner: CliRunner;
 
   constructor(runner: CliRunner) {
     this.runner = runner;
   }
-  /** mount [-l --local <port>] <folder> */
+  /** mount [-l --local <port>] [-a --all] [folder]… */
   async exec(args: MountArgs, flags?: MountFlags): Promise<CliResult> {
     const cmdArgs: string[] = ["mount"];
     cmdArgs.push(...this.buildFlagArgs(flags));
-    if (args.folder !== undefined) { cmdArgs.push(String(args.folder)); }
+    if (args.folder !== undefined) { cmdArgs.push(...args.folder); }
     return this.runner.run(cmdArgs);
   }
 
@@ -1972,6 +1972,7 @@ export class Mount {
     if (!flags) return result;
     if (flags.tokenFile !== undefined) { result.push("--token-file", String(flags.tokenFile)); }
     if (flags.local !== undefined) { result.push("--local", String(flags.local)); }
+    if (flags.all) { result.push("--all"); }
     return result;
   }
 }
