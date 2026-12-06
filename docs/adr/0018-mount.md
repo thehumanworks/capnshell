@@ -226,7 +226,10 @@ asked for many devices to feel like one (2026-12-06).
   once (each new refusal once), and it is asked again with forward's backoff, 15 s at most. Inside
   its folder a refusal is 403 at once; a device not reached yet is 503 at once; one whose link was
   lost waits up to 10 s, as a single mount does. A refusal does not end the mount: it ends only on
-  a signal, and at start for a name not paired, no device to serve or a port in use.
+  a signal, and at start for a name not paired, no device to serve or a port in use. A device on
+  an older cns is not left out: every release has the calls a listing and a read need, so it is
+  served as a single mount serves it, saves in place and no renames, each said once with `cns
+  upgrade`.
 - **Nothing waits on another device.** Requests are served 8 at a time per top-level folder, not 8
   in all, so a device that hangs or is being reached again holds up only its own folder. The top
   level is listed from the links' state alone, never asked of a device.
