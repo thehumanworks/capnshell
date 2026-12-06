@@ -430,6 +430,28 @@ test("cp takes a local path and a DEVICE:PATH, or two DEVICE:PATHs, scp style", 
   }
 });
 
+test("cp copies to several devices, DEVICE,DEVICE:PATH or --all with :PATH, from this device only", { skip: !posix }, () => {
+  const names = (config: PeerConfig) => config.fleet?.map((device) => device.name);
+  const several = parseOptions(["cp", "-r", "./site", "studio,pi:/srv/"]);
+  assert.deepEqual([names(several), several.expect, several.copyTo], [["studio", "pi"], expected, undefined]);
+  assert.deepEqual(several.copy, { source: { path: "./site" }, destination: { path: "/srv/" }, recursive: true });
+  // Every paired device but the gateway, with the path on each after the colon.
+  for (const all of ["--all", "-a"]) {
+    const config = parseOptions(["cp", all, "-T", "./dots", ":~/.config"]);
+    assert.deepEqual([names(config), config.copy?.destination, config.copy?.noTargetDirectory], [["pi", "studio"], { path: "~/.config" }, true]);
+  }
+  assert.deepEqual(parseOptions(["cp", "a", "studio,pi:"]).copy?.destination, { path: "" });
+  assert.equal(parseOptions(["cp", "a", "studio:"]).fleet, undefined, "one device copies as before");
+  assert.throws(() => parseOptions(["cp", "a", "studio,missing:x"]), /No paired device is saved as missing/);
+  assert.throws(() => parseOptions(["cp", "a", "studio,:x"]), /commas alone: cns cp \.\/setup\.sh studio,nas:bin\//);
+  assert.throws(() => parseOptions(["cp", "--all", "a", "studio:x"]), /^Error: With --all, write the destination as :PATH, the path on each device, as in cns cp --all \.\/setup\.sh :bin\/\.$/);
+  assert.throws(() => parseOptions(["cp", "--all", "a", "x"]), /write the destination as :PATH/);
+  assert.throws(() => parseOptions(["cp", "studio,pi:x", "."]), /^Error: cp copies from one device: cns cp DEVICE:PATH DESTINATION, once for each device\.$/);
+  for (const argv of [["cp", "studio:x", "pi,studio:y"], ["cp", "--all", "studio:x", ":y"]]) {
+    assert.throws(() => parseOptions(argv), /^Error: cp copies to several devices only from this device\. Copy the source here first, with cns cp studio:x \., then copy it from here\.$/, argv.join(" "));
+  }
+});
+
 test("cp between two paired devices connects to the source and names the destination", { skip: !posix }, () => {
   const other = generateIdentity();
   savePairedPeer("nas", { publicKey: other.publicKey, addresses: ["ws://192.168.1.11:47381"], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: expandGrants(["files"]) } });
@@ -458,4 +480,8 @@ test("DEVICE:PATH is told from local paths", () => {
   assert.equal(splitRemote("dir/a:b"), undefined);
   assert.equal(splitRemote("C:\\Users\\me", "win32"), undefined);
   assert.deepEqual(splitRemote("C:/Users", "linux"), { target: "C", path: "/Users" });
+  // Several devices are never a drive letter, nor is a path after them local.
+  assert.deepEqual(splitRemote("studio,nas:C:\\bin\\", "win32"), { target: "studio,nas", path: "C:\\bin\\" });
+  assert.deepEqual(splitRemote("c,d:x", "win32"), { target: "c,d", path: "x" });
+  assert.equal(splitRemote(".\\a,b:c", "win32"), undefined);
 });
