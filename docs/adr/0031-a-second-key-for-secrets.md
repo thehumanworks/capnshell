@@ -28,7 +28,16 @@ against `src/protect-rules.ts`.
   limits on the Argon2id cost are checked when it is read, so a changed file cannot make unlock
   run for hours. With `--key-env` there is no passphrase: the private half is printed once, kept
   nowhere on the device, and given to the daemon as `CNS_SECRETS_KEY`. The daemon removes the
-  variable from its environment as it starts, so the programs it runs do not inherit it.
+  variable from its environment as it starts, and no program cns starts gets it, whatever the
+  environment it starts from or a caller sends: every command, session, holder and shell is
+  started with `programEnv` (program-env.ts), and `--env` refuses to name it. So a restart or an
+  upgrade the daemon does itself starts the next daemon without the key, and nothing writes it
+  to disk to carry it over: that daemon comes back locked and says so, in its log and in
+  `cns secret status`, until `CNS_SECRETS_KEY=... cns secret unlock`, or a start from an
+  environment that has it (a service that sets it, or `cns up` or `cns daemon restart` from such
+  a shell, with no service). The variable's text stays in the daemon's initial environment
+  block, which the operating system shows to programs of the same user (`/proc/PID/environ`,
+  `ps eww`): no worse than the service file or shell that holds it, and within the limit below.
 - **The file says the phase.** `protecting`, `protected` or `unprotecting`; no file is the device
   that was never protected. A `protect` or `unprotect` that stops halfway says so, and running it
   again goes on from where it stopped.
@@ -52,7 +61,12 @@ against `src/protect-rules.ts`.
   is locked. Every read, from `openFound` in the CLI, `cns run --secret` and the programs a
   paired device starts here with `secrets`, asks the daemon, which refuses while locked:
   `secrets are locked. Run: cns secret unlock`. A device that is not protected opens values in
-  the command, as before, with no daemon.
+  the command, as before, with no daemon. The read's audit entry (ADR 0029) is written by the
+  process that asks, with its own callers, before it asks the daemon: no entry, no request; a
+  refusal ends the read `refused` with the daemon's reason. `--env` references and `inject` also
+  ask whether secrets are locked before each reference and again just before the command starts
+  or the file is written (specs/refs.qnt, specs/inject.qnt); a protected device whose daemon is
+  not running counts as locked.
 - **Locked, the device keeps receiving.** A copy that arrives sealed to the identity is checked
   as before and sealed to the secrets key at once, which needs only the public half; so is a
   secret set here. A copy that arrives sealed to the secrets key (what peers send once
