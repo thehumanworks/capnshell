@@ -295,18 +295,28 @@ export function peerCommands(
         noWake: noWakeFlag,
         recursive: toggle("recursive", "r", "Copy directories and everything in them"),
         noTargetDirectory: toggle("no-target-directory", "T", "Copy to the destination itself, never into it: a directory there receives a directory's entries"),
+        all: toggle("all", "a", "Copy to every paired device at once; the destination is then :PATH, the path on each"),
       },
-    }, act(({ source, destination, options: { recursive, noTargetDirectory, ...options } }) => {
+    }, act(({ source, destination, options: { recursive, noTargetDirectory, all, ...options } }) => {
       const from = splitRemote(source);
-      const to = splitRemote(destination);
+      // --all leaves the devices out of DEVICE:PATH, as cns run --all leaves out DEVICE.
+      if (all && !destination.startsWith(":")) throw new Error("With --all, write the destination as :PATH, the path on each device, as in cns cp --all ./setup.sh :bin/.");
+      const to = all ? { target: "", path: destination.slice(1) } : splitRemote(destination);
       if (!from && !to) throw new Error("cp needs a path on a paired device, written DEVICE:PATH.");
       if ((!from && !source) || (!to && !destination)) throw new Error("cp needs a local path.");
+      if (from?.target.includes(",")) throw new Error("cp copies from one device: cns cp DEVICE:PATH DESTINATION, once for each device.");
       const copy: CopyRequest = {
         source: from ? { device: from.target, path: from.path } : { path: source },
         destination: to ? { device: to.target, path: to.path } : { path: destination },
         recursive: recursive === true,
         ...noTargetDirectory ? { noTargetDirectory: true } : {},
       };
+      // To several devices: the same copy to each, from this device only, as through this one each would read the source again.
+      if (to && (all || to.target.includes(","))) {
+        if (from) throw new Error(`cp copies to several devices only from this device. Copy the source here first, with cns cp${recursive ? " -r" : ""} ${source} ., then copy it from here.`);
+        const fleet = fleetOf(all ? undefined : to.target, "cns cp ./setup.sh studio,nas:bin/", "copy to");
+        return run({ ...resolveOptions("cp", options, fleet[0]!.name), copy: { ...copy, destination: { path: to.path } }, fleet });
+      }
       // The command connects to the source device when there is one, else to the destination.
       const config = resolveOptions("cp", options, (from ?? to)!.target);
       if (from && to && to.target !== from.target) return run({ ...config, copy, copyTo: resolvePeer(to.target) });
@@ -353,11 +363,19 @@ export function peerCommands(
  */
 function runFleet(name: string | undefined, secrets: boolean): ExpectedPeer[] | undefined {
   if (name !== undefined && !name.includes(",")) return undefined;
-  const names = name?.split(",") ?? [];
-  if (names.includes("")) throw new Error("Separate the devices' names with commas alone: cns run studio,nas -- command.");
   if (name === undefined && secrets) throw new Error("--secret gives its values to each device: name them, as in cns run studio,nas --secret NAME -- command, rather than --all.");
-  const devices = severalDevices(names);
-  if (!devices.length) throw new Error("No paired devices to run on. Pair with one first: cns pair.");
+  return fleetOf(name, "cns run studio,nas -- command", "run on");
+}
+
+/**
+ * The devices `names` lists, DEVICE,DEVICE, or with none (--all) every paired device, for a command
+ * that reaches several; `example` shows how to list them, and `reach` what the command does to them.
+ */
+function fleetOf(names: string | undefined, example: string, reach: string): ExpectedPeer[] {
+  const listed = names?.split(",") ?? [];
+  if (listed.includes("")) throw new Error(`Separate the devices' names with commas alone: ${example}.`);
+  const devices = severalDevices(listed);
+  if (!devices.length) throw new Error(`No paired devices to ${reach}. Pair with one first: cns pair.`);
   return devices;
 }
 

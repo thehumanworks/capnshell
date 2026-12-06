@@ -81,7 +81,10 @@ export interface PeerConfig {
   json?: boolean;
   /** For run: forward this process's stdin when it is not a terminal (the default). */
   stdin?: boolean;
-  /** For run on several devices, DEVICE,DEVICE or --all: each of them, in order; `expect` is the first. */
+  /**
+   * For run on several devices, or cp to several, DEVICE,DEVICE or --all: each of them, in order;
+   * `expect` is the first. For cp, the copy's destination is then the path on each.
+   */
   fleet?: ExpectedPeer[];
   /** For run --when-online or --at: queue the command on this device's daemon, to run once the device is online, not before `at`. */
   queue?: { at?: number };
