@@ -290,8 +290,10 @@ To run the same command on several devices, such as to check disk space, the cns
 a service on each, call `run_command` once with `peers` (names, or `"all"`) rather than once
 per device: it runs on up to 8 at once, each within `timeoutMs`, and returns `results`, each
 with its `peer`, `exitCode`, `stdout` and `stderr`, and `notes` naming each device it did not
-run on (offline, refusing, without the `shell` grant, on a cns too old, or not answering 5 s
-after `timeoutMs`), with what to run there. All devices share one result's 60,000 characters
+run on (offline, refusing, without the `shell` grant, on a cns too old, or with a command
+not ended 5 s after `timeoutMs`), with what to run there. A command ends only once every
+process it started closes its output, so redirect a background process's output to a file,
+or start it with `start_session`. The devices it ran on share one result's 60,000 characters
 of output, so filter big output on the device. Report each device, those in `notes` too.
 When you do not know which device or folder holds a file, call `find_files` (`pattern`, as
 `cns find` takes it; optional `peers`, `folder`, `timeoutMs`) before listing folders one

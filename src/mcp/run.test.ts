@@ -74,6 +74,10 @@ test("run_command with peers runs the command on each device at once, and names 
   const twice = ran(await call({ command, peers: ["studio", studioId] }));
   assert.deepEqual([twice.results.map((result) => result.peer), twice.notes], [["studio"], [`${studioId}: the same peer as studio, so asked once.`]]);
   assert.equal(runs(studio, command), 2);
+  // Named by its ID alone, studio's result goes by its name.
+  const byId = ran(await call({ command, peers: [studioId] }));
+  assert.deepEqual([byId.results.map((result) => [result.peer, result.stdout]), byId.notes], [[["studio", "studio\n"]], []]);
+  assert.equal(runs(studio, command), 3);
 
   // Named, they run at the same time: each exits 0 only once it sees that the other has started.
   const started = (device: typeof studio) => `'${path.join(device!.dir, "started")}'`;
@@ -107,6 +111,7 @@ test("run_command with peers runs the command on each device at once, and names 
   assert.equal(text(both), "Pass peer for one peer, or peers for several, not both.");
 
   // nas's daemon stops answering mid-command: studio's result comes, and nas is given up on soon after its timeoutMs, not when its link times out.
+  // As nas was reached, the note says the command did not end, as when a process it left in the background keeps its output open.
   const marker = path.join(nas!.dir, "started-stopped");
   const daemon = (JSON.parse(readFileSync(nas!.state, "utf8")) as { pid: number }).pid;
   t.after(() => { try { process.kill(daemon, "SIGCONT"); } catch { /* Gone. */ } });
@@ -118,11 +123,11 @@ test("run_command with peers runs the command on each device at once, and names 
   process.kill(daemon, "SIGCONT");
   assert.ok(Date.now() - sent < 15000, `${Date.now() - sent} ms`);
   assert.deepEqual(stopped.results.map((result) => [result.peer, result.stdout]), [["studio", "studio\n"]]);
-  assert.deepEqual(stopped.notes, ["nas: failed: no answer 5 seconds after its timeoutMs of 3000 ms. " +
-    "cns doctor nas shows how this device reaches it; its daemon must run there (cns up), and link to this one's."]);
+  assert.deepEqual(stopped.notes, ["nas: failed: the command did not end within 8000 ms, its timeoutMs and 5 seconds more, " +
+    "perhaps because a process it started in the background kept its output open. Redirect that process's output to a file, or start it with start_session."]);
 });
 
-test("run_command with peers shortens each peer's output on its own, names a peer too old for the call, and sends env only to peers named", async (t) => {
+test("run_command with peers shares the output among the peers it ran on, names a peer too old for the call, and sends env only to peers named", async (t) => {
   const handshake = (version: string) => ({ ...new ShellApi().info(), version });
   const infos: Record<string, ReturnType<typeof handshake>> = { loud: handshake(CNS_VERSION), quiet: handshake(CNS_VERSION), old: handshake("2.2.0"), late: handshake(CNS_VERSION) };
   const given: Record<string, object> = {};
@@ -159,14 +164,16 @@ test("run_command with peers shortens each peer's output on its own, names a pee
   const called = await client.callTool({ name: "run_command", arguments: { command: "x", peers: "all", secrets: ["API_KEY"] } });
   const result = ran(called);
   const [loud, quiet, late] = result.results;
-  // Four peers share the output one result holds: each stream at most an eighth of it.
-  const share = MAX_PEERS_OUTPUT_CHARS / 8;
-  assert.deepEqual([loud!.peer, loud!.truncated, loud!.stdout.length <= share + 100, loud!.stdout.startsWith("start"), loud!.stdout.endsWith("end")], ["loud", true, true, true, true]);
+  // The three peers it ran on share the output one result holds, not the four named: each stream at most a sixth of it.
+  const share = MAX_PEERS_OUTPUT_CHARS / 6;
+  const omitted = MAX_RESULT_CHARS * 2 + 8 - share;
+  assert.deepEqual([loud!.peer, loud!.truncated], ["loud", true]);
+  assert.equal(loud!.stdout, `start${"x".repeat(share / 5 - 5)}\n[... ${omitted} characters omitted ...]\n${"x".repeat(share - share / 5 - 3)}end`);
   assert.deepEqual([quiet!.peer, quiet!.truncated, quiet!.stdout], ["quiet", false, "quiet"]);
   assert.deepEqual([late!.peer, late!.timedOut], ["late", true]);
   assert.deepEqual(result.notes, [
     "old: failed: old runs cns 2.2.0, from before secrets for agents, so nothing was done there. Update cns on old to 2.3.0 or later.",
-    `each peer's stdout and stderr were shortened to ${share} characters, as 4 peers share the ${MAX_PEERS_OUTPUT_CHARS} one result holds. Name fewer peers, or redirect the output to a file and read it with read_file.`,
+    `each peer's stdout and stderr were shortened to ${share} characters, as the 3 peers it ran on share the ${MAX_PEERS_OUTPUT_CHARS} one result holds. Name fewer peers, or redirect the output to a file and read it with read_file.`,
   ]);
   assert.match(text(called), /\n=== late ===\nTimed out after 120000 ms; its processes were killed \(1 ms\)\.\n\(no output\)\n\[To let it finish, pass a larger timeoutMs; for work that keeps running, use start_session\.\]\n/);
 

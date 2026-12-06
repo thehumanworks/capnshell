@@ -178,14 +178,25 @@ const toSession = (info: PtySessionInfo): z.infer<typeof sessionSchema> => ({
 // Never cut between the two halves of a surrogate pair.
 const isLowSurrogate = (text: string, index: number) => /[\uDC00-\uDFFF]/.test(text[index] ?? "");
 
-/** Keep the start and the end of long text, where commands report what they did and how it ended. */
-export function clip(text: string, limit = MAX_RESULT_CHARS): { text: string; clipped: boolean } {
-  if (text.length <= limit) return { text, clipped: false };
+/**
+ * Keep the start and the end of long text, where commands report what they did and how it ended.
+ * `length` is the whole text's, when `text` is what keep() kept of it.
+ */
+export function clip(text: string, limit = MAX_RESULT_CHARS, length = text.length): { text: string; clipped: boolean } {
+  if (length <= limit) return { text, clipped: false };
   let head = Math.floor(limit / 5);
   let tail = text.length - (limit - head);
   if (isLowSurrogate(text, head)) head--;
   if (isLowSurrogate(text, tail)) tail++;
-  return { text: `${text.slice(0, head)}\n[... ${tail - head} characters omitted ...]\n${text.slice(tail)}`, clipped: true };
+  return { text: `${text.slice(0, head)}\n[... ${tail - head + length - text.length} characters omitted ...]\n${text.slice(tail)}`, clipped: true };
+}
+
+/** As much of the start and end of `text` as clip() keeps of it within any limit up to MAX_RESULT_CHARS, and its whole length. */
+function keep(text: string): { text: string; length: number } {
+  // A character more at each end, for clip()'s test for half a surrogate pair.
+  const head = Math.floor(MAX_RESULT_CHARS / 5) + 1;
+  const tail = MAX_RESULT_CHARS - head + 2;
+  return { text: text.length <= head + tail ? text : text.slice(0, head) + text.slice(-tail), length: text.length };
 }
 
 function toScreen(screen: PtyScreen): Screen {
@@ -271,10 +282,14 @@ async function withSession<T>(link: Link, peerId: string, sessionName: string, u
   finally { session[Symbol.dispose](); }
 }
 
-/** What run_command says of a command that ran on `peer`: how it ended, and each of its streams within `limit` characters. */
-function ran(peer: string, result: RunResult, timeoutMs: number, limit = MAX_RESULT_CHARS): { text: string; structured: z.infer<typeof ranOutput>; clipped: boolean } {
-  const stdout = clip(result.stdout, limit);
-  const stderr = clip(result.stderr, limit);
+/**
+ * What run_command says of a command that ran on `peer`: how it ended, and each of its streams within `limit` characters.
+ * `lengths` are its streams' whole lengths, when `result` holds what keep() kept of them.
+ */
+function ran(peer: string, result: RunResult, timeoutMs: number, limit = MAX_RESULT_CHARS,
+  lengths = { stdout: result.stdout.length, stderr: result.stderr.length }): { text: string; structured: z.infer<typeof ranOutput>; clipped: boolean } {
+  const stdout = clip(result.stdout, limit, lengths.stdout);
+  const stderr = clip(result.stderr, limit, lengths.stderr);
   const status = result.timedOut ? `Timed out after ${timeoutMs} ms; its processes were killed`
     : result.exitCode !== null ? `Exit code ${result.exitCode}` : `Killed by ${result.signal ?? "a signal"}`;
   const lines = [`${status} (${result.elapsedMs} ms).`];
@@ -292,7 +307,7 @@ function ran(peer: string, result: RunResult, timeoutMs: number, limit = MAX_RES
   };
 }
 
-/** The output a run_command result with peers holds from all of them: no more than one peer's can. */
+/** The output a run_command result with peers holds from all those it ran on: no more than one peer's can. */
 export const MAX_PEERS_OUTPUT_CHARS = 2 * MAX_RESULT_CHARS;
 /** How long a peer has to answer before its command is sent, so one that does not holds up none of the others. */
 const REACH_MS = 10_000;
@@ -715,23 +730,32 @@ async function hashOn(call: FileCall, file: string): Promise<{ sha256: string | 
  * The peers `names` names, else every one this server may reach, answering or not: those linked to
  * the local daemon and those paired here, or those a gateway connector was approved for. Each once,
  * as cns run takes a device named twice: `twice` names each that is a peer named before another way.
+ * A peer named another way, such as by its ID or as p1, goes by the name this server knows it by.
  */
 async function choosePeers(link: Link, target: McpTarget, names: readonly string[] | undefined, doing: string): Promise<{ peers: Reachable[]; twice: string[] }> {
   const known = link.devices ? await link.devices() : undefined;
   const listed: Reachable[] = names?.map((name) => known?.find((device) => device.name === name) ?? { name })
     ?? known ?? (await link.controller.peers()).map((summary) => ({ name: summary.peer?.name ?? summary.id }));
+  // The known devices by the peer each gives, worked out once a name not among them needs it.
+  let byPeer: Map<string, Reachable> | undefined;
+  const knownAs = async (id: string) => {
+    byPeer ??= new Map((await Promise.all((known ?? []).filter((device) => !device.away)
+      .map(async (device) => [await link.peer(device.name).catch(() => undefined), device] as const)))
+      .flatMap(([peer, device]) => peer === undefined ? [] : [[peer, device] as const]));
+    return byPeer.get(id);
+  };
   const first = new Map<string, string>();
   const peers: Reachable[] = [];
   const twice: string[] = [];
-  for (const device of listed) {
+  for (const given of listed) {
     // By the peer a name gives, as a name and an ID give the same one; a name that gives none, by itself.
-    const id = device.away ? undefined : await link.peer(device.name).catch(() => undefined);
-    const key = id === undefined ? `name ${device.name}` : `peer ${id}`;
+    const id = given.away ? undefined : await link.peer(given.name).catch(() => undefined);
+    const key = id === undefined ? `name ${given.name}` : `peer ${id}`;
     const earlier = first.get(key);
     if (earlier === undefined) {
-      first.set(key, device.name);
-      peers.push(device);
-    } else if (earlier !== device.name) twice.push(`${device.name}: the same peer as ${earlier}, so asked once.`);
+      first.set(key, given.name);
+      peers.push(id === undefined || !known || known.includes(given) ? given : await knownAs(id) ?? given);
+    } else if (earlier !== given.name) twice.push(`${given.name}: the same peer as ${earlier}, so asked once.`);
   }
   if (!peers.length) throw new Error(`${target.label} reaches no peers to ${doing}; list_peers shows the peers it reaches.`);
   return { peers, twice };
@@ -868,8 +892,8 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
       "to its start and end here, so redirect to a file and read parts of it when you need all of it. " +
       "Pass secrets to give the command mesh secrets, such as API keys, as environment variables without their values passing through here. " +
       `Pass peers, names or "all", to run it on several peers at once, as cns run --all does: up to ${AT_ONCE} at a time, each within timeoutMs, ` +
-      `and each peer's exit code and output come back in results, all peers' output within the ${MAX_PEERS_OUTPUT_CHARS} characters one peer's may take, ` +
-      "with a note for each peer it did not run on, such as one offline, not answering soon after timeoutMs, or without the shell grant, with what to run. " +
+      `and each peer's exit code and output come back in results, the peers it ran on sharing the ${MAX_PEERS_OUTPUT_CHARS} characters of output one result holds, ` +
+      "with a note for each peer it did not run on, such as one offline, one whose command did not end soon after timeoutMs, or one without the shell grant, with what to run. " +
       "For interactive programs or programs that keep running, use start_session.",
     inputSchema: runInput.extend(env),
     outputSchema: runOutput,
@@ -892,12 +916,9 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
       }
       const { peers, twice } = await choosePeers(link, target, args.peers === "all" ? undefined : args.peers, "run on");
       total = peers.length;
-      // The peers share the output one peer's result can hold. Each one's comes whole, up to the 1 MiB a peer keeps, and is
-      // shortened as it comes, so a call holds at most AT_ONCE peers' whole output at a time.
-      const limit = Math.min(MAX_RESULT_CHARS, Math.floor(MAX_PEERS_OUTPUT_CHARS / (2 * peers.length)));
       // Each peer is reached, then runs it, within its own time, AT_ONCE at a time, so a slow one holds up none of the others.
       // Closing the call's link once all are done ends any command still running.
-      const outcomes = await atOnce(peers, async ({ name, away }): Promise<ReturnType<typeof ran> | Failed> => {
+      const outcomes = await atOnce(peers, async ({ name, away }): Promise<{ name: string; result: RunResult; lengths: { stdout: number; stderr: number } } | Failed> => {
         try {
           if (away) return { device: name, state: "unreachable", reason: away };
           let peerId: string;
@@ -909,12 +930,20 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
               return id;
             })());
           } catch (error) { return failure(name, error, "unreachable") as Failed; }
+          // A peer it reached whose command has not ended soon after timeoutMs, as one that a process it left running keeps waiting.
+          const late = `the command did not end within ${timeoutMs + RUN_GRACE_MS} ms, its timeoutMs and ${RUN_GRACE_MS / 1000} seconds more, ` +
+            "perhaps because a process it started in the background kept its output open. Redirect that process's output to a file, or start it with start_session.";
           try {
             const answer = link.controller.run(peerId, args.command, options);
             // With timeoutMs 0 the call waits as long as the peer's link answers, which gives up on one that stops within 45 seconds.
-            const result = timeoutMs ? await within(timeoutMs + RUN_GRACE_MS, answer, `no answer ${RUN_GRACE_MS / 1000} seconds after its timeoutMs of ${timeoutMs} ms`) : await answer;
-            return ran(name, result, timeoutMs, limit);
+            const result = timeoutMs ? await within(timeoutMs + RUN_GRACE_MS, answer, late) : await answer;
+            // Its output comes whole, up to the 1 MiB a peer keeps, and only what any share of the output may show is held,
+            // so a call holds at most AT_ONCE peers' whole output at a time.
+            const stdout = keep(result.stdout);
+            const stderr = keep(result.stderr);
+            return { name, result: { ...result, stdout: stdout.text, stderr: stderr.text }, lengths: { stdout: stdout.length, stderr: stderr.length } };
           } catch (error) {
+            if (timeoutMs && errorMessage(error) === late) return { device: name, state: "failed", reason: late };
             const told = await tooOld(error, peerId);
             if (told !== error) return { device: name, state: "failed", reason: errorMessage(told) };
             const outcome = failure(name, error, "failed") as Failed;
@@ -924,11 +953,14 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
           }
         } finally { done++; }
       }, ctx.mcpReq.signal);
-      const results = outcomes.flatMap((outcome) => "structured" in outcome ? [outcome] : []);
+      // The peers it ran on share the output one peer's result can hold.
+      const kept = outcomes.flatMap((outcome) => "result" in outcome ? [outcome] : []);
+      const limit = Math.min(MAX_RESULT_CHARS, Math.floor(MAX_PEERS_OUTPUT_CHARS / (2 * Math.max(1, kept.length))));
+      const results = kept.map(({ name, result, lengths }) => ran(name, result, timeoutMs, limit, lengths));
       // Devices chose much of each note: every character shows as itself.
-      const notes = [...outcomes.flatMap((outcome) => "structured" in outcome ? [] : [failedNote(target, outcome)]), ...twice].map(strictlyPrintable);
+      const notes = [...outcomes.flatMap((outcome) => "result" in outcome ? [] : [failedNote(target, outcome)]), ...twice].map(strictlyPrintable);
       if (limit < MAX_RESULT_CHARS && results.some((result) => result.clipped)) {
-        notes.push(`each peer's stdout and stderr were shortened to ${limit} characters, as ${peers.length} peers share the ${MAX_PEERS_OUTPUT_CHARS} one result holds. ` +
+        notes.push(`each peer's stdout and stderr were shortened to ${limit} characters, as the ${results.length} peers it ran on share the ${MAX_PEERS_OUTPUT_CHARS} one result holds. ` +
           "Name fewer peers, or redirect the output to a file and read it with read_file.");
       }
       const names = results.map((result) => strictlyPrintable(result.structured.peer));
