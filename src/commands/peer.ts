@@ -10,6 +10,7 @@ import type { PtyExit, SessionHost } from "../pty.js";
 import { daemonSessions, type HeldSessions } from "../held-sessions.js";
 import type { ConnectionController } from "../console.js";
 import { errorMessage, printable, strictlyPrintable } from "../errors.js";
+import { noCoreDumps } from "../no-core.js";
 import type { DaemonConfig, PeerConfig } from "../options.js";
 import { RefusingShell } from "../refusing-shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
@@ -96,6 +97,8 @@ const FAREWELL_MS = 2000;
  */
 export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void> {
   const daemon = config.role === "daemon" ? config : undefined;
+  // The daemon opens secrets for the programs paired devices start here, and they inherit its limit: no core dumps (no-core.ts).
+  if (daemon) noCoreDumps();
   const command = config.role !== "daemon" ? config : undefined;
   const sessions = new Map<string, Session>();
   const announce = (message: string) => { if (daemon) console.log(message); };
