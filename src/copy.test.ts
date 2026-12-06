@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { AuthError } from "./auth.js";
-import { clock, copiesLine, deviceCopyLine, kept, lasting, Meter, meterFor, REDRAW_MS, size, type DeviceCopy } from "./commands/copy-cli.js";
+import { clock, copiesLine, copyFailure, deviceCopyLine, kept, lasting, Meter, meterFor, REDRAW_MS, size, type DeviceCopy } from "./commands/copy-cli.js";
 import { continuesCopies, copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions, type Side } from "./commands/copy.js";
 import type { RemoteFiles } from "./console.js";
 import {
@@ -873,6 +873,11 @@ test("a copy to several devices says what each got, or why not, then how many ha
   assert.equal(copiesLine(outcomes, request, "pwsh"), "cns: copied to 2 of 4 devices; to try phone, nas again: cns cp -r -T './My Site' 'phone,nas:~/www/'");
   assert.equal(copiesLine(outcomes.slice(0, 2), { ...request, recursive: false }), "cns: copied to 2 of 2 devices");
   assert.equal(copiesLine(outcomes.slice(2, 3), { source: { path: "a" }, destination: { path: "" }, recursive: false }, "bash"), "cns: copied to 0 of 1 device; to try phone again: cns cp a phone:");
+  // A device whose cns lacks a call cp makes, one that refuses, and one whose link ended.
+  assert.deepEqual(copyFailure("pi", new TypeError("'writeFileAt' is not a function.")), { device: "pi", state: "failed", reason: "pi runs a cns too old to copy files to. Run cns upgrade pi." });
+  assert.deepEqual(copyFailure("phone", new Error("Permission denied: files not granted to laptop.")),
+    { device: "phone", state: "refused", reason: "Permission denied: files not granted to laptop. To allow it, run on phone: cns peer grant laptop files" });
+  assert.equal(copyFailure("nas", new AuthError("closed", "The other side closed the connection.")).state, "failed");
 });
 
 test("only a device that lists both hashFile and renameFile has a copy continued there", () => {

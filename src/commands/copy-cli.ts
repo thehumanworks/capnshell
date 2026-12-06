@@ -195,6 +195,13 @@ function stopped(meter: Meter | undefined, parts: ReadonlySet<string>, continues
 export type DeviceCopy = Exclude<Outcome, { state: "exited" }>
   | { device: string; state: "copied"; target: string; files: number; bytes: number; skipped: number };
 
+/** Why the copy to one of several devices failed once it was reached, and what to run. */
+export function copyFailure(device: string, error: unknown): DeviceCopy {
+  // A cns from before a call cp makes, such as writeFileAt.
+  if (/^'\w+' is not a function/.test(errorMessage(error))) return { device, state: "failed", reason: `${device} runs a cns too old to copy files to. Run cns upgrade ${device}.` };
+  return failure(device, error, "failed");
+}
+
 /** The line that says what a device got, or why it got nothing and what to run. */
 export function deviceCopyLine(outcome: DeviceCopy): string {
   if (outcome.state !== "copied") return summaryLine(outcome);
@@ -239,7 +246,7 @@ export async function copyToDevices(config: PeerConfig): Promise<number> {
   };
   // One line for all devices, without a total, which depends on the devices that answer.
   const progress: CopyProgress | undefined = meter && { total() {}, moved: (bytes) => meter.moved(bytes), kept: (bytes) => meter.kept(bytes) };
-  // Together the devices copy as many files at once as one device would, so no more memory and open files.
+  // All devices together copy as many files at once as one device does, and so take no more memory or open files.
   const parallel = Math.max(1, Math.floor(PARALLEL_FILES / Math.min(AT_ONCE, devices.length)));
   const parts = new Set<string>();
   let continues = true;
@@ -275,11 +282,7 @@ export async function copyToDevices(config: PeerConfig): Promise<number> {
         });
         return { device: name, state: "copied", target, files, bytes, skipped: skips };
       } catch (error) {
-        // A cns from before a call cp makes, such as writeFileAt.
-        if (/^'\w+' is not a function/.test(errorMessage(error))) {
-          return { device: name, state: "failed", reason: `${name} runs ${describeVersion(to.info.version)}, too old to copy files to. Run cns upgrade ${name}.` };
-        }
-        return failure(name, error, "failed");
+        return copyFailure(name, error);
       } finally {
         to.close();
       }
