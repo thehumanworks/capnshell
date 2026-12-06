@@ -19,9 +19,10 @@ so they work offline. A secret is written `NAME`, or `MESH:NAME` when two meshes
 
 ## What the output shows
 
-`cns secret run`, `cns run --secret` and MCP `run_command` with `secrets` or `env` replace
-each value the command was given, and its URL-encoded and base64 forms, with
-`<concealed by cns>` in what it prints. So a value printed by accident does not reach you.
+`cns secret run`, `cns run` with `--secret` or `cns://` references, and MCP `run_command`
+with `secrets` or `env` replace each secret's value the command was given, and its
+URL-encoded and base64 forms, with `<concealed by cns>` in what it prints. So a value printed
+by accident does not reach you. Literals such as `--env LOG_LEVEL=debug` show as printed.
 
 - `<concealed by cns>` in output means the command printed a secret. Do not try to get it
   back another way (reversed, split, re-encoded); fix what printed it, such as a verbose flag.
@@ -32,8 +33,9 @@ each value the command was given, and its URL-encoded and base64 forms, with
 - `cns secret run` gives the command pipes, not the terminal. `--no-mask` (`-m`) keeps the
   terminal and conceals nothing: use it only when the user asks, for a program that needs a
   terminal, and never where the output reaches your transcript.
-- A device on an older cns does not conceal `secrets` it opens itself; with `--secret` and
-  `env` the calling side conceals as well.
+- The device that opened a secret conceals it: this one for `--secret`, references and MCP
+  `env`; the peer for `secrets`, unless it runs an older cns. An older cns calling a peer
+  conceals nothing.
 
 ## Which secrets exist
 

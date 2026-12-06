@@ -123,6 +123,17 @@ export function buildEnv(request: readonly Binding[], values: readonly string[])
   return Object.fromEntries(env);
 }
 
+/**
+ * The variables whose value is a secret's: those whose last binding is a reference. A literal
+ * that a later binding gives a variable replaces the reference before it, and the other way
+ * round. What the command prints of these is concealed (ADR 0027); of the literals, nothing.
+ */
+export function secretVariables(request: readonly Binding[]): string[] {
+  const last = new Map<string, boolean>();
+  for (const each of request) last.set(each.variable, each.ref !== undefined);
+  return [...last].filter(([, secret]) => secret).map(([variable]) => variable);
+}
+
 /** start: every binding resolved. The command starts, unless the request has a reference and secrets were locked meanwhile. */
 export function start(run: RefsRun, request: readonly Binding[], locked: Locked = neverLocked): RefsRun {
   step(run, "resolving", "start");

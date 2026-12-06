@@ -23,8 +23,12 @@ test("cns run DEVICE --env and --env-file resolve references here and send only 
   const show = `printf '%s|%s|%s|%s' "\${GH_TOKEN-unset}" "\${LOG_LEVEL-unset}" "\${GITHUB_PAT-unset}" "\${UNRELATED-unset}"`;
   const envFile = path.join(laptop.dir, "app.env");
   await writeFile(envFile, "GH_TOKEN=cns://home/GITHUB_PAT\nLOG_LEVEL=debug\n");
+  // laptop conceals the secret's value in what it shows, and shows the literal as printed (ADR 0027).
   const run = await devices.cli(laptop, ["run", "hub", "--env-file", envFile, "--env", "LOG_LEVEL=info", "--", show]);
-  assert.deepEqual([run.code, run.stdout, run.stderr], [0, "ghp-fake-e2e|info|unset|unset", ""]);
+  assert.deepEqual([run.code, run.stdout, run.stderr], [0, "<concealed by cns>|info|unset|unset", ""]);
+  const which = await devices.cli(laptop, ["run", "hub", "--env-file", envFile, "--", `printf '%s|%s' "\${GH_TOKEN#ghp-}" "$LOG_LEVEL"`]);
+  assert.deepEqual([which.code, which.stdout], [0, "fake-e2e|debug"]);
+  // A terminal is not concealed.
   const shell = await devices.cli(laptop, ["shell", "hub", "--env", "GH_TOKEN=cns://home/GITHUB_PAT", "--", show], "");
   assert.deepEqual([shell.code, shell.stdout], [0, "ghp-fake-e2e|unset|unset|unset"]);
 

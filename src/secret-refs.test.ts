@@ -8,7 +8,7 @@ import { boundEnv } from "./commands/secret-refs.js";
 import { makePrivateDirectory } from "./config.js";
 import { InjectRun, temporaryFile } from "./inject-file.js";
 import { readMesh } from "./mesh.js";
-import { UnresolvedReference } from "./refs.js";
+import { binding, secretVariables, UnresolvedReference } from "./refs.js";
 import { keepSecret, sealSecret } from "./secrets.js";
 import { cliEnvironment, cliInvocation } from "./test-support.js";
 
@@ -59,17 +59,40 @@ beforeAll(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const show = `printf '%s|%s|%s|%s' "\${GH_TOKEN-unset}" "\${NPM_TOKEN-unset}" "\${GITHUB_PAT-unset}" "\${UNRELATED-unset}"`;
+/** What a secret's value shows as in the output (ADR 0027). */
+const M = "<concealed by cns>";
+/** The two tokens without their first word, which is no secret's value: shows which secret each variable got. */
+const ends = `printf '%s|%s' "\${GH_TOKEN#ghp-}" "\${NPM_TOKEN#npm-}"`;
 
 // The commands here are Bash's; on Windows PowerShell runs them.
 describe.skipIf(process.platform === "win32")("--env and --env-file on cns secret run (specs/refs.qnt)", () => {
   test("twoReferencesStart: the command gets both, under the names given", () => {
     const run = cns(["secret", "run", "--env", "GH_TOKEN=cns://home/GITHUB_PAT", "--env", "NPM_TOKEN=cns://home/NPM_PUBLISH", "--", show]);
-    expect([run.code, run.stdout, run.stderr]).toEqual([0, `${GITHUB_PAT}|${NPM_PUBLISH}|unset|unset`, ""]);
+    expect([run.code, run.stdout, run.stderr]).toEqual([0, `${M}|${M}|unset|unset`, ""]);
+    const which = cns(["secret", "run", "--env", "GH_TOKEN=cns://home/GITHUB_PAT", "--env", "NPM_TOKEN=cns://home/NPM_PUBLISH", "--", ends]);
+    expect([which.code, which.stdout]).toEqual([0, "fake-0001|fake-0002"]);
   });
 
   test("onlyTheNamedSecret: no other secret reaches the command", () => {
     const run = cns(["secret", "run", "--env", "NPM_TOKEN=cns://home/NPM_PUBLISH", "--", `${show}; env | grep -c fake-000 || true`]);
-    expect([run.code, run.stdout]).toEqual([0, `unset|${NPM_PUBLISH}|unset|unset1\n`]);
+    expect([run.code, run.stdout]).toEqual([0, `unset|${M}|unset|unset1\n`]);
+  });
+
+  test("a literal is shown as printed, beside a secret's value, which is concealed", () => {
+    const run = cns(["secret", "run", "--env", "LOG_LEVEL=verbose-debug", "--env", "GH_TOKEN=cns://home/GITHUB_PAT", "--",
+      `printf '%s|%s|%s' "$LOG_LEVEL" "$GH_TOKEN" verbose-debug`]);
+    expect([run.code, run.stdout, run.stderr]).toEqual([0, `verbose-debug|${M}|verbose-debug`, ""]);
+  });
+
+  test("a later literal leaves a variable no secret to conceal, and a later reference makes it one", () => {
+    writeFileSync(path.join(work, "order.env"), "GH_TOKEN=cns://home/GITHUB_PAT\nNPM_TOKEN=plain-npm-token\n");
+    const replaced = cns(["secret", "run", "--env-file", "order.env", "--env", "GH_TOKEN=plain-gh-token", "--env", "NPM_TOKEN=cns://home/NPM_PUBLISH", "--", show]);
+    expect([replaced.code, replaced.stdout]).toEqual([0, `plain-gh-token|${M}|unset|unset`]);
+    // The file alone: its reference is concealed, its literal shown.
+    const kept = cns(["secret", "run", "--env-file", "order.env", "--", show]);
+    expect([kept.code, kept.stdout]).toEqual([0, `${M}|plain-npm-token|unset|unset`]);
+    const twice = (first: string, second: string) => secretVariables([binding("A", first, "test"), binding("A", second, "test"), binding("B", "b", "test")]);
+    expect([twice("cns://home/X", "literal"), twice("literal", "cns://home/X"), twice("cns://home/X", "cns://home/Y")]).toEqual([[], ["A"], ["A"]]);
   });
 
   test("oneMissingFailsAll: nothing starts, exit status 2, and the message names the reference and no value", () => {
@@ -95,9 +118,10 @@ describe.skipIf(process.platform === "win32")("--env and --env-file on cns secre
   test("duplicateTakesLater: --env wins over --env-file, and a later line over an earlier one", () => {
     writeFileSync(path.join(work, ".env.tpl"), "# safe to commit\nGH_TOKEN=cns://home/GITHUB_PAT\nNPM_TOKEN=x\nexport NPM_TOKEN='cns://home/NPM_PUBLISH'\n");
     const fromFile = cns(["secret", "run", "--env-file", ".env.tpl", "--", show]);
-    expect([fromFile.code, fromFile.stdout]).toEqual([0, `${GITHUB_PAT}|${NPM_PUBLISH}|unset|unset`]);
+    expect([fromFile.code, fromFile.stdout]).toEqual([0, `${M}|${M}|unset|unset`]);
+    expect(cns(["secret", "run", "--env-file", ".env.tpl", "--", ends]).stdout).toBe("fake-0001|fake-0002");
     const overridden = cns(["secret", "run", "--env-file", ".env.tpl", "--env", "GH_TOKEN=y", "--", show]);
-    expect([overridden.code, overridden.stdout]).toEqual([0, `y|${NPM_PUBLISH}|unset|unset`]);
+    expect([overridden.code, overridden.stdout]).toEqual([0, `y|${M}|unset|unset`]);
   });
 
   test("an env file is read by cns's own reader: nothing in it runs, and a line it cannot read names the line", () => {

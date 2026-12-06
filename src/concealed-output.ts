@@ -20,6 +20,14 @@ export function variablePatterns(variables: Readonly<Record<string, string>> | u
   return { ...patterns.list.length ? { patterns } : {}, short: short.map((index) => names[index]!) };
 }
 
+/**
+ * The variables of `env` that `secret` names: those whose values are secrets, which are concealed.
+ * The others are literals the person gave, such as LOG_LEVEL=debug, and are shown as printed.
+ */
+export function secretsOf(env: Readonly<Record<string, string>> | undefined, secret: readonly string[] | undefined): Record<string, string> {
+  return Object.fromEntries((secret ?? []).filter((name) => env && Object.hasOwn(env, name)).map((name) => [name, env![name]!]));
+}
+
 /** What a command says once on stderr for each value too short to conceal, by its name, never its value. */
 export const tooShort = (names: readonly string[]): string =>
   names.map((name) => `cns: ${name} is shorter than ${MIN_CONCEALED_BYTES} bytes, so its value is not concealed in the output.\n`).join("");
@@ -34,9 +42,9 @@ export class OutputFilter {
   end(stream: Stream): Uint8Array { return this.#streams[stream].end(); }
 }
 
-/** A filter for output whose command got `env`, or undefined when no value there is long enough to conceal. */
-export function filterFor(env: Readonly<Record<string, string>> | undefined): OutputFilter | undefined {
-  const { patterns } = variablePatterns(env);
+/** A filter that conceals the values of `secrets`, or undefined when none is long enough to conceal. */
+export function filterFor(secrets: Readonly<Record<string, string>> | undefined): OutputFilter | undefined {
+  const { patterns } = variablePatterns(secrets);
   return patterns && new OutputFilter(patterns);
 }
 

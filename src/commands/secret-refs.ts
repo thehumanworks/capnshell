@@ -2,7 +2,7 @@ import { readEnvFile } from "../env-file.js";
 import { errorMessage } from "../errors.js";
 import type { Identity } from "../identity.js";
 import { inMesh, readMesh } from "../mesh.js";
-import { binding, neverLocked, parseEnvOption, referenceText, resolveAll, UnresolvedReference, type Binding, type Locked, type SecretAddress } from "../refs.js";
+import { binding, neverLocked, parseEnvOption, referenceText, resolveAll, secretVariables, UnresolvedReference, type Binding, type Locked, type SecretAddress } from "../refs.js";
 import { asVariable, readable, setup, type Found, type ReadPurpose } from "./secret-cli.js";
 
 /**
@@ -58,6 +58,11 @@ export function locateAll(identity: Identity, refs: readonly { ref: SecretAddres
  * `locked` says whether secrets are locked on this device; nothing locks them yet.
  */
 export async function boundEnv(options: BindingOptions, purpose: ReadPurpose, locked: Locked = neverLocked): Promise<Record<string, string>> {
+  return (await bound(options, purpose, locked)).env;
+}
+
+/** As boundEnv, and `secret`: the variables of `env` whose value is a secret's, not a literal (refs.ts secretVariables). */
+export async function bound(options: BindingOptions, purpose: ReadPurpose, locked: Locked = neverLocked): Promise<{ env: Record<string, string>; secret: string[] }> {
   let request: Binding[];
   try { request = bindingsOf(options); }
   catch (error) { if (error instanceof UnresolvedReference) unresolved(error, "Nothing was started."); throw error; }
@@ -70,5 +75,5 @@ export async function boundEnv(options: BindingOptions, purpose: ReadPurpose, lo
     catch (error) { return { reason: clause(errorMessage(error)) }; }
   }, locked);
   if (run.phase !== "started") unresolved(new Error(run.failure), "Nothing was started.");
-  return run.env;
+  return { env: run.env, secret: secretVariables(request) };
 }

@@ -1,6 +1,6 @@
 import { RpcTarget } from "capnweb";
 import type { ConnectionController } from "../console.js";
-import { concealedSink, variablePatterns } from "../concealed-output.js";
+import { concealedSink, secretsOf, variablePatterns } from "../concealed-output.js";
 import { errorMessage } from "../errors.js";
 import type { PeerConfig } from "../options.js";
 import { MAX_EXEC_CHUNK_BYTES, type ExecInput, type ExecSink, type PtyExit, type PtyScreen, type PtySessionInfo, type RunResult } from "../shell.js";
@@ -103,8 +103,8 @@ async function oneShot(config: PeerConfig, controller: ConnectionController, id:
       // Like ssh: piped or redirected input reaches the command, a terminal's does not; --no-stdin closes it.
       const input = config.stdin !== false && !process.stdin.isTTY ? new StdinSource() : undefined;
       const sink = new StdioSink();
-      // The device conceals the values --secret gave it; this one does too, as a device on an older cns does not (ADR 0027).
-      const { patterns } = variablePatterns(config.env);
+      // This device opened the secrets it sent, so it conceals them; the literals of --env are shown (ADR 0027).
+      const { patterns } = variablePatterns(secretsOf(config.env, config.secretVariables));
       const concealed = patterns && concealedSink(sink, patterns);
       try {
         const result = await controller.exec(id, concealed?.sink ?? sink, command!, { cwd, timeoutMs, ...env }, input);

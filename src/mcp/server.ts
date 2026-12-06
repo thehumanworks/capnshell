@@ -913,7 +913,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
       const timeoutMs = args.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
       // Only a call that names secrets sends the option, so every other call still runs on a peer with an older cns.
       const options = { cwd: args.cwd ?? target.cwd, timeoutMs, ...args.secrets ? { secrets: args.secrets } : {}, ...localEnv(env) };
-      // The peer conceals the values env gave it; this server does too, as a peer on an older cns does not (ADR 0027).
+      // env's values are secrets from this process, so this server conceals them; the peer conceals only the secrets it opens itself (ADR 0027).
       const { patterns } = variablePatterns(options.env);
       const tooOld = (error: unknown, peerId: string) => older(error, link, peerId, "secrets for agents", SECRETS_RELEASE);
       if (args.peers === undefined) {

@@ -69,6 +69,11 @@ export interface PeerConfig {
   /** The variables those secrets and bindings become, read on this device just before it connects. */
   env?: Record<string, string>;
   /**
+   * The variables of `env` that hold secrets, not literals: concealed in the output here (ADR 0027).
+   * Only `env` is sent; the device conceals none of it.
+   */
+  secretVariables?: string[];
+  /**
    * For shell at a terminal: the key that detaches from a named session, or null when every
    * key goes to the session. Ctrl-] when not set.
    */

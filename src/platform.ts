@@ -17,8 +17,8 @@ export const MAX_ENV_VALUE_BYTES = 16 * 1024;
 /**
  * Variables a caller adds to the environment of the command or terminal it starts, such as
  * the secrets `--secret` names. They reach the program and nothing else: no session listing,
- * screen or log holds them, and a command's output (run, exec) has each value of 4 bytes or
- * more concealed (concealed-output.ts). A terminal's is not.
+ * screen or log holds them. The caller, which knows which of them are secrets, conceals those
+ * in the output it shows (ADR 0027); the device conceals only the secrets it opens itself.
  */
 export const envSchema = z.record(
   z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/, "Environment variable names have letters, digits and _, and do not start with a digit."),

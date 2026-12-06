@@ -1,6 +1,6 @@
 import { RpcTarget } from "capnweb";
 import { authExitCode } from "../auth.js";
-import { filterFor, type OutputFilter } from "../concealed-output.js";
+import { filterFor, secretsOf, type OutputFilter } from "../concealed-output.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { ensureIdentity, type Identity } from "../identity.js";
@@ -131,8 +131,8 @@ async function runOn(device: ExpectedPeer, config: PeerConfig, identity: Identit
   const { command, cwd, timeoutMs } = config;
   // Only a command that names secrets sends the option, so every other command still runs on a device with an older cns.
   const env = config.env ? { env: config.env } : {};
-  // Each device conceals the values --secret gave it; this one does too, as a device on an older cns does not (ADR 0027).
-  const filter = filterFor(config.env);
+  // This device opened the secrets it sent, so it conceals them in each device's output; the literals of --env are shown (ADR 0027).
+  const filter = filterFor(secretsOf(config.env, config.secretVariables));
   try {
     // Input is never forwarded: each command's stdin is closed, as with -n. A link that ends rejects the call.
     const exit = await plain(link.remote.exec(new DeviceSink(lines, stdio, filter), command!, { cwd, timeoutMs, ...env }));

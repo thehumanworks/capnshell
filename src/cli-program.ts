@@ -49,8 +49,12 @@ export function createCli(): AnyCommand {
     // They travel as the program's environment in the command's options, never in the command's
     // text. --env and --env-file come after --secret, so they win for a variable both name.
     if (config.secrets || config.bindings) {
-      const [{ secretEnv }, { boundEnv }] = await Promise.all([import("./commands/secret-cli.js"), import("./commands/secret-refs.js")]);
-      config = { ...config, env: { ...config.secrets ? await secretEnv(config.secrets) : {}, ...config.bindings ? await boundEnv(config.bindings, "remote-run") : {} } };
+      const [{ secretEnv }, { bound }] = await Promise.all([import("./commands/secret-cli.js"), import("./commands/secret-refs.js")]);
+      const secrets = config.secrets ? await secretEnv(config.secrets) : {};
+      const bindings = config.bindings ? await bound(config.bindings, "remote-run") : { env: {}, secret: [] };
+      // What this device opened is concealed in the output here; a literal of --env that replaces a --secret is not (ADR 0027).
+      const secretVariables = [...Object.keys(secrets).filter((name) => !Object.hasOwn(bindings.env, name)), ...bindings.secret];
+      config = { ...config, env: { ...secrets, ...bindings.env }, secretVariables };
     }
     if (config.role === "cp") {
       const { copyToDevices, runCopy } = await import("./commands/copy-cli.js");
@@ -401,15 +405,15 @@ export function createCli(): AnyCommand {
       "As the words are joined, the shell also reads a word that holds spaces or shell characters, such as",
       "a file name from a script: quote it for the shell, as over ssh.",
       "The command gets this terminal or these pipes as its input, and cns exits with its status.",
-      "Each value it was given is concealed in what it prints: cns replaces it, its URL-encoded and its",
-      "base64 forms with <concealed by cns> on stdout and stderr, however the output is cut. For that the",
-      "command's stdout and stderr are pipes, not this terminal, so programs may print without colors or",
-      "progress bars; text that could be the start of a value waits until more output or the command's end",
-      "shows what it is. A value under 4 bytes is not concealed, and cns says so on stderr. cns secret run",
-      "ends when the command's output closes, so a program it leaves running in the background keeps it",
-      "waiting: send that program's output elsewhere. --no-mask gives the command this terminal and",
-      "conceals nothing. Concealing stops accidents, such as a verbose log or a stack trace; a command that",
-      "means to show a value can, by spelling it another way.",
+      "Each secret's value it was given is concealed in what it prints: cns replaces it, its URL-encoded",
+      "and its base64 forms with <concealed by cns> on stdout and stderr, however the output is cut. For",
+      "that the command's stdout and stderr are pipes, not this terminal, so programs may print without",
+      "colors or progress bars; text that could be the start of a value waits until more output or the",
+      "command's end shows what it is. A value under 4 bytes is not concealed, and cns says so on stderr.",
+      "cns secret run ends when the command's output closes, so a program it leaves running in the",
+      "background keeps it waiting: send that program's output elsewhere. --no-mask gives the command this",
+      "terminal and conceals nothing. Concealing stops accidents, such as a verbose log or a stack trace; a",
+      "command that means to show a value can, by spelling it another way.",
       "Every member of a mesh can set a secret of any name. Without --only, a variable that tells programs",
       "what to run or where to connect, such as PATH, BASH_ENV, NODE_OPTIONS or HTTPS_PROXY, stops the",
       "command when another device set it: name it with --only, or leave it out with --exclude. cns cannot",
@@ -421,8 +425,9 @@ export function createCli(): AnyCommand {
       "in single or double quotes; nothing in it is expanded or run, so $(...) and ${...} stay as they are.",
       "Files are read in order, then --env, and a later binding of a variable wins. Every reference is",
       "resolved before the command starts: if one does not, nothing starts, the message names it, and cns",
-      "exits with status 2. They do not go with --only or --exclude.",
-      "Examples: cns secret run -- ./deploy.sh    cns secret run --only NPM_TOKEN -- npm publish --verbose",
+      "exits with status 2. They do not go with --only or --exclude. Only the references' values are",
+      "concealed: a variable whose last binding is a literal, such as LOG_LEVEL=debug, is shown as printed.",
+      "Examples: cns secret run -- ./deploy.sh   cns secret run --only NPM_TOKEN -- npm publish --verbose",
       "          cns secret run --exclude work:API_KEY -- 'terraform plan | tee plan.txt'",
       "          cns secret run --env GH_TOKEN=cns://home/GITHUB_PAT -- gh pr list",
       "          cns secret run --env-file .env.tpl --env LOG_LEVEL=debug -- ./server",

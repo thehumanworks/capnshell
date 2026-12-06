@@ -903,6 +903,9 @@ test("commands and sessions get the secrets their peer holds as variables, which
   const show = `printf '%s|%s' "\${API_KEY-unset}" "\${MINE-unset}"`;
   // A value the command prints comes back concealed; part of it, which is no value, is shown.
   assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: show, secrets: ["home:API_KEY"] } })).stdout, "<concealed by cns>|unset");
+  // The peer conceals the secret it opened, and nothing else the command prints beside it.
+  const beside = 'LOG_LEVEL=verbose-debug; printf "%s|%s" "$LOG_LEVEL" "$API_KEY"';
+  assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: beside, secrets: ["API_KEY"] } })).stdout, "verbose-debug|<concealed by cns>");
   assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: 'printf %s "${API_KEY#sk-}"', secrets: ["API_KEY"] } })).stdout, "home");
   assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: show } })).stdout, "unset|unset");
   const missing = await client.callTool({ name: "run_command", arguments: { command: show, secrets: ["NOPE"] } });

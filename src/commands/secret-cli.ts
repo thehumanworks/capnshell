@@ -11,7 +11,7 @@ import { heldSecrets, keepSecret, MAX_SECRETS, MAX_VALUE_BYTES, openSecret, seal
 import type { SecretsHere } from "../granted-shell.js";
 import { secureReady } from "../secure.js";
 import type { Patterns } from "../conceal.js";
-import { pipeConcealed, tooShort, variablePatterns } from "../concealed-output.js";
+import { pipeConcealed, secretsOf, tooShort, variablePatterns } from "../concealed-output.js";
 import { versionOrder } from "../version.js";
 import { connectControl } from "./daemon.js";
 
@@ -405,11 +405,12 @@ export async function runWithSecrets(command: string, options: { only?: string[]
   // --env and --env-file name exactly what the command gets, and nothing else from cns (secret-refs.ts).
   if (options.env || options.envFile) {
     if (options.only || options.exclude) throw new Error(`--env and --env-file name every variable the command gets, so they do not go with --${options.only ? "only" : "exclude"}. Name each secret as --env VAR=cns://MESH/NAME, or use --only or --exclude without them.`);
-    const { boundEnv } = await import("./secret-refs.js");
-    const bound = await boundEnv(options, "run");
-    const { patterns, short } = options.noMask ? { patterns: undefined, short: [] } : variablePatterns(bound);
+    const { bound } = await import("./secret-refs.js");
+    const { env: given, secret } = await bound(options, "run");
+    // The references' values are concealed, as every secret's is below; the literals are the person's own and are shown.
+    const { patterns, short } = options.noMask ? { patterns: undefined, short: [] } : variablePatterns(secretsOf(given, secret));
     process.stderr.write(tooShort(short));
-    return await runLocal(command, { ...process.env, ...bound }, patterns);
+    return await runLocal(command, { ...process.env, ...given }, patterns);
   }
   if (options.only && options.exclude) throw new Error("Use --only or --exclude, not both.");
   const identity = await setup();

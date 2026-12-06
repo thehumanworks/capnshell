@@ -30,6 +30,21 @@ export {
 } from "./pty.js";
 
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
+
+/**
+ * The mesh secrets this device opened for a command, by the options object it runs with: run
+ * conceals their values in what the command prints (ADR 0027). Only code here sets them
+ * (granted-shell.ts), never a caller: the variables a caller sends in `env` are the caller's to
+ * conceal, as only it knows which are secrets and which are literals such as LOG_LEVEL=debug.
+ */
+const ownSecrets = new WeakMap<object, Readonly<Record<string, string>>>();
+
+/** `options`, whose `env` holds `secrets`, this device's own: run conceals them. */
+export function concealing<T extends object>(options: T, secrets: Readonly<Record<string, string>>): T {
+  ownSecrets.set(options, secrets);
+  return options;
+}
+
 /** Forks per shell that have not been released. */
 export const MAX_FORKS = 32;
 /** Commands running at once per shell. */
@@ -148,7 +163,7 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
 
   /**
    * Start a command in a fresh noninteractive shell and resolve with how it ended once it has closed.
-   * `filter` conceals the values of the variables the caller gave it in what it prints (concealed-output.ts).
+   * `filter` conceals the values of this device's own secrets among its variables in what it prints (`concealing`).
    */
   #start(command: string, options: RunOptions, stdin = false) {
     if (this.#closed) throw new Error("This shell session is closed.");
@@ -195,7 +210,7 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
         });
       });
     });
-    return { child, ended, filter: filterFor(env) };
+    return { child, ended, filter: filterFor(ownSecrets.get(options)) };
   }
 
   async run(command: string, options: RunOptions = {}): Promise<RunResult> {

@@ -53,7 +53,7 @@ test("cns secret run conceals the values in what the command prints, however it 
   assert.deepEqual([unmasked.code, unmasked.stdout, unmasked.stderr], [3, `${TOKEN} abc`, ""]);
 });
 
-test("cns run --secret: the device conceals what the command prints, on one device or several", { skip: !posix, timeout: 120000 }, async (t) => {
+test("cns run: this device conceals the secrets it sends and shows the literals, on one device or several", { skip: !posix, timeout: 120000 }, async (t) => {
   const devices = await testDevices(t, "cns-conceal-run-");
   const hub = await devices.device("hub");
   const studio = await devices.device("studio");
@@ -65,13 +65,22 @@ test("cns run --secret: the device conceals what the command prints, on one devi
   const print = `printf 'out %s\\n' "$TOKEN"; printf 'err %s' "$TOKEN" >&2; exit 4`;
   const one = await devices.cli(laptop, ["run", "hub", "--secret", "TOKEN", "--", print]);
   assert.deepEqual([one.code, one.stdout, one.stderr], [4, `out ${M}\n`, `err ${M}`]);
-  const several = await devices.cli(laptop, ["run", "hub,studio", "--secret", "TOKEN", "--", `printf '%s\\n' "$TOKEN"`]);
+  const both = `printf '%s|%s\\n' "$LOG_LEVEL" "$TOKEN"`;
+  const side = await devices.cli(laptop, ["run", "hub", "--secret", "TOKEN", "--env", "LOG_LEVEL=verbose-debug", "--", both]);
+  assert.deepEqual([side.code, side.stdout], [0, `verbose-debug|${M}\n`]);
+  const several = await devices.cli(laptop, ["run", "hub,studio", "--env", "TOKEN=cns://home/TOKEN", "--env", "LOG_LEVEL=verbose-debug", "--", both]);
   assert.equal(several.code, 0, several.output);
-  assert.deepEqual(several.stdout.split("\n").filter(Boolean).sort(), [`hub: ${M}`, `studio: ${M}`]);
+  assert.deepEqual(several.stdout.split("\n").filter(Boolean).sort(), [`hub: verbose-debug|${M}`, `studio: verbose-debug|${M}`]);
   assert.ok(!several.output.includes(TOKEN));
+
+  // A later binding decides: a literal that replaces a secret is shown, a reference that replaces a literal is concealed.
+  const literal = await devices.cli(laptop, ["run", "hub", "--secret", "TOKEN", "--env", "TOKEN=plain-literal-value", "--", both]);
+  assert.deepEqual([literal.code, literal.stdout], [0, "|plain-literal-value\n"]);
+  const reference = await devices.cli(laptop, ["run", "hub", "--env", "TOKEN=plain-literal-value", "--env", "TOKEN=cns://home/TOKEN", "--", both]);
+  assert.deepEqual([reference.code, reference.stdout], [0, `|${M}\n`]);
 });
 
-test("cns run --secret conceals on both sides: a device on a cns from before concealing is covered by the caller, and the reverse", {
+test("cns run --secret across releases: the caller conceals, whatever cns the device runs; a caller from before concealing conceals nothing", {
   skip: !posix ? true : !olderHeld && !process.env.CI ? `this clone's history does not hold ${OLDER}: git fetch --depth=1 origin tag ${OLDER}` : false,
   timeout: 180000,
 }, async (t) => {
@@ -87,12 +96,12 @@ test("cns run --secret conceals on both sides: a device on a cns from before con
   await devices.pair(hub, laptop);
   await holding(devices, laptop, { TOKEN });
   const print = `printf 'out %s\\n' "$TOKEN"; printf 'err %s\\n' "$TOKEN" >&2`;
-  // The older device prints the value as it is; this device conceals it before it shows it.
+  // The device sends back what the command printed; this device, which opened the secret, conceals it before it shows it.
   const toOld = await devices.cli(laptop, ["run", "old", "--secret", "TOKEN", "--", print]);
   assert.deepEqual([toOld.code, toOld.stdout, toOld.stderr], [0, `out ${M}\n`, `err ${M}\n`]);
-  // A caller on the older cns shows what it gets as it is: hub concealed it before it left hub.
+  // A caller on the older cns conceals nothing, as before concealing: hub cannot tell the secrets it was sent from literals.
   const fromOld = await devices.cli(laptop, ["run", "hub", "--secret", "TOKEN", "--", print], "", older);
-  assert.deepEqual([fromOld.code, fromOld.stdout, fromOld.stderr], [0, `out ${M}\n`, `err ${M}\n`]);
+  assert.deepEqual([fromOld.code, fromOld.stdout, fromOld.stderr], [0, `out ${TOKEN}\n`, `err ${TOKEN}\n`]);
   // Several devices, one of them older.
   const several = await devices.cli(laptop, ["run", "old,hub", "--secret", "TOKEN", "--", `printf '%s\\n' "$TOKEN"`]);
   assert.deepEqual(several.stdout.split("\n").filter(Boolean).sort(), [`hub: ${M}`, `old: ${M}`]);

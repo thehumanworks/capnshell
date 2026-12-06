@@ -306,16 +306,20 @@ laptop: Handed over NPM_TOKEN: the other machine has it. The code no longer work
 
 #### Concealing values in output
 
-A command that was given secrets can print one by accident: a verbose flag, a stack trace, `env`. cns replaces every value it gave the command with `<concealed by cns>` in what the command prints, before you or an agent see it.
+A command that was given secrets can print one by accident: a verbose flag, a stack trace, `env`. cns replaces every secret's value it gave the command with `<concealed by cns>` in what the command prints, before you or an agent see it. Only secrets: a literal such as `--env LOG_LEVEL=debug` is shown as printed.
 
 ```console
 $ cns secret run --only NPM_TOKEN -- npm publish --verbose
 npm verb authorization: Bearer <concealed by cns>
 
+$ cns run studio --env LOG_LEVEL=debug --env GH_TOKEN=cns://home/GITHUB_PAT -- 'echo $LOG_LEVEL $GH_TOKEN'
+debug <concealed by cns>
+
 $ cns secret run --no-mask --only NPM_TOKEN -- ./needs-a-terminal
 ```
 
-- **Where.** `cns secret run`; `cns run DEVICE --secret`, on one device or several; and the MCP tool `run_command` with `secrets` or `env`, through `cns mcp` or the gateway. The device that runs the command conceals, so what crosses a link is concealed already. With `cns run --secret` and `cns mcp --env` the values come from the calling device, which conceals what it shows as well, for a device on a cns from before concealing.
+- **Where.** `cns secret run`; `cns run DEVICE` with `--secret`, or references in `--env` and `--env-file`, on one device or several; and the MCP tool `run_command` with `secrets` or `env`, through `cns mcp` or the gateway.
+- **Who conceals.** The device that opened a secret, as only it knows which values are secrets. For `cns secret run` and `cns run`, that is this device: it opens the secrets it sends, conceals them in what it shows, and shows the literals. A variable's last binding decides: `--env TOKEN=plain` after `--secret TOKEN` is a literal, and `--env TOKEN=cns://home/TOKEN` after a literal is a secret. For `run_command`'s `secrets`, the device that runs the command opens them and conceals them before the output leaves it, for `cns mcp` and the gateway alike, unless it runs a cns from before concealing; `cns mcp` conceals the `env` values it sends. A device conceals nothing a caller sent: a caller on a cns from before concealing sees its values as printed, as before.
 - **What.** Each value, its URL-encoded form (as `encodeURIComponent` writes it) and its base64 forms, standard and URL-safe, padded and not, on stdout and stderr. Values that overlap or touch show as one mask. A value shorter than 4 bytes is not concealed, as it would match everywhere; `cns secret run` says so on stderr, by the secret's name.
 - **However it is cut.** Output arrives in pieces, so text that could be the start of a value waits until the next output or the command's end shows what it is. Output with no value in it passes unchanged, byte for byte, at once; a prompt that ends in the first characters of a value shows without them until then.
 - **A pipe, not the terminal.** To conceal, `cns secret run` gives the command pipes for its stdout and stderr; its stdin stays as it was, and its exit status and signals are as before. Programs then see no terminal and may print without colors or progress bars, and `cns secret run` ends once the command's output closes, so a program it leaves running in the background with that output keeps it waiting. `--no-mask` (`-m`) gives the command the terminal and conceals nothing.
@@ -370,7 +374,7 @@ cns run studio --cwd /tmp --timeout 10000 -- 'pwd; ls -la'
 
 On a terminal, `cns` prints errors in red, warnings in yellow, results that succeeded in green, and the headers of help and tables in bold. A pipe or a file gets plain text, and so do `--json`, `--usage-spec` and the output of remote commands, which `cns` passes on unchanged. `NO_COLOR=1` turns color off; `FORCE_COLOR=1` turns it on even in a pipe, and `FORCE_COLOR=0` turns it off. Windows Terminal and the Windows 10 and 11 console show it as other terminals do.
 
-`run` streams remote stdout and stderr to the corresponding local streams as they are produced, byte for byte, without prompts or added newlines, and propagates the exit status. The one change: a mesh secret's value given with `--secret` shows as `<concealed by cns>` (see [Concealing values in output](#concealing-values-in-output)). A timeout exits with status 124. When the local reader goes away, as with `| head`, the remote command is killed and `run` exits with 141, as a local command ends on SIGPIPE.
+`run` streams remote stdout and stderr to the corresponding local streams as they are produced, byte for byte, without prompts or added newlines, and propagates the exit status. The one change: a mesh secret's value given with `--secret`, or by a reference in `--env` or `--env-file`, shows as `<concealed by cns>` (see [Concealing values in output](#concealing-values-in-output)). A timeout exits with status 124. When the local reader goes away, as with `| head`, the remote command is killed and `run` exits with 141, as a local command ends on SIGPIPE.
 
 Every command starts a fresh noninteractive shell. Shell variables and standalone `cd` commands do not persist; use `:cwd` or combine operations in one command. For interactive programs, editors and TUIs, use [`shell`](#interactive-terminals-pty).
 

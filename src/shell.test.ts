@@ -10,7 +10,7 @@ import { Terminal as Screen } from "@xterm/headless";
 import { globFiles, hashFile, openRegular, partName } from "./files.js";
 import {
   FINISHED_SESSION_MS, MAX_EXEC_CHUNK_BYTES, MAX_FILE_CHUNK_BYTES, MAX_FORKS, MAX_NAMED_PTYS, MAX_OUTPUT_BYTES, MAX_PTY_BACKLOG_BYTES, MAX_PTY_INPUT_BYTES, MAX_SCREEN_HISTORY,
-  MAX_TIMEOUT_MS, MAX_WRITE_BYTES, HANDLES_REVOKED, PtyRegistry, ShellApi, type ExecInput, type ExecSink, type PtyExit,
+  MAX_TIMEOUT_MS, MAX_WRITE_BYTES, HANDLES_REVOKED, PtyRegistry, ShellApi, concealing, type ExecInput, type ExecSink, type PtyExit,
 } from "./shell.js";
 
 async function temporaryDirectory(t: TestContext): Promise<string> {
@@ -652,14 +652,18 @@ function ptySink(stall = false) {
 test("env adds variables to one command or terminal, on top of the device's own, and is validated", { skip: windows }, async (t) => {
   const api = apiFor(t);
   const show = `printf '%s|%s|%s' "\${CNS_TEST_ONE-unset}" "\${CNS_TEST_TWO-unset}" "\${PATH:+path}"`;
-  // A command's output has each value of 4 bytes or more concealed (concealed-output.ts); "a b" is shorter.
-  assert.equal((await api.run(show, { env: { CNS_TEST_ONE: "a b", CNS_TEST_TWO: "é=1\n2" } })).stdout, "a b|<concealed by cns>|path");
-  assert.equal((await api.run('printf %s "${#CNS_TEST_TWO}"', { env: { CNS_TEST_TWO: "é=1\n2" } })).stdout, "5");
+  // What the caller sends in env is shown as printed: the caller knows which of it is secret, and conceals that itself.
+  assert.equal((await api.run(show, { env: { CNS_TEST_ONE: "a b", CNS_TEST_TWO: "é=1\n2" } })).stdout, "a b|é=1\n2|path");
   // The variables are that command's alone.
   assert.equal((await api.run(show)).stdout, "unset|unset|path");
   const sink = new RecordingSink();
   await api.exec(sink, show, { env: { CNS_TEST_ONE: "x", CNS_TEST_TWO: "exec-value" } });
-  assert.equal(Buffer.concat(sink.chunks.map((chunk) => chunk.data)).toString(), "x|<concealed by cns>|path");
+  assert.equal(Buffer.concat(sink.chunks.map((chunk) => chunk.data)).toString(), "x|exec-value|path");
+  // The secrets this device opened itself (granted-shell.ts) are concealed, beside a literal that is not.
+  const own = concealing({ env: { CNS_TEST_ONE: "literal-value", CNS_TEST_TWO: "own-secret" } }, { CNS_TEST_TWO: "own-secret" });
+  assert.equal((await api.run(show, own)).stdout, "literal-value|<concealed by cns>|path");
+  // Only the options object marked here: the same values sent as a caller would send them are shown.
+  assert.equal((await api.run(show, { env: { ...own.env } })).stdout, "literal-value|own-secret|path");
   // A terminal is not concealed.
   const collected = ptySink();
   api.openPty(collected.sink, { command: `${show}; printf '|%s' "$TERM"`, term: "vt100", env: { CNS_TEST_TWO: "terminal-value", TERM: "ignored" } });

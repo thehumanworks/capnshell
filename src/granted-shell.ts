@@ -9,7 +9,7 @@ import { describeGrants, PROXY, type Grant, type LanCard, type Permission } from
 import { envSchema, MAX_ENV_VARIABLES } from "./platform.js";
 import { programExited, sessionOwner, type SessionAttachment, type SessionHandle, type SessionHost } from "./pty.js";
 import {
-  ShellApi, type AttachOptions, type CaptureOptions, type KeysOptions, type PtySessionOptions, type PtySink,
+  concealing, ShellApi, type AttachOptions, type CaptureOptions, type KeysOptions, type PtySessionOptions, type PtySink,
   type RunOptions, type ShellInfo, type WaitOptions,
 } from "./shell.js";
 
@@ -259,7 +259,8 @@ export class GrantedShell extends RpcTarget {
     const variables = this.#secretsHere.variables(secretNamesSchema.parse(secrets));
     const twice = Object.keys(variables).find((name) => Object.hasOwn(env, name));
     if (twice) throw new Error(`${twice} is given both as a variable and as a secret; give it once.`);
-    return { ...rest, env: { ...env, ...variables } } as T;
+    // This device opened them, so it conceals them in what run returns; what the caller sent in env is the caller's to conceal.
+    return concealing({ ...rest, env: { ...env, ...variables } }, variables) as T;
   }
   stat(...args: Parameters<ShellApi["stat"]>) { this.#require("files"); return this.#shell.stat(...args); }
   access(...args: Parameters<ShellApi["access"]>) { this.#require("files"); return this.#shell.access(...args); }

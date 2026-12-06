@@ -42,26 +42,34 @@ one (`cutAnywhere`, `heldIsShort`); and at the end nothing is held (`completeAtE
   longer can. The cost per byte does not grow with the number of patterns, and the memory grows
   with their number, not their length. With 64 values of 16 KiB (the limits of `--secret`), it
   compiles in about 40 ms and passes 300 MiB/s; with a handful of tokens, 600 MiB/s.
-- **The device that runs the command conceals, next to the command.** So what crosses a link is
-  concealed already, and an agent's results never carry a value.
+- **The side that knows a value is a secret conceals it, and only secrets are concealed.** A
+  command also gets literals, such as `--env LOG_LEVEL=debug` (ADR 0028), the same way it gets
+  secrets: as variables. Concealing a literal would mask every `debug` the command prints, so
+  only the device that opened a secret, which alone knows the value is one, conceals it.
   - `cns secret run` gives the command pipes for stdout and stderr, each through a filter, and
     leaves its stdin as it was. Its exit status and signals are the command's, as before. When
     this process's stdout closes, as under `| head`, cns sends the command SIGPIPE, which it would
     have got writing to the closed pipe itself. `--no-mask` keeps today's behaviour: the
-    terminal, nothing concealed.
-  - `run` and `exec` of a device's shell (`ShellApi`) conceal the value of every variable the
-    caller added with `env`. Those are what `cns run --secret` and `cns mcp --env` send, and what
-    a device's own mesh secrets become when `run_command` names them in `secrets`, for `cns mcp`
-    and the gateway alike. In `run`, the values are concealed before the 1 MiB cap, so the cap
-    never cuts one and shows its start. No option is added to the call: a caller on any cns gets
-    concealed output from a device on this one.
-  - The calling side conceals too where it holds the values: `cns run --secret`, on one device
-    and on several (before each line gets its device's name), and `cns mcp` for `env`. A device
-    on a cns from before concealing does not. Concealing output that is concealed already
-    changes nothing.
+    terminal, nothing concealed. Without `--env` every variable it adds is a secret; with `--env`
+    and `--env-file`, the references' values are, and the literals are not.
+  - `cns run DEVICE`, on one device and on several (before each line gets its device's name),
+    conceals what it opened: the `--secret` values and the values of references in `--env` and
+    `--env-file`. A variable's last binding decides, as it decides its value: a literal that
+    replaces a secret is shown, a reference that replaces a literal is concealed
+    (`secretVariables` in `refs.ts`). The names of those variables stay on this device beside
+    the values it sends; nothing new goes over the link.
+  - `cns mcp` conceals the values `env` sends, which come from its own environment
+    (`cns mcp --env`) and are secrets.
+  - The device conceals the secrets it opens itself: what `run_command`'s `secrets` become, for
+    `cns mcp` and the gateway alike, so an agent's results never carry them and they do not cross
+    the link in the output. `GrantedShell` marks them beside the options it hands `ShellApi`,
+    where no caller can reach. In `run`, the values are concealed before the 1 MiB cap, so the
+    cap never cuts one and shows its start. The device conceals nothing a caller sent in `env`:
+    it cannot tell a caller's literal from a caller's secret, and the caller conceals its own.
   - Live terminals are not concealed: `cns shell`, sessions, `-d --screen`, and the MCP tools
     `start_session` and `read_screen`. Control codes, redraws and cursor moves cut a value in
-    ways a filter of bytes cannot follow; help and README say so.
+    ways a filter of bytes cannot follow; help and README say so. `cns shell DEVICE -- COMMAND`
+    runs on a terminal too, also with piped input.
 
 ## What this gives and what it does not
 
@@ -81,8 +89,15 @@ one (`cutAnywhere`, `heldIsShort`); and at the end nothing is held (`completeAtE
   programs buffer their output, so an interactive prompt may not show until the program flushes.
   `cns secret run` ends when the command's output closes, so a program it leaves running in the
   background with that output keeps it waiting, as `ssh` does. `--no-mask` is the way out.
-- Every value a caller adds with `env` is concealed, also one that is no secret. `env` exists to
-  carry secrets (`--secret`, `cns mcp --env`), so this costs little.
+- Literals are shown as printed, and so is a secret's value that a later literal replaced, as
+  the command no longer gets it.
+- A caller on a cns from before concealing gets no concealing of the values it sends with
+  `--secret`, as before this work: the device on this cns does not conceal them for it. A device
+  that concealed every variable a caller sent would cover that caller, but would also mask the
+  literals of every caller, and a device cannot tell one from the other without a new option on
+  the wire, which a device from before refuses. Precise output for every caller on this cns was
+  judged worth more than a cover for callers that have not updated; updating the caller is the
+  fix, and the device's own `secrets` are concealed whatever the caller runs.
 - A device on a cns from before concealing does not conceal the secrets it opens itself for
   `run_command`'s `secrets`; nobody else holds those values, so nobody else can.
 - The mask's text is public. A value that holds part of it, such as one that begins `cns>`, can
@@ -92,12 +107,15 @@ one (`cutAnywhere`, `heldIsShort`); and at the end nothing is held (`completeAtE
 ## Alternatives considered
 
 - **Conceal only where the output is shown.** The calling side does not hold the values of
-  `secrets`, which the device opens itself, and the gateway holds none; and the values would cross
-  the link in the output. Concealing where the command runs covers every path; the calling side
-  adds itself only for devices on older releases.
-- **An option naming the variables to conceal.** A device from before it refuses an unknown option
-  before it starts anything, so the caller would first have to ask what the device supports.
-  Concealing every `env` value gives the same with the callers cns has.
+  `secrets`, which the device opens itself, and the gateway holds none; and those values would
+  cross the link in the output. So the device conceals the secrets it opens.
+- **The device conceals every variable a caller sends.** This was the first version: it covered
+  callers on older releases, but masked literals such as `LOG_LEVEL=debug` once `--env` could
+  carry them, in every command's output.
+- **An option naming the variables to conceal.** It would let the device conceal a caller's
+  secrets and not its literals, but a device from before it refuses an unknown option before it
+  starts anything, so the caller would first have to ask what the device supports, and the
+  caller, which holds the values, can conceal them itself with nothing on the wire.
 - **Hold each line until its newline.** Simple, but it delays all output, never shows a prompt, and
   still needs the same care for a value cut across lines. The filter holds back only what could
   become a value.
