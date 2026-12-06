@@ -14,7 +14,7 @@ import { begin, mayOpen, note, refuse, release, type ReadOutcome, type ReadPhase
  * that asked; never the value.
  */
 
-/** What a value is read for: get, run, remote-run (cns run --secret), tool, inject or send (secret-cli.ts's ReadPurpose). */
+/** What a value is read for: get, run, remote-run (cns run --secret), tool, inject, send or broker (secret-cli.ts's ReadPurpose). */
 export interface ReadRequest { purpose: string; mesh: string; name: string }
 
 export interface ReadRecorder {

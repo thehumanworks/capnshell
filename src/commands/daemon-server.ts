@@ -177,7 +177,7 @@ export class ControlApi extends RpcTarget {
   secretsLock() { return this.#secrets().lock(); }
   /**
    * The daemon's "open this value" call: the value of the secret this device holds under `id`,
-   * for `purpose` (get, run, remote-run, tool, inject, send), refused while locked.
+   * for `purpose` (get, run, remote-run, tool, inject, send, broker), refused while locked.
    */
   secretOpen(id: unknown, purpose: unknown) {
     if (typeof id !== "string" || !/^[0-9a-f]{40}$/.test(id)) throw new TypeError("secretOpen takes a secret's id.");

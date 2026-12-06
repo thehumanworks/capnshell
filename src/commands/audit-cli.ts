@@ -39,7 +39,7 @@ function result(entry: AuditEntry, live: boolean): string {
 /** What each purpose of a secret's read (ReadPurpose) was, as the one who asked typed it. */
 const PURPOSES: Record<string, string> = {
   get: "cns secret get", run: "cns secret run", "remote-run": "cns run --secret", tool: "cns daemon, for a paired device's program",
-  inject: "cns secret inject", send: "cns secret send",
+  inject: "cns secret inject", send: "cns secret send", broker: "cns run --broker",
 };
 
 /** Who asked for a secret's value: what it was for, then the processes that started the one that read it, nearest first. */

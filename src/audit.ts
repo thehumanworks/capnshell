@@ -64,7 +64,7 @@ export interface AuditEntry {
   error?: string;
   /** For secret.read: the secret's mesh; `target` is its name. */
   mesh?: string;
-  /** For secret.read: what the value was read for: get, run, remote-run (cns run --secret), tool (a program a paired device started here), inject or send. */
+  /** For secret.read: what the value was read for: get, run, remote-run (cns run --secret), tool (a program a paired device started here), inject, send or broker (a request cns run --broker passed on). */
   purpose?: string;
   /** For secret.read: the process that read it, then the one that started that one, and so on up; "unknown" where the system tells nothing. */
   callers?: { pid: number; name: string }[];
