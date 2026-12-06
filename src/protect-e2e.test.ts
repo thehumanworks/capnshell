@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { testDevices, type TestDevice } from "./test-support.js";
+
+// Fake passphrases and values, for these tests only. No test prints a key: on failure, only stderr is shown.
+const PASSPHRASE = "fake-passphrase-e2e";
+const LOCKED = "secrets are locked. Run: cns secret unlock";
+
+/** Wait until `check` holds. */
+async function eventually(what: string, check: () => boolean | Promise<boolean>, timeoutMs = 20000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!await check()) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting until ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+/**
+ * Devices whose daemon keeps its state where commands without --state look, under HOME, as on
+ * a real machine: cns secret get and run find the daemon there.
+ */
+async function protectDevices(t: test.TestContext, prefix: string) {
+  const devices = await testDevices(t, prefix);
+  const device = async (name: string) => {
+    const made = await devices.device(name);
+    made.state = path.join(made.dir, ".cns", "daemon.json");
+    return made;
+  };
+  const cli = async (on: TestDevice, args: string[], input = "") => devices.cli(on, args, input);
+  const secret = (on: TestDevice, args: string[], input = "") => cli(on, ["secret", ...args], input);
+  /** How each copy on disk holds its key: identity, locked or none, by secret name. */
+  const forms = (on: TestDevice) => (existsSync(path.join(on.dir, "secrets")) ? readdirSync(path.join(on.dir, "secrets")) : []).map((file) => {
+    const copy = JSON.parse(readFileSync(path.join(on.dir, "secrets", file), "utf8")) as { text: string; key?: string; locked?: unknown };
+    return `${(JSON.parse(copy.text) as { name: string }).name}:${copy.key ? "identity" : copy.locked ? "locked" : "none"}`;
+  }).sort();
+  const files = (on: TestDevice) => readdirSync(path.join(on.dir, "secrets")).map((file) => readFileSync(path.join(on.dir, "secrets", file), "utf8")).join("\n");
+  return { ...devices, device, cli, secret, forms, files };
+}
+
+test("protect, lock, unlock and unprotect a device's secrets, through its daemon", { skip: process.platform === "win32", timeout: 240000 }, async (t) => {
+  const devices = await protectDevices(t, "cns-protect-");
+  const { secret } = devices;
+  const studio = await devices.device("studio");
+  await devices.up(studio);
+  assert.equal((await devices.cli(studio, ["mesh", "create", "home", "--state", studio.state])).code, 0);
+  assert.equal((await secret(studio, ["set", "home", "API_KEY", "--state", studio.state], "sk-fake-one\n")).code, 0);
+
+  let result = await secret(studio, ["status"]);
+  assert.match(result.stdout, /^Not protected/);
+  // Too short a passphrase changes nothing.
+  result = await secret(studio, ["protect"], "short\n");
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /at least 8 characters\. Nothing was changed\./);
+  assert.deepEqual(devices.forms(studio), ["API_KEY:identity"]);
+
+  result = await secret(studio, ["protect"], `${PASSPHRASE}\n`);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stderr, /If you forget the passphrase, a secret only this device can read is lost\./);
+  assert.match(result.stdout, /now locked with a second key, [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4}\. Unlocked until .+ \(8h from now\)\./);
+  assert.deepEqual(devices.forms(studio), ["API_KEY:locked"]);
+  assert.ok(!devices.files(studio).includes("sk-fake-one"));
+  const key = readFileSync(path.join(studio.dir, "secrets-key"), "utf8");
+  assert.ok(!key.includes(PASSPHRASE));
+  // Unlocked after protect: reads go through the daemon.
+  result = await secret(studio, ["get", "home", "API_KEY"]);
+  assert.equal(result.stdout, "sk-fake-one", result.stderr);
+  let status = JSON.parse((await secret(studio, ["status", "--json"])).stdout) as Record<string, unknown>;
+  assert.deepEqual([status.protected, status.phase, status.from, status.daemon, status.unlocked], [true, "protected", "passphrase", true, true]);
+  assert.match(String(status.until), /^\d{4}-/);
+  assert.match((await secret(studio, ["status"])).stdout, /STATE\s+unlocked until/);
+  result = await secret(studio, ["protect"], `${PASSPHRASE}\n`);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /already protected/);
+
+  // Locked: no read, by get or run; setting still works, sealed to the public half.
+  assert.match((await secret(studio, ["lock"])).stdout, /^Locked\./);
+  result = await secret(studio, ["get", "home", "API_KEY"]);
+  assert.equal(result.code, 1);
+  assert.ok(result.stderr.includes(LOCKED), result.stderr);
+  assert.equal(result.stdout, "");
+  result = await secret(studio, ["run", "--only", "API_KEY", "--", "echo ran"]);
+  assert.equal(result.code, 1);
+  assert.ok(result.stderr.includes(LOCKED) && !result.stdout.includes("ran"), result.stderr);
+  assert.equal((await secret(studio, ["set", "home", "DB_URL", "--state", studio.state], "postgres://fake\n")).code, 0);
+  assert.deepEqual(devices.forms(studio), ["API_KEY:locked", "DB_URL:locked"]);
+  assert.match((await secret(studio, ["status"])).stdout, /STATE\s+locked \(cns secret unlock\)/);
+
+  // A wrong passphrase opens nothing.
+  result = await secret(studio, ["unlock"], "fake-wrong-passphrase\n");
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /That passphrase does not open this device's secrets key\. Secrets stay locked\./);
+  assert.equal(JSON.parse((await secret(studio, ["status", "--json"])).stdout).unlocked, false);
+  result = await secret(studio, ["unlock", "--for", "soon"], `${PASSPHRASE}\n`);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /--for takes a time such as 30m, 8h or 2d/);
+
+  // Unlocked for 2 seconds, then the timer locks.
+  result = await secret(studio, ["unlock", "--for", "2s"], `${PASSPHRASE}\n`);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /^Unlocked until .+ \((1|2)s from now\)\./);
+  assert.equal((await secret(studio, ["get", "home", "DB_URL"])).stdout, "postgres://fake");
+  await eventually("the timer locks", async () => (await secret(studio, ["get", "home", "DB_URL"])).stderr.includes(LOCKED), 10000);
+
+  // Unprotect needs it unlocked, and leaves every copy sealed to the identity.
+  result = await secret(studio, ["unprotect"]);
+  assert.equal(result.code, 1);
+  assert.ok(result.stderr.includes(LOCKED), result.stderr);
+  assert.equal((await secret(studio, ["unlock"], `${PASSPHRASE}\n`)).code, 0);
+  result = await secret(studio, ["unprotect"]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /sealed to its identity key again, and the second key is gone/);
+  assert.deepEqual(devices.forms(studio), ["API_KEY:identity", "DB_URL:identity"]);
+  assert.match((await secret(studio, ["status"])).stdout, /^Not protected/);
+  // Not protected, reads need no daemon, as before.
+  assert.equal((await devices.cli(studio, ["stop", "--state", studio.state])).code, 0);
+  assert.equal((await secret(studio, ["get", "home", "API_KEY"])).stdout, "sk-fake-one");
+
+  // Protected with no daemon running: the command seals everything and it stays locked.
+  result = await secret(studio, ["protect"], `${PASSPHRASE}\n`);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /daemon is not running, so they stay locked: cns up, then cns secret unlock/);
+  assert.deepEqual(devices.forms(studio), ["API_KEY:locked", "DB_URL:locked"]);
+  result = await secret(studio, ["get", "home", "API_KEY"]);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /secrets are locked: this device's daemon holds the key, and it is not running\. Run: cns up, then cns secret unlock/);
+  assert.match((await secret(studio, ["status"])).stdout, /STATE\s+locked: the daemon is not running/);
+
+  // A lost passphrase: --reset names what only this device read, and drops what the old key sealed.
+  await devices.up(studio);
+  result = await secret(studio, ["protect", "--reset"], "fake-passphrase-new\n");
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stderr, /No other device can read home:API_KEY, home:DB_URL, so they are lost\./);
+  assert.deepEqual(devices.forms(studio), []);
+  result = await secret(studio, ["get", "home", "API_KEY"]);
+  assert.equal(result.code, 1);
+  assert.ok(!result.stderr.includes(LOCKED));
+  assert.equal(JSON.parse((await secret(studio, ["status", "--json"])).stdout).unlocked, true);
+  // Reset is refused while unlocked: the passphrase is not lost.
+  result = await secret(studio, ["protect", "--reset"], "fake-passphrase-new\n");
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /unlocked, so the passphrase is not lost/);
+});
+
+test("with --key-env, the daemon takes the key from CNS_SECRETS_KEY and needs no passphrase", { skip: process.platform === "win32", timeout: 180000 }, async (t) => {
+  const devices = await protectDevices(t, "cns-protect-env-");
+  const { secret } = devices;
+  const bot = await devices.device("bot");
+  await devices.up(bot);
+  assert.equal((await devices.cli(bot, ["mesh", "create", "home", "--state", bot.state])).code, 0);
+  assert.equal((await secret(bot, ["set", "home", "TOKEN", "--state", bot.state], "fake-token\n")).code, 0);
+  // A command for another configuration folder that finds this daemon hands it nothing.
+  const other = await devices.device("other");
+  other.env.HOME = bot.dir;
+  const elsewhere = await secret(other, ["protect", "--key-env"]);
+  assert.equal(elsewhere.code, 1);
+  assert.match(elsewhere.stderr, /The daemon that answers is another device's: it runs with another configuration folder\./);
+  assert.equal(elsewhere.stdout, "");
+  assert.ok(!existsSync(path.join(other.dir, "secrets-key")));
+  const protectedNow = await secret(bot, ["protect", "--key-env"]);
+  assert.equal(protectedNow.code, 0, protectedNow.stderr);
+  // The private half goes to stdout, once, and nowhere on disk.
+  const privateKey = protectedNow.stdout.trim();
+  assert.match(privateKey, /^[0-9a-f]{64}$/);
+  assert.match(protectedNow.stderr, /CNS_SECRETS_KEY=\.\.\. cns up/);
+  assert.ok(!readdirSync(bot.dir).some((file) => { try { return readFileSync(path.join(bot.dir, file), "utf8").includes(privateKey); } catch { return false; } }));
+  assert.equal((await secret(bot, ["get", "home", "TOKEN"])).stdout, "fake-token");
+  let status = JSON.parse((await secret(bot, ["status", "--json"])).stdout) as Record<string, unknown>;
+  assert.deepEqual([status.from, status.unlocked, status.until], ["variable", true, null]);
+
+  // Restarted without the variable: locked, and unlock asks for it rather than a passphrase.
+  assert.equal((await devices.cli(bot, ["stop", "--state", bot.state])).code, 0);
+  await devices.up(bot);
+  assert.ok((await secret(bot, ["get", "home", "TOKEN"])).stderr.includes(LOCKED));
+  const asked = await secret(bot, ["unlock"]);
+  assert.equal(asked.code, 1);
+  assert.match(asked.stderr, /kept in CNS_SECRETS_KEY, not under a passphrase/);
+  // Another key in the variable is refused, and never repeated.
+  bot.env.CNS_SECRETS_KEY = "ab".repeat(32);
+  const otherKey = await secret(bot, ["unlock"]);
+  delete bot.env.CNS_SECRETS_KEY;
+  assert.equal(otherKey.code, 1);
+  assert.match(otherKey.stderr, /CNS_SECRETS_KEY is not this device's secrets key/);
+  assert.ok(!otherKey.stderr.includes("ab".repeat(32)));
+
+  // Started with it: unlocked while it runs.
+  assert.equal((await devices.cli(bot, ["stop", "--state", bot.state])).code, 0);
+  bot.env.CNS_SECRETS_KEY = privateKey;
+  await devices.up(bot);
+  delete bot.env.CNS_SECRETS_KEY;
+  status = JSON.parse((await secret(bot, ["status", "--json"])).stdout) as Record<string, unknown>;
+  assert.deepEqual([status.unlocked, status.until], [true, null]);
+  assert.match((await secret(bot, ["status"])).stdout, /STATE\s+unlocked while the daemon runs/);
+  assert.equal((await secret(bot, ["get", "home", "TOKEN"])).stdout, "fake-token");
+});
+
+test("a locked device keeps receiving its mesh's secrets, and passes its own on once unlocked", { skip: process.platform === "win32", timeout: 240000 }, async (t) => {
+  const devices = await protectDevices(t, "cns-protect-mesh-");
+  const { secret } = devices;
+  const hub = await devices.device("hub");
+  const laptop = await devices.device("laptop");
+  for (const device of [hub, laptop]) await devices.up(device);
+  await devices.pair(hub, laptop);
+  assert.equal((await devices.cli(hub, ["mesh", "create", "home", "--state", hub.state])).code, 0);
+  assert.equal((await devices.cli(hub, ["mesh", "add", "home", "laptop", "--state", hub.state])).code, 0);
+  assert.equal((await devices.cli(laptop, ["mesh", "join", "home", "--via", "hub", "--state", laptop.state])).code, 0);
+
+  // laptop protects, then locks.
+  assert.equal((await secret(laptop, ["protect"], `${PASSPHRASE}\n`)).code, 0);
+  assert.equal((await secret(laptop, ["lock"])).code, 0);
+  // hub sets one: the locked laptop checks it, and keeps it sealed to its secrets key.
+  assert.equal((await secret(hub, ["set", "home", "API_KEY", "--state", hub.state], "sk-fake-hub\n")).code, 0);
+  await eventually("laptop keeps hub's secret while locked", () => devices.forms(laptop).includes("API_KEY:locked"));
+  assert.ok((await secret(laptop, ["get", "home", "API_KEY"])).stderr.includes(LOCKED));
+
+  // laptop sets one while locked: it cannot pass it on until it is unlocked.
+  assert.equal((await secret(laptop, ["set", "home", "FROM_LAPTOP", "--state", laptop.state], "sk-fake-laptop\n")).code, 0);
+  assert.equal((await secret(laptop, ["unlock"], `${PASSPHRASE}\n`)).code, 0);
+  assert.equal((await secret(laptop, ["get", "home", "API_KEY"])).stdout, "sk-fake-hub");
+  await eventually("hub reads laptop's secret once laptop is unlocked", async () => (await secret(hub, ["get", "home", "FROM_LAPTOP"])).stdout === "sk-fake-laptop");
+  // hub's copies stay sealed to hub's identity: protection is per device.
+  assert.deepEqual(devices.forms(hub), ["API_KEY:identity", "FROM_LAPTOP:identity"]);
+  assert.deepEqual(devices.forms(laptop), ["API_KEY:locked", "FROM_LAPTOP:locked"]);
+});

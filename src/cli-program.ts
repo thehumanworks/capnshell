@@ -339,6 +339,7 @@ export function createCli(): AnyCommand {
   ]));
 
   const secretCommands = () => import("./commands/secret-cli.js");
+  const protectCommands = () => import("./commands/secret-protect.js");
   const secretOperands = { secret: operand("secret", "NAME, or MESH:NAME to say which mesh"), name: optionalOperand("name") };
   const secretDevice = (description: string) => text("device", "D", "name", description);
   const secret = Command.make("secret").pipe(describe("Keep secrets, such as API keys, that every member of a mesh can read, or one member only", [
@@ -360,6 +361,9 @@ export function createCli(): AnyCommand {
       "on over their encrypted links, sealed to each member that may read them. Only the device that set",
       "a secret changes or removes it. A member removed from the mesh drops its copies and gets no new",
       "versions, but keeps what it read.",
+      "",
+      "cns secret protect locks this device's copies with a second key, under a passphrase: reads then",
+      "need cns secret unlock, and the daemon. cns secret status says whether they are locked.",
     ].join("\n")), Command.withSubcommands([
     Command.make("set", {
       ...secretOperands,
@@ -409,6 +413,43 @@ export function createCli(): AnyCommand {
       options: { device: secretDevice("The one set for this member alone"), state: stateFlag() },
     }, act(async ({ secret: first, name: second, options }) => { await (await secretCommands()).removeSecret(first, second, options); })).pipe(
       describe("Remove a secret this device set, from every member", undefined, "[options] [MESH:]NAME")),
+    Command.make("protect", {
+      options: {
+        keyEnv: toggle("key-env", "k", "Print the key's private half once instead, for the daemon's CNS_SECRETS_KEY, with no passphrase"),
+        reset: toggle("reset", "r", "Make a new key, for a forgotten passphrase: what was sealed to the old one is dropped"),
+        state: stateFlag(),
+      },
+    }, act(async ({ options }) => { await (await protectCommands()).protectSecrets(options); })).pipe(
+      describe("Lock this device's secrets with a second key, kept under a passphrase", [
+        "Seals every secret on this device to a second key, whose private half is kept under a passphrase,",
+        "the passphrase read from a hidden prompt (twice) or from the first line of stdin. Reading a value",
+        "then needs the device unlocked: cns secret unlock hands the opened key to the daemon, for 8 hours",
+        "by default. While locked, the daemon still stores what arrives and checks the rest at the next unlock.",
+        "With --key-env, no passphrase: the private half is printed once, for CNS_SECRETS_KEY=... cns up,",
+        "for a machine nobody types at. It protects against someone who copies the configuration folder",
+        "while locked; not against someone who controls this account while unlocked. If you forget the",
+        "passphrase, --reset makes a new key: secrets other devices also read come again from them, and",
+        "those only this device reads are lost, which it names first. A protect that stops halfway goes on",
+        "when run again.",
+      ].join("\n"))),
+    Command.make("unlock", {
+      options: { for: text("for", "f", "time", "How long, such as 30m, 8h or 2d (default 8h; at most 7d)"), state: stateFlag() },
+    }, act(async ({ options }) => { await (await protectCommands()).unlockSecrets(options); })).pipe(
+      describe("Let the daemon read this device's secrets for a while: asks for the passphrase", [
+        "The passphrase comes from a hidden prompt, or the first line of stdin. The daemon holds the opened",
+        "key in memory for --for, then wipes it; cns secret lock and stopping the daemon wipe it sooner.",
+        "Unlocking again starts the time again. With the key in CNS_SECRETS_KEY, the daemon started with it",
+        "is unlocked while it runs; unlock reads the variable from this command's environment instead.",
+      ].join("\n"))),
+    Command.make("lock", { options: { state: stateFlag() } },
+      act(async ({ options }) => { await (await protectCommands()).lockSecrets(options); })).pipe(
+      describe("Wipe the key the daemon holds now, until the next cns secret unlock")),
+    Command.make("unprotect", { options: { state: stateFlag() } },
+      act(async ({ options }) => { await (await protectCommands()).unprotectSecrets(options); })).pipe(
+      describe("Seal this device's secrets to its identity key again and delete the second key; needs it unlocked")),
+    Command.make("status", { options: { json: toggle("json", "j", "Print JSON: { protected, phase, key, from, daemon, unlocked, until, waiting }"), state: stateFlag() } },
+      act(async ({ options }) => { await (await protectCommands()).secretsStatus(options); })).pipe(
+      describe("Show whether this device's secrets are protected, and locked or unlocked until when")),
     helpCommand(["cns", "secret"]),
   ]));
 

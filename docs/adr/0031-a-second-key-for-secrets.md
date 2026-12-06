@@ -1,0 +1,103 @@
+# ADR 0031: A second key for a device's secrets
+
+- Status: accepted
+- Date: 2026-12-06
+
+## Context
+
+Mesh secrets (ADR 0007) are kept on each device as copies: the owner's signed record, whose value
+is encrypted under a key per version, and that version key sealed to the device's identity key.
+The identity key is a text file in the same configuration directory. Whoever copies the directory,
+or a backup of it, or the disk, opens every secret.
+
+Keeping the identity key in an operating system keychain would not work everywhere cns runs:
+Linux servers and containers often have none, Windows and macOS differ, and the compiled binary
+cannot load a native module. A second key is needed that is not readable from the disk, and that
+works the same on macOS, Linux and Windows, in no keychain, with no native module or shell tool.
+
+The rules are `specs/protect.qnt`, checked by TLC; `src/protect.spec.test.ts` replays its runs
+against `src/protect-rules.ts`.
+
+## Decision
+
+- **A second key pair, for secrets only.** `cns secret protect` makes a secp256k1 pair with
+  `@dotenvx/primitives` (plain JavaScript, bundled into the binary). The public half and the
+  private half wrapped under a passphrase are the file `secrets-key` in the configuration
+  directory, a private file: Argon2id (libsodium `crypto_pwhash`, at its moderate limits) turns
+  the passphrase into a key, and `crypto_secretbox` seals the private half with it. The file's
+  limits on the Argon2id cost are checked when it is read, so a changed file cannot make unlock
+  run for hours. With `--key-env` there is no passphrase: the private half is printed once, kept
+  nowhere on the device, and given to the daemon as `CNS_SECRETS_KEY`. The daemon removes the
+  variable from its environment as it starts, so the programs it runs do not inherit it.
+- **The file says the phase.** `protecting`, `protected` or `unprotecting`; no file is the device
+  that was never protected. A `protect` or `unprotect` that stops halfway says so, and running it
+  again goes on from where it stopped.
+- **A copy holds its version key in one form.** Sealed to the identity, in the existing `key`
+  field; or sealed to the secrets key, in a new field `locked`: `{ to, key }`, the public half
+  and the ECIES text that starts with `encrypted:`. The prefix is checked before decrypting,
+  as the package passes text without it through unchanged. A new field, rather than new text in
+  `key`, means a cns from before it rejects such a copy as unknown instead of taking text sealed
+  to another key for one sealed to its identity.
+- **Protect writes the key first.** The key file, synced, goes to disk before a single copy is
+  sealed to it; then each copy's version key is opened with the identity and sealed to the
+  public half, each copy saved as it goes, only if the file is still the one read; then the
+  phase becomes `protected`. A copy that arrived sealed to the identity meanwhile is sealed on
+  the next pass. The daemon does this when it runs, as it also stores what arrives; else the
+  command does.
+- **Only the daemon opens a value once protect has begun.** `cns secret unlock` asks for the
+  passphrase, opens the private half in the command, and hands the daemon the private half, not
+  the passphrase, over its loopback control connection (ADR 0003). The daemon holds it for
+  `--for` (8 hours by default, at most 7 days); `cns secret lock`, the timer and the daemon
+  stopping forget it, and each use first checks the clock, so a machine that slept past the time
+  is locked. Every read, from `openFound` in the CLI, `cns run --secret` and the programs a
+  paired device starts here with `secrets`, asks the daemon, which refuses while locked:
+  `secrets are locked. Run: cns secret unlock`. A device that is not protected opens values in
+  the command, as before, with no daemon.
+- **Locked, the device keeps receiving.** A copy that arrives sealed to the identity is checked
+  as before and sealed to the secrets key at once, which needs only the public half; so is a
+  secret set here. A copy that arrives sealed to the secrets key (what peers send once
+  `cns secret trust` exists) cannot be checked while locked: it waits in `secrets-inbox/`,
+  at most 512, each once, and is checked at the next unlock, so a copy that does not open never
+  replaces one that can be read. Passing copies on to peers needs the version key, so a locked
+  daemon offers only what needs none (removals) and the rest after the next unlock.
+- **A lost passphrase is a reset.** `cns secret protect --reset` makes a new key; every copy
+  sealed to the old one is dropped, and other readers send those secrets again. It first names
+  the secrets no other device can read, which are lost. It is refused while unlocked, when the
+  passphrase is evidently not lost.
+- **Unprotect** needs the device unlocked: it checks what waits, seals every copy to the identity
+  again, saving each, and deletes the key file last.
+
+## Consequences
+
+- A copy of the configuration directory, identity key included, opens no secret without the
+  passphrase or the variable. That is what this protects against.
+- It does not protect against a program that runs as the person while the device is unlocked: it
+  can ask the daemon as `cns secret get` does. Nor against someone with the identity key posing
+  as the device to receive new copies from members; which key members seal to is `trust.qnt`
+  and the next change.
+- A secret only this device reads is lost with the passphrase. `protect` says so before it asks
+  for one, and `--reset` names them.
+- While locked, the device passes on nothing that needs its key. When it is the only member online
+  with a secret, the others get it after the next unlock.
+- The daemon must be the same cns: an older one rejects copies in the new form, and its pruning
+  deletes what it cannot read. `protect` refuses while an older daemon runs, and the README says
+  not to run an older cns on a protected device.
+- JavaScript cannot overwrite a string, so the private half the daemon held is gone once the
+  runtime reclaims it, not at the moment of `lock`. Version keys and values are wiped as before.
+- The passphrase's strength is the defence against guessing; Argon2id makes each guess cost
+  about a second and 256 MiB.
+
+## Alternatives considered
+
+- **The operating system keychain.** None on most Linux servers and containers, different on each
+  system, and a native module or a shell tool from the compiled binary. The same file works
+  everywhere.
+- **Wrapping the identity key itself under the passphrase.** The daemon needs the identity to link
+  to other devices without a person; a locked device would be offline. A key for secrets only
+  leaves linking alone.
+- **Opening values in the command, with the passphrase each time.** Every `get` and `run` would ask
+  for it, and the programs a paired device starts here could never read one. Holding the key in
+  the daemon for a set time is what `ssh-agent` and `gpg-agent` do.
+- **Sealing new arrivals while locked by keeping them as they came, sealed to the identity, until
+  the next unlock.** A copy of the disk would then open them; sealing to the public half needs no
+  unlock.

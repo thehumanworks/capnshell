@@ -25,8 +25,11 @@ export interface SecretSummary {
 /** This device's mesh secrets, for programs a paired device starts here (secret-cli.ts). */
 export interface SecretsHere {
   list(): SecretSummary[];
-  /** The variables the secrets `names` name, each NAME or MESH:NAME, as this device reads them. */
-  variables(names: string[]): Record<string, string>;
+  /**
+   * The variables the secrets `names` name, each NAME or MESH:NAME, as this device reads them;
+   * on a protected device, once the daemon has opened them, which it refuses while locked.
+   */
+  variables(names: string[]): Record<string, string> | Promise<Record<string, string>>;
 }
 /** A shell that is not a daemon's lists nobody in a mesh. */
 const noJoin = (): never => { throw new Error("This device's daemon is not running, so it adds no device to a mesh."); };
@@ -234,7 +237,7 @@ export class GrantedShell extends RpcTarget {
   /** A command is recorded when it starts and again when it ends. */
   run(command: string, options?: WithSecrets<RunOptions>) {
     return audited(this.#record, { action: "run", target: text(command), ...program(options) },
-      () => { this.#require("shell"); return this.#shell.run(command, this.#withSecrets(options)); }, { after: ended, starts: true });
+      () => { this.#require("shell"); return this.#withSecrets(options, (ready) => this.#shell.run(command, ready)); }, { after: ended, starts: true });
   }
   exec(...args: Parameters<ShellApi["exec"]>) {
     return audited(this.#record, { action: "run", target: text(args[1]), ...program(args[2]) },
@@ -250,16 +253,22 @@ export class GrantedShell extends RpcTarget {
   fork(): GrantedShell { this.#require("shell"); return new GrantedShell(this.#shell.fork(), this.#grants, this.#peer, this.#owner, this.#addresses, this.#meshes, this.#secrets, this.#secretsHere, this.#audit, this.#lan, this.#join); }
   /** The mesh secrets this device reads, by name and never by value, which run's and startPtySession's `secrets` take. */
   secretNames(): SecretSummary[] { this.#require("shell"); return this.#secretsHere.list(); }
-  /** `options` with the secrets it names opened here and added to its variables. */
-  #withSecrets<T extends object>(options: WithSecrets<T> | undefined): T | undefined {
-    if (!options || typeof options !== "object" || !("secrets" in options)) return options;
+  /**
+   * `use` with `options`, the secrets it names opened here and added to its variables. Opening
+   * them may wait for the daemon, on a protected device; without secrets, `use` runs at once.
+   */
+  #withSecrets<T extends object, R>(options: WithSecrets<T> | undefined, use: (ready: T | undefined) => R): R | Promise<Awaited<R>> {
+    if (!options || typeof options !== "object" || !("secrets" in options)) return use(options);
     const { secrets, ...rest } = options;
-    if (secrets === undefined) return rest as T;
+    if (secrets === undefined) return use(rest as T);
     const env = envSchema.optional().parse((rest as { env?: unknown }).env) ?? {};
+    const finish = (variables: Record<string, string>) => {
+      const twice = Object.keys(variables).find((name) => Object.hasOwn(env, name));
+      if (twice) throw new Error(`${twice} is given both as a variable and as a secret; give it once.`);
+      return use({ ...rest, env: { ...env, ...variables } } as T);
+    };
     const variables = this.#secretsHere.variables(secretNamesSchema.parse(secrets));
-    const twice = Object.keys(variables).find((name) => Object.hasOwn(env, name));
-    if (twice) throw new Error(`${twice} is given both as a variable and as a secret; give it once.`);
-    return { ...rest, env: { ...env, ...variables } } as T;
+    return variables instanceof Promise ? variables.then(finish) as Promise<Awaited<R>> : finish(variables);
   }
   stat(...args: Parameters<ShellApi["stat"]>) { this.#require("files"); return this.#shell.stat(...args); }
   access(...args: Parameters<ShellApi["access"]>) { this.#require("files"); return this.#shell.access(...args); }
@@ -317,7 +326,7 @@ export class GrantedShell extends RpcTarget {
         return new GrantedNamedPty(session, this.#grants, this.#peer, this.#owner, name, this.#record);
       };
       // A daemon's sessions start in holder processes of their own (held-sessions.ts), which takes a moment.
-      const session = this.#shell.startPtySession(name, this.#withSecrets(options));
+      const session = this.#withSecrets(options, (ready) => this.#shell.startPtySession(name, ready));
       return session instanceof Promise ? session.then(granted) : granted(session);
     });
   }

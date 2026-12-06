@@ -39,7 +39,9 @@
  * - A forgotten passphrase is a `reset`: a new key, and every copy sealed to the old one is
  *   dropped, to be sent again by another reader. A secret only this device could read is lost.
  *   `protect` says so before it asks for the passphrase.
- * - With the key in a variable, "wrapped on disk" reads "with whoever set the variable".
+ * - With the key in a variable, "wrapped on disk" reads "with whoever set the variable", and the
+ *   set time of a daemon started with it is while it runs (autoLock with an unbounded TIMEOUT);
+ *   `cns secret unlock --for` with the variable sets one.
  * - Which key other devices seal to, and what a thief with the identity key can make them do,
  *   is `trust.qnt`.
  * - A program running as the user while the device is unlocked can ask the daemon as the user

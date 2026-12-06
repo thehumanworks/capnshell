@@ -225,6 +225,28 @@ laptop $ cns secret rm home:NPM_TOKEN --device ci
 - **How it travels.** The value is encrypted once per version, and its key is sealed to the device key of each member that may read it. Each device keeps its copy in `secrets/` in the configuration directory as a private file that holds only ciphertext, so `get` works offline. Daemons pass secrets to each other over their encrypted links, beside the member list; the relay and the gateway see nothing they can open. A change reaches linked members within seconds, and others when they next link to any member. The setting device's daemon must run for its first copies to go out.
 - **Leaving.** A member removed from the mesh, or that leaves it, deletes its copies and gets no new versions, but keeps what it read: after losing a device, change its secrets at their source and set them again. Once the admin removes a member, the others delete the secrets it set. [docs/adr/0007-mesh-secrets.md](docs/adr/0007-mesh-secrets.md) has the design.
 
+#### Locking a device's secrets
+
+By default a device's copies are sealed to its device key, a file beside them: whoever copies the configuration directory can open them. `cns secret protect` gives the device a second key, for secrets only, kept under a passphrase, and seals every copy to it. From then on the device is locked or unlocked, and only its daemon opens a value, while unlocked.
+
+```sh
+studio $ cns secret protect                 # asks for a passphrase twice; unlocked for 8 hours after
+Secrets on this device are now locked with a second key, 4f2a 91c0 77de. Unlocked until 18:42 (8h from now).
+studio $ cns secret lock
+studio $ cns secret get OPENAI_API_KEY
+secrets are locked. Run: cns secret unlock
+studio $ cns secret unlock --for 30m        # asks for the passphrase
+studio $ cns secret status                  # not protected, locked, or unlocked until when
+studio $ cns secret unprotect               # back to the device key alone; needs it unlocked
+```
+
+- **Unlocking.** `unlock` reads the passphrase from a hidden prompt, or the first line of stdin, opens the key and hands it to the daemon over its local control connection; the passphrase goes nowhere. The daemon holds the key for `--for` (default 8 hours, at most 7 days), then forgets it; `cns secret lock` and stopping the daemon forget it sooner, and unlocking again starts the time again. While locked, `get`, `run`, `--secret` and the programs a paired device starts here with secrets all stop with `secrets are locked. Run: cns secret unlock`; with no daemon running, with a message that says `cns up`. A device that is not protected works as before, with or without a daemon.
+- **While locked.** `set` still works: sealing needs only the key's public half. The daemon keeps receiving what other members send and stores it sealed to the second key at once. What it cannot pass on is what other members need from it: sending a copy to a member needs the key, so a locked device sends nothing that needs one, and sends it after the next unlock. A device that is the only one online with a secret holds it back from the others until it is unlocked.
+- **A machine nobody types at.** `cns secret protect --key-env` prints the key once, with no passphrase, and keeps it nowhere on the device: start the daemon with it, `CNS_SECRETS_KEY=... cns up`, and it is unlocked while it runs; without it, locked. The daemon removes the variable from its environment as it starts, so programs it runs do not inherit it.
+- **A forgotten passphrase.** `cns secret protect --reset` makes a new key and drops every copy sealed to the old one; the other members that read those secrets send them again. Before it asks for anything it names the secrets no other device can read, which are lost. It refuses while the device is unlocked: then the passphrase is not lost, and `unprotect` followed by `protect` keeps everything under a new one.
+- **Stopping halfway.** The wrapped key is written, and synced, before the first copy is sealed to it, and each copy is saved as it is sealed, so a `protect` or `unprotect` that stops halfway loses nothing: run it again to finish. Until then `cns secret status` says so.
+- **Limits.** It protects against someone who gets a copy of the configuration directory, or the disk, while the device is locked: they need the passphrase, or the variable, as well. It does not protect against someone who runs programs as you while the device is unlocked: such a program can ask the daemon for a value as `cns secret get` does. Whoever has the device key can still pose as the device to other members and receive new copies from them. The passphrase is stretched with Argon2id, so a long one is the defence against guessing; it is not recoverable. The second key works the same on macOS, Linux and Windows, in no keychain. Protection is per device: each member decides for itself. Run the same cns on a protected device: an older one cannot read copies sealed to the second key and treats them as unknown, so an older daemon drops them; `protect` refuses while an older daemon runs. [docs/adr/0031-a-second-key-for-secrets.md](docs/adr/0031-a-second-key-for-secrets.md) has the design.
+
 ## Multiple peers
 
 `cns attach` opens a console on the local daemon, which lists and selects the devices linked to it:

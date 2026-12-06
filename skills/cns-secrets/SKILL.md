@@ -58,6 +58,19 @@ device that runs the program opens its own copies, so the values never pass thro
 device must be a member that reads the secret, and run cns 2.3.0 or later. The MCP tools cannot
 print, set or remove a secret.
 
+## When secrets are locked
+
+A device can lock its secrets with a second key under a passphrase (`cns secret protect`).
+While it is locked, every read stops with `secrets are locked. Run: cns secret unlock`, or,
+with no daemon running, a message that says `cns up`. This applies to `cns secret run`,
+`--secret` and MCP `secrets` alike.
+
+- Stop and ask the user to run `cns secret unlock` themselves. Never run it, never ask for the
+  passphrase or `CNS_SECRETS_KEY`, and never try `--reset`, `unprotect` or another way around.
+- `cns secret status` (or `--json`) says whether this device is protected, and locked or
+  unlocked until when. `cns secret list` works while locked: names need no key.
+- Setting a secret works while locked.
+
 ## Set or remove a secret (only when the user asks)
 
 The value comes from a hidden prompt or from stdin, never from an argument:
