@@ -372,11 +372,13 @@ function runFleet(name: string | undefined, secrets: boolean): ExpectedPeer[] | 
 /**
  * Why cns cp does not copy `source`, on a paired device, to several devices, and the two cns cp
  * that do it through this one, quoted for this device's shell: here under the source's own name
- * (its device's name for a home, whose name is not known here), then from here as asked.
+ * (its device's name when the path does not end in one, as a home or a drive's root), then from here as asked.
  */
 function viaHere(from: { target: string; path: string }, source: string, destination: string, flags: { recursive?: boolean; noTargetDirectory?: boolean; all?: boolean }): string {
   const shell = process.platform === "win32" ? "pwsh" : "bash";
-  const name = from.path.split(/[\\/]/).filter((part) => part && part !== "~" && part !== "." && part !== "..").at(-1);
+  // The last part names the copy here, unless it is no folder's own name: ., .., ~ or a drive's root such as C:.
+  const last = from.path.split(/[\\/]/).filter(Boolean).at(-1);
+  const name = last === undefined || /^(\.\.?|~|[A-Za-z]:)$/.test(last) ? undefined : last;
   const here = `./${name ?? from.target}`;
   const r = flags.recursive ? " -r" : "";
   const first = name ? `cns cp${r} ${quote(shell, source)} .` : `cns cp${r} -T ${quote(shell, source)} ${quote(shell, here)}`;
