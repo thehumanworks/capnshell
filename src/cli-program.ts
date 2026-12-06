@@ -56,6 +56,11 @@ export function createCli(): AnyCommand {
       const secretVariables = [...Object.keys(secrets).filter((name) => !Object.hasOwn(bindings.env, name)), ...bindings.secret];
       config = { ...config, env: { ...secrets, ...bindings.env }, secretVariables };
     }
+    // --broker: each route's secret is found here before anything connects, and opened only for a request that passed.
+    if (config.broker) {
+      const { prepareBroker } = await import("./commands/broker-cli.js");
+      config = { ...config, brokerKeys: await prepareBroker(config) };
+    }
     if (config.role === "cp") {
       const { copyToDevices, runCopy } = await import("./commands/copy-cli.js");
       process.exitCode = await (config.fleet ? copyToDevices : runCopy)(config);

@@ -106,8 +106,10 @@ async function oneShot(config: PeerConfig, controller: ConnectionController, id:
       // This device opened the secrets it sent, so it conceals them; the literals of --env are shown (ADR 0027).
       const { patterns } = variablePatterns(secretsOf(config.env, config.secretVariables));
       const concealed = patterns && concealedSink(sink, patterns);
+      // --broker: the keys stay here, and the run's broker answers the command's requests until it ends (commands/broker-cli.ts).
+      const broker = config.broker && await (await import("./broker-cli.js")).startBroker(config.broker, config.brokerKeys!, controller, id, config.expect.name);
       try {
-        const result = await controller.exec(id, concealed?.sink ?? sink, command!, { cwd, timeoutMs, ...env }, input);
+        const result = await controller.exec(id, concealed?.sink ?? sink, command!, { cwd, timeoutMs, ...env, ...broker ? { broker: broker.option } : {} }, input);
         await concealed?.end();
         if (result.timedOut) console.error("cns: command timed out");
         return commandExitCode(result);
@@ -118,6 +120,8 @@ async function oneShot(config: PeerConfig, controller: ConnectionController, id:
         await concealed?.end().catch(() => {});
         throw error;
       } finally {
+        // The run has ended, as this device learns it: nothing more is forwarded.
+        broker?.end();
         input?.close();
       }
     }

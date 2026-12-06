@@ -13,6 +13,7 @@ import { listSkillFiles, listSkills, readSkillFile } from "./skills.js";
 import { NetworkProxy, PortForward, portSchema } from "./forward.js";
 import { bash, commandSchema, optionsSchema, powershell, powershellArgs, type RunOptions } from "./platform.js";
 import { filterFor } from "./concealed-output.js";
+import type { BrokerOption, SandboxBroker } from "./broker-sandbox.js";
 import { programEnv } from "./program-env.js";
 import {
   HandleScope, MAX_PTYS, openUnnamedPty, ptyOptionsSchema, PtyRegistry,
@@ -76,10 +77,23 @@ export interface ShellInfo {
 
 /**
  * The calls this release answers that earlier ones did not: hashFile, renameFile and writeFileAt's
- * `part`, with which cns cp continues a partial copy on this device, and moveFile, with which
- * cns mount renames a file or an empty folder.
+ * `part`, with which cns cp continues a partial copy on this device, moveFile, with which
+ * cns mount renames a file or an empty folder, and exec's `broker` option (cns run --broker).
  */
-export const FEATURES = ["hashFile", "renameFile", "moveFile"];
+export const FEATURES = ["hashFile", "renameFile", "moveFile", "broker"];
+/** exec's options: run's, and `broker`, the routes and channel of cns run --broker (broker-sandbox.ts). */
+export type ExecOptions = RunOptions & { broker?: BrokerOption };
+
+/** `options` without `broker` and with `variables` added, still concealing what `options` conceals. */
+function withVariables(options: ExecOptions, variables: Readonly<Record<string, string>>): RunOptions {
+  const { broker: _, ...rest } = options;
+  const env = (rest.env ?? {}) as Record<string, string>;
+  const twice = Object.keys(variables).find((name) => Object.hasOwn(env, name));
+  if (twice) throw new Error(`${twice} is given both as a variable and by --broker; give it once.`);
+  const next = { ...rest, env: { ...env, ...variables } };
+  const secrets = ownSecrets.get(options);
+  return secrets ? concealing(next, secrets) : next;
+}
 export interface RunResult {
   stdout: string;
   stderr: string;
@@ -253,11 +267,22 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
    * input that fails, or sends something other than a chunk, kills the command too.
    * Releasing the shell kills the command and settles the call even while the
    * sink has not acknowledged output.
+   * With `broker` (cns run --broker), a listener on loopback serves the command alone, until it
+   * ends, and the command gets its URLs and placeholders as variables (broker-sandbox.ts).
    */
-  async exec(sink: ExecSink, command: string, options: RunOptions = {}, input?: ExecInput): Promise<ExecResult> {
+  async exec(sink: ExecSink, command: string, options: ExecOptions = {}, input?: ExecInput): Promise<ExecResult> {
     if (!sink || (typeof sink !== "object" && typeof sink !== "function")) throw new Error("An exec sink is required.");
     if (input !== undefined && input !== null && typeof input !== "object" && typeof input !== "function") throw new Error("An exec input must be an object with a read method.");
-    const { child, ended, filter } = this.#start(command, options, !!input);
+    let broker: SandboxBroker | undefined;
+    if (options && typeof options === "object" && options.broker !== undefined) {
+      if (this.#closed) throw new Error("This shell session is closed.");
+      broker = await (await import("./broker-sandbox.js")).SandboxBroker.open(options.broker);
+    }
+    let started: { child: ChildProcess; ended: Promise<ExecResult>; filter: ReturnType<typeof filterFor> };
+    try { started = this.#start(command, broker ? withVariables(options, broker.variables) : options, !!input); }
+    catch (error) { await broker?.close(); throw error; }
+    broker?.admit(started.child.pid);
+    const { child, ended, filter } = started;
     const stdout = child.stdout!;
     const stderr = child.stderr!;
     let pending = Promise.resolve();
@@ -324,6 +349,8 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
     } finally {
       exited = true;
       child.stdin?.destroy();
+      // The broker ends with the command: its URL then refuses connections, and replies under way stop.
+      await broker?.close();
     }
     // The output has ended: what the filters held back goes out after the rest.
     if (filter) for (const stream of ["stdout", "stderr"] as const) { const rest = filter.end(stream); if (rest.length) forward(stream, rest); }

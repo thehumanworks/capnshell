@@ -1,6 +1,8 @@
 import { isIP } from "node:net";
 import { reachablePeers, resolvePeer, type Grant } from "./peers.js";
 import type { CopyRequest } from "./commands/copy.js";
+import type { BrokerRoute } from "./broker.js";
+import type { KeyOpener } from "./broker-home.js";
 import { printable } from "./errors.js";
 
 /**
@@ -73,6 +75,10 @@ export interface PeerConfig {
    * Only `env` is sent; the device conceals none of it.
    */
   secretVariables?: string[];
+  /** For run --broker: the routes, whose keys stay on this device (broker.ts). */
+  broker?: BrokerRoute[];
+  /** For run --broker: opens a route's key here for a request that passed, set once the routes' secrets were found (commands/broker-cli.ts). */
+  brokerKeys?: KeyOpener;
   /**
    * For shell at a terminal: the key that detaches from a named session, or null when every
    * key goes to the session. Ctrl-] when not set.

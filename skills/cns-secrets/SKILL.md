@@ -1,6 +1,6 @@
 ---
 name: cns-secrets
-description: Give commands API keys and other credentials kept as cns mesh secrets, here or on another device, without printing their values (cns secret run --env VAR=cns://MESH/NAME, --env-file, cns run --secret, cns secret inject for config files, cns secret list). Use when a command needs a token the user keeps in cns, when a variable such as OPENAI_API_KEY is missing, when a program reads credentials from a file, or when the user asks to set, import, share or rotate a secret, or to hand one to a machine that is not paired (cns secret send).
+description: Give commands API keys and other credentials kept as cns mesh secrets, here or on another device, without printing their values (cns secret run --env VAR=cns://MESH/NAME, --env-file, cns run --secret, cns run --broker to let a program on another device call an API with a key it never holds, cns secret inject for config files, cns secret list). Use when a command needs a token the user keeps in cns, when a variable such as OPENAI_API_KEY is missing, when a program reads credentials from a file, or when the user asks to set, import, share or rotate a secret, or to hand one to a machine that is not paired (cns secret send).
 ---
 
 # Mesh secrets with cns
@@ -85,6 +85,33 @@ cns shell studio -d -s work --secret NPM_TOKEN -- 'npm publish'
 - A name that two meshes hold stops the command: write `MESH:NAME`.
 - Without `--only`, `cns secret run` refuses variables such as `PATH`, `NODE_OPTIONS` or
   `HTTPS_PROXY` that another device set. Use `--only` or `--env` and this never comes up.
+
+## A key the other device should not hold: `--broker`
+
+Prefer `--broker` to `--secret` when the program on the other device only calls an HTTP API
+with a bearer key, and that device is one the user would not hand the key to: a sandbox, a CI
+runner, a borrowed machine, an agent you do not fully control. The key stays on this device,
+which checks each request and calls the API itself; the program gets a placeholder and a URL.
+
+```sh
+cns run box -n --broker 'openai=https://api.openai.com/v1,bearer=cns://home/OPENAI_API_KEY,prefix=/chat,method=POST' -- 'python agent.py'
+# on box: OPENAI_API_KEY=cns_ph_... (a placeholder) and OPENAI_BASE_URL=http://127.0.0.1:PORT/openai
+```
+
+- The program must read `NAME_BASE_URL` (or be told it) and send `Authorization: Bearer $SECRET`.
+  The OpenAI SDK and most OpenAI-compatible clients do both from their variables.
+- Give the narrowest route that works: `prefix=` for the endpoints the program needs and
+  `method=` for the methods. Never a prefix that covers an endpoint that hands out other
+  credentials (tokens, keys, sessions).
+- A `403` whose body says `refused:` and why is the route doing its job: read the reason, and widen
+  the route only if the user agrees. `502` means the API redirected or answered compressed.
+- Use `--secret` instead when the key goes elsewhere than `Authorization: Bearer` (such as
+  `x-api-key` or the query), when the program needs the key itself (a CLI that is not HTTP,
+  a signing key), or for `--when-online`, `--at` and several devices, which `--broker` does
+  not take. `cns run` must keep running for as long as the program, as this device answers
+  every request.
+- The device needs cns 2.40.0 or later on macOS or Linux; elsewhere nothing starts and the
+  message says why.
 
 ## A program that reads credentials from a file
 
