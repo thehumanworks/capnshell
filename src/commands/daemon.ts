@@ -192,6 +192,8 @@ export interface StartDaemonOptions {
   invocation?: (args: string[]) => { file: string; args: string[] };
   /** How long the daemon has to be ready; 10 seconds by default. */
   readyMs?: number;
+  /** Variables for the daemon alone, beside this process's: the restart worker's CNS_SECRETS_KEY (secrets-restart.ts). */
+  env?: Record<string, string>;
 }
 export interface StartedDaemon {
   url: string;
@@ -221,7 +223,7 @@ export async function startDaemon(config: DaemonSettings, options: StartDaemonOp
     detached: true,
     windowsHide: true,
     stdio: ["ignore", log.fd, log.fd, "ipc"],
-    env: { ...process.env, CNS_DAEMON_TOKEN: token },
+    env: { ...process.env, ...options.env, CNS_DAEMON_TOKEN: token },
   });
   // A daemon that exits or hangs before it is ready says why at the end of its log.
   let logged = false;

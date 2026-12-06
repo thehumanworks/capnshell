@@ -30,14 +30,32 @@ against `src/protect-rules.ts`.
   nowhere on the device, and given to the daemon as `CNS_SECRETS_KEY`. The daemon removes the
   variable from its environment as it starts, and no program cns starts gets it, whatever the
   environment it starts from or a caller sends: every command, session, holder and shell is
-  started with `programEnv` (program-env.ts), and `--env` refuses to name it. So a restart or an
-  upgrade the daemon does itself starts the next daemon without the key, and nothing writes it
-  to disk to carry it over: that daemon comes back locked and says so, in its log and in
-  `cns secret status`, until `CNS_SECRETS_KEY=... cns secret unlock`, or a start from an
-  environment that has it (a service that sets it, or `cns up` or `cns daemon restart` from such
-  a shell, with no service). The variable's text stays in the daemon's initial environment
-  block, which the operating system shows to programs of the same user (`/proc/PID/environ`,
-  `ps eww`): no worse than the service file or shell that holds it, and within the limit below.
+  started with `programEnv` (program-env.ts), and `--env` refuses to name it. The variable's
+  text stays in the daemon's initial environment block, which the operating system shows to
+  programs of the same user (`/proc/PID/environ`, `ps eww`): no worse than the service file or
+  shell that holds it, and within the limit below.
+- **The key in a variable outlives the daemon's own restarts.** Such a device is a machine
+  nobody types at, which upgrades itself (`cns upgrade --auto on`); a restart that locked it
+  would leave it locked until someone came. Every restart cns does itself (the upgrade's,
+  `cns daemon restart`, one a paired device asks for) goes through the restart worker, one
+  process between the two daemons (commands/secrets-restart.ts): it takes `CNS_SECRETS_KEY` out
+  of its own environment as it starts; just before the daemon stops, it asks it for the key
+  (`secretsHandOver`), which the daemon gives only when the key came from the variable and is
+  held now, and then locks, so one daemon holds it at a time; a daemon the worker starts itself
+  gets the key in its environment, set by the code that starts it. A daemon its service starts
+  (`systemctl restart`, launchd) gets the service's environment, which the worker cannot set
+  without writing the key into the service's file or into the service manager's own
+  environment, which every later service would inherit: there the worker unlocks the new daemon
+  over its control connection instead, as `cns secret unlock` does, once it answers with this
+  device's identity. The same call carries an unlock with an end, for the time left, which an
+  environment cannot, and gives the key back to the old daemon when the restart fails and that
+  one still answers. Never on disk, never on a command line, never to another program. A stop,
+  a reboot or a start by the service on its own is a start without the key: the daemon comes back
+  locked, says so in its log and in `cns secret status`, and waits for
+  `CNS_SECRETS_KEY=... cns secret unlock`. A passphrase device's opened key is never handed on:
+  it restarts locked. The call gives the key to whoever holds the control connection's token,
+  which is the same user, who can already read it from the daemon's environment block; a
+  restart from a cns before this one hands nothing on.
 - **The file says the phase.** `protecting`, `protected` or `unprotecting`; no file is the device
   that was never protected. A `protect` or `unprotect` that stops halfway says so, and running it
   again goes on from where it stopped.

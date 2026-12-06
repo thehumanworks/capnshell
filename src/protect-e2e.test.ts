@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { testDevices, type TestDevice } from "./test-support.js";
@@ -7,6 +8,26 @@ import { testDevices, type TestDevice } from "./test-support.js";
 // Fake passphrases and values, for these tests only. No test prints a key: on failure, only stderr is shown.
 const PASSPHRASE = "fake-passphrase-e2e";
 const LOCKED = "secrets are locked. Run: cns secret unlock";
+
+/** What the device's daemons wrote to their logs, beside the state file. */
+const daemonLogs = (device: TestDevice) => readdirSync(path.dirname(device.state)).filter((file) => file.endsWith(".log"))
+  .map((file) => readFileSync(path.join(path.dirname(device.state), file), "utf8")).join("\n");
+
+/** The files under `folder` that hold `text`, of those changed since `since`; whatever cannot be read is passed over. */
+function filesHolding(folder: string, text: string, since = 0): string[] {
+  const found: string[] = [];
+  let names: string[];
+  try { names = readdirSync(folder); } catch { return found; }
+  for (const name of names) {
+    const file = path.join(folder, name);
+    try {
+      const info = lstatSync(file);
+      if (info.isDirectory()) found.push(...filesHolding(file, text, since));
+      else if (info.isFile() && info.mtimeMs >= since && info.size < 50_000_000 && readFileSync(file).includes(text)) found.push(file);
+    } catch { /* Gone meanwhile, or another user's. */ }
+  }
+  return found;
+}
 
 /** Wait until `check` holds. */
 async function eventually(what: string, check: () => boolean | Promise<boolean>, timeoutMs = 20000): Promise<void> {
@@ -103,6 +124,14 @@ test("protect, lock, unlock and unprotect a device's secrets, through its daemon
   assert.equal((await secret(studio, ["get", "home", "DB_URL"])).stdout, "postgres://fake");
   await eventually("the timer locks", async () => (await secret(studio, ["get", "home", "DB_URL"])).stderr.includes(LOCKED), 10000);
 
+  // A restart never hands a passphrase device's opened key on: it comes back locked.
+  assert.equal((await secret(studio, ["unlock"], `${PASSPHRASE}\n`)).code, 0);
+  result = await devices.cli(studio, ["daemon", "restart", "--state", studio.state]);
+  assert.equal(result.code, 0, result.stderr);
+  status = JSON.parse((await secret(studio, ["status", "--json"])).stdout) as Record<string, unknown>;
+  assert.deepEqual([status.daemon, status.unlocked], [true, false]);
+  assert.ok((await secret(studio, ["get", "home", "DB_URL"])).stderr.includes(LOCKED));
+
   // Unprotect needs it unlocked, and leaves every copy sealed to the identity.
   result = await secret(studio, ["unprotect"]);
   assert.equal(result.code, 1);
@@ -143,7 +172,8 @@ test("protect, lock, unlock and unprotect a device's secrets, through its daemon
   assert.match(result.stderr, /unlocked, so the passphrase is not lost/);
 });
 
-test("with --key-env, the daemon takes the key from CNS_SECRETS_KEY and needs no passphrase", { skip: process.platform === "win32", timeout: 180000 }, async (t) => {
+test("with --key-env, the daemon takes the key from CNS_SECRETS_KEY, needs no passphrase, and keeps it across its own restarts", { skip: process.platform === "win32", timeout: 240000 }, async (t) => {
+  const began = Date.now();
   const devices = await protectDevices(t, "cns-protect-env-");
   const { secret } = devices;
   const bot = await devices.device("bot");
@@ -169,10 +199,12 @@ test("with --key-env, the daemon takes the key from CNS_SECRETS_KEY and needs no
   let status = JSON.parse((await secret(bot, ["status", "--json"])).stdout) as Record<string, unknown>;
   assert.deepEqual([status.from, status.unlocked, status.until], ["variable", true, null]);
 
-  // Restarted without the variable: locked, and unlock asks for it rather than a passphrase.
+  // Stopped and started without the variable: locked, says so, and unlock asks for it rather than a passphrase.
   assert.equal((await devices.cli(bot, ["stop", "--state", bot.state])).code, 0);
   await devices.up(bot);
   assert.ok((await secret(bot, ["get", "home", "TOKEN"])).stderr.includes(LOCKED));
+  assert.match((await secret(bot, ["status"])).stdout, /STATE\s+locked \(CNS_SECRETS_KEY=\.\.\. cns secret unlock; the daemon's own restarts and upgrades keep the key, a stop or a reboot does not\)/);
+  assert.match(daemonLogs(bot), /Secrets: locked\. This device's secrets key is kept in CNS_SECRETS_KEY, which this daemon was started without\. A restart cns does itself hands the key on/);
   const asked = await secret(bot, ["unlock"]);
   assert.equal(asked.code, 1);
   assert.match(asked.stderr, /kept in CNS_SECRETS_KEY, not under a passphrase/);
@@ -216,21 +248,37 @@ test("with --key-env, the daemon takes the key from CNS_SECRETS_KEY and needs no
   await eventually("the session writes what it saw", () => existsSync(path.join(bot.dir, "session-saw")) && readFileSync(seen, "utf8") !== "");
   assert.equal(readFileSync(seen, "utf8"), "unset");
 
-  // A restart takes no key along: the daemon took it out of its environment, so the next one starts locked and says so.
-  const restarted = await devices.cli(bot, ["daemon", "restart", "--state", bot.state]);
+  // A restart cns does itself keeps it unlocked, with nobody setting the variable again: the old
+  // daemon hands the key to the restart and locks, and the restart gives it to the new daemon alone.
+  const restartLog = path.join(path.dirname(bot.state), "restart.log");
+  let restarted = await devices.cli(bot, ["daemon", "restart", "--state", bot.state]);
   assert.equal(restarted.code, 0, restarted.stderr);
   status = JSON.parse((await secret(bot, ["status", "--json"])).stdout) as Record<string, unknown>;
-  assert.deepEqual([status.daemon, status.unlocked], [true, false]);
-  assert.match((await secret(bot, ["status"])).stdout, /STATE\s+locked \(CNS_SECRETS_KEY=\.\.\. cns secret unlock; a restart or an upgrade of the daemon does not keep the key\)/);
-  const logs = readdirSync(path.dirname(bot.state)).filter((file) => file.endsWith(".log")).map((file) => readFileSync(path.join(path.dirname(bot.state), file), "utf8")).join("\n");
-  assert.match(logs, /Secrets: locked\. This device's secrets key is kept in CNS_SECRETS_KEY, which this daemon was started without, as a restart or an upgrade starts it\./);
-  assert.ok(!logs.includes(privateKey));
-  assert.ok((await secret(bot, ["get", "home", "TOKEN"])).stderr.includes(LOCKED));
-  bot.env.CNS_SECRETS_KEY = privateKey;
-  const unlocked = await secret(bot, ["unlock"]);
-  delete bot.env.CNS_SECRETS_KEY;
-  assert.equal(unlocked.code, 0, unlocked.stderr);
+  assert.deepEqual([status.daemon, status.unlocked, status.until], [true, true, null]);
   assert.equal((await secret(bot, ["get", "home", "TOKEN"])).stdout, "fake-token");
+  assert.match(readFileSync(restartLog, "utf8"), /The new daemon has this device's secrets key, from its environment: unlocked while it runs\./);
+  assert.match(daemonLogs(bot), /Secrets: handed the key to the restart, for the next daemon; locked here\./);
+  // The new daemon's programs see no CNS_SECRETS_KEY either.
+  const afterRestart = await devices.cli(laptop, ["run", "bot", "--", `printf '%s' "\${CNS_SECRETS_KEY-unset}"`]);
+  assert.deepEqual([afterRestart.code, afterRestart.stdout], [0, "unset"], afterRestart.stderr);
+  const afterLocal = await secret(bot, ["run", "--only", "TOKEN", "--", shown]);
+  assert.deepEqual([afterLocal.code, afterLocal.stdout], [0, "unset|token"], afterLocal.stderr);
+
+  // An unlock with an end goes on for the time left, over the new daemon's control connection.
+  bot.env.CNS_SECRETS_KEY = privateKey;
+  assert.equal((await secret(bot, ["unlock", "--for", "1h"])).code, 0);
+  delete bot.env.CNS_SECRETS_KEY;
+  const until = Date.parse(String(JSON.parse((await secret(bot, ["status", "--json"])).stdout).until));
+  restarted = await devices.cli(bot, ["daemon", "restart", "--state", bot.state]);
+  assert.equal(restarted.code, 0, restarted.stderr);
+  status = JSON.parse((await secret(bot, ["status", "--json"])).stdout) as Record<string, unknown>;
+  assert.equal(status.unlocked, true);
+  assert.ok(Math.abs(Date.parse(String(status.until)) - until) < 5000, `${String(status.until)} is not ${new Date(until).toISOString()}`);
+  assert.match(readFileSync(restartLog, "utf8"), /Handed this device's secrets key to the new daemon over its control connection: unlocked until /);
+  assert.equal((await secret(bot, ["get", "home", "TOKEN"])).stdout, "fake-token");
+
+  // Nothing on disk holds the key: not the configuration folder, its logs, or temporary files.
+  assert.deepEqual([...filesHolding(devices.root, privateKey), ...filesHolding(os.tmpdir(), privateKey, began)], []);
 });
 
 test("a locked device keeps receiving its mesh's secrets, and passes its own on once unlocked", { skip: process.platform === "win32", timeout: 240000 }, async (t) => {
