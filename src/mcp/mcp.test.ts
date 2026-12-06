@@ -458,7 +458,8 @@ test("HTTP refuses a weak CNS_MCP_TOKEN and prints a generated one", { timeout: 
 });
 
 test("the daemon target chooses among linked devices and kills cancelled commands", { skip: !posix, timeout: 90000 }, async (t) => {
-  const devices = await testDevices(t, "cns-mcp-daemon-");
+  // Each device keeps its configuration in ~/.cns, which neither files nor skills reaches, and its skills beside it.
+  const devices = await testDevices(t, "cns-mcp-daemon-", { config: ".cns" });
   const studio = await devices.device("studio");
   await devices.up(studio);
   const directory = await temporaryDirectory(t);

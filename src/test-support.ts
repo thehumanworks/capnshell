@@ -192,7 +192,10 @@ export function launchCli(t: TestContext, args: string[], options: SpawnOptionsW
 /** A device a test runs: its own configuration directory, identity, peers and daemon state. */
 export interface TestDevice {
   name: string;
+  /** Its home folder, and its configuration folder too unless testDevices was given one apart. */
   dir: string;
+  /** Its configuration folder (CNS_CONFIG_DIR), when testDevices made it. */
+  config?: string;
   env: Record<string, string>;
   state: string;
   /** Where its daemon listens, once `up` started it. */
@@ -202,8 +205,10 @@ export interface TestDevice {
 /**
  * Devices for a test, each with its own configuration, that run `cns up` and pair with each
  * other as people do. Hooks stop every daemon started here and then remove the directories.
+ * With `config`, each device's configuration folder is that folder in its home, as ~/.cns is: a
+ * test of the files grant needs one, since the grant does not reach the configuration folder.
  */
-export async function testDevices(t: TestContext, prefix = "cns-devices-") {
+export async function testDevices(t: TestContext, prefix = "cns-devices-", { config: apart }: { config?: string } = {}) {
   const root = await realpath(await mkdtemp(path.join(TEST_TMP, prefix)));
   const daemons: TestDevice[] = [];
   t.after(async () => {
@@ -224,7 +229,9 @@ export async function testDevices(t: TestContext, prefix = "cns-devices-") {
     async device(name: string, env: Record<string, string> = {}): Promise<TestDevice> {
       const dir = path.join(root, name);
       makePrivateDirectory(dir); // Applies the private ACL as well as mode 0700 on the respective platforms.
-      return { name, dir, env: { CNS_CONFIG_DIR: dir, HOME: dir, ...env }, state: path.join(dir, "daemon.json") };
+      const config = apart === undefined ? dir : path.join(dir, apart);
+      if (config !== dir) makePrivateDirectory(config);
+      return { name, dir, config, env: { CNS_CONFIG_DIR: config, HOME: dir, ...env }, state: path.join(dir, "daemon.json") };
     },
     /** Start the device's daemon on loopback, with this cns or with `cns`. */
     async up(device: TestDevice, port?: string, cns?: string[]): Promise<string> {

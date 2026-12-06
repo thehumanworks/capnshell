@@ -77,7 +77,7 @@ async function within<T>(promise: Promise<T>, what: string, output: () => string
 
 test("a folder as a drive: list, read, save, rename and move, new folders; links, non-empty folders and deletes refused; a revoke ends it with 4",
   { skip: !posix, timeout: 180000 }, async (t) => {
-  const devices = await testDevices(t, "cns-mount-");
+  const devices = await testDevices(t, "cns-mount-", { config: ".cns" });
   const studio = await devices.device("studio");
   const laptop = await devices.device("laptop");
   await devices.up(studio);
@@ -252,7 +252,7 @@ test("a folder as a drive: list, read, save, rename and move, new folders; links
 
 test("a dropped link: a request waits for it and the mount goes on; a device that no longer accepts this one ends it with 3; Ctrl-C with 130",
   { skip: !posix, timeout: 180000 }, async (t) => {
-  const devices = await testDevices(t, "cns-mount-drop-");
+  const devices = await testDevices(t, "cns-mount-drop-", { config: ".cns" });
   const studio = await devices.device("studio");
   const laptop = await devices.device("laptop");
   await devices.up(studio);
@@ -287,7 +287,7 @@ test("a dropped link: a request waits for it and the mount goes on; a device tha
 
 test("over this device's daemon's link, as when it runs: the drive works, and the lines it prints for what it refuses, pasted into a shell, do just that on studio",
   { skip: !posix, timeout: 180000 }, async (t) => {
-  const devices = await testDevices(t, "cns-mount-lent-");
+  const devices = await testDevices(t, "cns-mount-lent-", { config: ".cns" });
   const studio = await devices.device("studio");
   const laptop = await devices.device("laptop");
   // At the default path, where cns mount and cns run find the daemon that lends them its link.
@@ -347,7 +347,7 @@ test("a device on a cns without moveFile or renameFile: saves are written in pla
   timeout: 120000,
 }, async (t) => {
   assert.ok(olderHeld, `${OLDER} is not in this clone's history: fetch it with git fetch --depth=1 origin tag ${OLDER}, as test.yml does`);
-  const devices = await testDevices(t, "cns-mount-older-");
+  const devices = await testDevices(t, "cns-mount-older-", { config: ".cns" });
   const studio = await devices.device("studio");
   const laptop = await devices.device("laptop");
   await devices.up(studio, undefined, await cnsAt(devices.root, OLDER));
@@ -387,7 +387,7 @@ async function until(dav: Dav, ready: (listed: string[]) => boolean, what: strin
 
 test("--all: a folder for each paired device that grants files; one that cannot be reached or does not grant files holds up nothing; the top level stays; a move between two devices is refused; a device paired later joins, one unpaired leaves",
   { skip: !posix, timeout: 180000 }, async (t) => {
-  const devices = await testDevices(t, "cns-mount-all-");
+  const devices = await testDevices(t, "cns-mount-all-", { config: ".cns" });
   const laptop = await devices.device("laptop");
   const [studio, nas, box, pi] = [await devices.device("studio"), await devices.device("nas"), await devices.device("box"), await devices.device("pi")];
   for (const device of [studio, nas, box, pi]) await devices.up(device);
@@ -466,7 +466,7 @@ test("--all: a folder for each paired device that grants files; one that cannot 
   assert.equal(child.stderr.split("pi's folder is left out").length, 2, child.stderr);
 
   // nas stops, and is asked again while its record here is away and once it is back: no request comes between, and nas comes back.
-  const record = path.join(laptop.dir, "peers", "nas");
+  const record = path.join(laptop.config!, "peers", "nas");
   const aside = path.join(path.dirname(laptop.dir), "nas-record");
   before = child.output.length;
   assert.equal((await devices.cli(nas, ["stop", "--state", nas.state])).code, 0);
@@ -496,7 +496,7 @@ test("--all: a folder for each paired device that grants files; one that cannot 
 
 test("named devices: DEVICE:PATH names a device's folder; one that does not grant files is left out with what to run there, and joins once it does",
   { skip: !posix, timeout: 120000 }, async (t) => {
-  const devices = await testDevices(t, "cns-mount-named-");
+  const devices = await testDevices(t, "cns-mount-named-", { config: ".cns" });
   const laptop = await devices.device("laptop");
   const [studio, box] = [await devices.device("studio"), await devices.device("box")];
   for (const device of [studio, box]) await devices.up(device);

@@ -3,15 +3,14 @@ import { mkdir, readFile, readdir, stat, symlink, unlink, writeFile } from "node
 import path from "node:path";
 import test from "node:test";
 import { stopDaemon } from "./commands/daemon.js";
-import { makePrivateDirectory } from "./config.js";
 import { testDevices } from "./test-support.js";
 
 test("cns cp to several devices copies to each at once, and one that refuses or cannot be reached stops none of the others", { skip: process.platform === "win32", timeout: 180000 }, async (t) => {
-  const devices = await testDevices(t, "cns-copy-many-");
+  // Each device keeps its configuration in ~/.cns, which the files grant does not reach, and its files beside it.
+  const devices = await testDevices(t, "cns-copy-many-", { config: ".cns" });
   const device = async (name: string) => {
     const made = await devices.device(name);
-    // The daemon at the default state path, whose links cns cp borrows, as on a real device.
-    makePrivateDirectory(path.join(made.dir, ".cns"));
+    // The daemon at the default state path, in ~/.cns, whose links cns cp borrows, as on a real device.
     made.state = path.join(made.dir, ".cns", "daemon.json");
     return made;
   };

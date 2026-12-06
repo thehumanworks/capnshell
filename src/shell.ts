@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import type { Dirent } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import os from "node:os";
 import { RpcTarget } from "capnweb";
 import treeKill from "tree-kill";
@@ -27,6 +29,10 @@ export {
   type PtySessionInfo, type PtySessionOptions, type PtySink, type PtyWait, type WaitOptions,
   HandleScope, NamedPty, PtyAttachment, PtyRegistry, PtySession, type SessionHandle, type SessionHost,
 } from "./pty.js";
+
+/** ShellApi's hashFile and glob with a check of their own (files-grant.ts), for GrantedShell alone. */
+export const hashThrough = Symbol("hashThrough");
+export const globThrough = Symbol("globThrough");
 
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
 /** Forks per shell that have not been released. */
@@ -348,10 +354,24 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
 
   /** The SHA-256 of a regular file's first `length` bytes, or all of it, worked out here, one file at a time. */
   async hashFile(path: string, length?: number) {
+    return this[hashThrough](path, length);
+  }
+
+  /**
+   * hashFile with the file opened by `opened`, and glob with each folder read by `list`: how a
+   * paired device's GrantedShell has them, its paths checked first (files-grant.ts). A symbol
+   * names each, so no device can call them over RPC.
+   */
+  async [hashThrough](path: string, length?: number, opened?: (file: string) => Promise<FileHandle>) {
     if (this.#closed) throw new Error("This shell session is closed.");
-    const turn = this.#hashing.then(() => hashFile(path, length, { stopped: () => this.#closed }));
+    const turn = this.#hashing.then(() => hashFile(path, length, { stopped: () => this.#closed, ...opened ? { opened } : {} }));
     this.#hashing = turn.catch(() => {});
     return turn;
+  }
+
+  async [globThrough](pattern: string, cwd: string, options: GlobOptions, list: (directory: string) => Promise<Dirent[]>) {
+    if (this.#closed) throw new Error("This shell session is closed.");
+    return globFiles(pattern, cwd, options, { stopped: () => this.#closed, list });
   }
 
   /** Put a partial copy, written with writeFileAt's `part`, in place over the file beside it it is named for. */

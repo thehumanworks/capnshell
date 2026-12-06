@@ -61,8 +61,10 @@ test("cns cp copies directories both ways and between two paired devices", { ski
   t.after(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); await rm(root, { recursive: true, force: true }); });
   const device = async (name: string) => {
     const dir = path.join(root, name);
-    await mkdir(dir, { mode: 0o700 });
-    return { env: { CNS_CONFIG_DIR: dir, HOME: dir }, state: path.join(dir, "daemon.json"), dir };
+    // Its configuration in ~/.cns, which the files grant does not reach, and its files beside it.
+    const config = path.join(dir, ".cns");
+    await mkdir(config, { mode: 0o700, recursive: true });
+    return { env: { CNS_CONFIG_DIR: config, HOME: dir }, state: path.join(dir, "daemon.json"), dir, config };
   };
   const cli = async (dev: { env: Record<string, string> }, args: string[], options: { cwd?: string } = {}) => {
     const child = launchCli(t, args, { env: dev.env, cwd: options.cwd });
@@ -157,8 +159,9 @@ test("cns cp continues after its link drops, both ways and between two devices, 
   t.after(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); await rm(root, { recursive: true, force: true }); });
   const device = async (name: string) => {
     const dir = path.join(root, name);
-    await mkdir(dir, { mode: 0o700 });
-    return { env: { CNS_CONFIG_DIR: dir, HOME: dir } as Record<string, string>, state: path.join(dir, "daemon.json"), dir };
+    const config = path.join(dir, ".cns");
+    await mkdir(config, { mode: 0o700, recursive: true });
+    return { env: { CNS_CONFIG_DIR: config, HOME: dir } as Record<string, string>, state: path.join(dir, "daemon.json"), dir, config };
   };
   const cli = async (dev: { env: Record<string, string>; dir: string }, args: string[], env: Record<string, string> = {}) => {
     const child = launchCli(t, args, { env: { ...dev.env, ...env }, cwd: dev.dir });
@@ -186,7 +189,7 @@ test("cns cp continues after its link drops, both ways and between two devices, 
   // The client reaches alpha through a proxy that cuts the link.
   const proxy = await cuttingProxy(t, ports.alpha!);
   const { arm } = proxy;
-  await through(client.dir, "alpha", proxy.address);
+  await through(client.config, "alpha", proxy.address);
 
   const big = randomBytes(24 * 1024 * 1024 + 99);
   await writeFile(path.join(client.dir, "big.bin"), big);
@@ -290,7 +293,7 @@ test("cns cp to a device on a cns that cannot continue copies writes in place th
   timeout: 120000,
 }, async (t) => {
   assert.ok(olderHeld, `${OLDER} is not in this clone's history: fetch it with git fetch --depth=1 origin tag ${OLDER}, as test.yml does`);
-  const devices = await testDevices(t, "cns-copy-older-");
+  const devices = await testDevices(t, "cns-copy-older-", { config: ".cns" });
   const studio = await devices.device("studio");
   const laptop = await devices.device("laptop");
   // Studio runs v2.20.0 itself, which has neither call.
@@ -299,7 +302,7 @@ test("cns cp to a device on a cns that cannot continue copies writes in place th
   const studioPort = await devices.up(studio, undefined, older);
   await devices.pair(studio, laptop, { hostGrants: "files" });
   const proxy = await cuttingProxy(t, studioPort);
-  await through(laptop.dir, "studio", proxy.address);
+  await through(laptop.config!, "studio", proxy.address);
   const big = randomBytes(16 * 1024 * 1024 + 3);
   await writeFile(path.join(laptop.dir, "big.bin"), big);
   const olderLine = "cns: studio runs cns 2.20.0, which cannot continue a partial copy, so if this copy stops, running it again starts over; update cns there to continue copies";
@@ -324,7 +327,7 @@ test("cns cp to a device on a cns that cannot continue copies writes in place th
 });
 
 test("cns cp over the local daemon's link continues after that link drops", { skip: !posix, timeout: 120000 }, async (t) => {
-  const devices = await testDevices(t, "cns-copy-lent-");
+  const devices = await testDevices(t, "cns-copy-lent-", { config: ".cns" });
   const studio = await devices.device("studio");
   const laptop = await devices.device("laptop");
   // At the default path, where cns cp finds the daemon that lends it its link.
@@ -359,7 +362,7 @@ test("cns cp over the local daemon's link continues after that link drops", { sk
   });
   await new Promise<void>((resolve) => proxy.listen(proxyPort, "127.0.0.1", resolve));
   t.after(() => { for (const socket of sockets) socket.destroy(); proxy.close(); });
-  const record = path.join(laptop.dir, "peers", "studio");
+  const record = path.join(laptop.config!, "peers", "studio");
   await writeFile(record, JSON.stringify({ ...JSON.parse(await readFile(record, "utf8")), addresses: [`ws://127.0.0.1:${proxyPort}`] }), { mode: 0o600 });
   await devices.up(laptop);
   const control = await connectControl(laptop.state);

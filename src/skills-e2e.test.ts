@@ -13,8 +13,10 @@ test("cns skills lists, loads, searches and syncs the newest copy of each skill 
   t.after(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); await rm(root, { recursive: true, force: true }); });
   const device = async (name: string) => {
     const dir = path.join(root, name);
-    await mkdir(dir, { mode: 0o700 });
-    return { env: { CNS_CONFIG_DIR: dir, HOME: dir }, state: path.join(dir, "daemon.json"), dir, skills: path.join(dir, ".agents", "skills") };
+    // Its configuration in ~/.cns, which neither the files grant nor skills reaches, and its skills beside it.
+    const config = path.join(dir, ".cns");
+    await mkdir(config, { mode: 0o700, recursive: true });
+    return { env: { CNS_CONFIG_DIR: config, HOME: dir }, state: path.join(dir, "daemon.json"), dir, skills: path.join(dir, ".agents", "skills") };
   };
   const cli = async (dev: { env: Record<string, string> }, args: string[]) => {
     const child = launchCli(t, args, { env: dev.env });

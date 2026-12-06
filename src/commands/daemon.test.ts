@@ -308,7 +308,8 @@ test("cns up, status, attach and stop use local control independently of the pee
 });
 
 test("the daemon starts, proxies a linked device to attached consoles, survives detach, rejects a duplicate start and stops", { skip: process.platform === "win32", timeout: 60000 }, async (t) => {
-  const devices = await testDevices(t);
+  // Each device keeps its configuration in ~/.cns, which the files grant does not reach, and its files beside it.
+  const devices = await testDevices(t, undefined, { config: ".cns" });
   const studio = await devices.device("studio");
   const laptop = await devices.device("laptop");
   const port = await devices.up(studio);
