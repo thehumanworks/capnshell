@@ -68,7 +68,6 @@ function linkFolder(name: string, publicKey: string, path: string, { identity, a
   linked(via: string, first: boolean): void;
 }): Folder {
   const stopping = new AbortController();
-  const stopped = new Promise<undefined>((resolve) => stopping.signal.addEventListener("abort", () => resolve(undefined), { once: true }));
   const ended = Promise.withResolvers<Final>();
   let current: Linked | undefined;
   let since: number | undefined;
@@ -156,6 +155,13 @@ function linkFolder(name: string, publicKey: string, path: string, { identity, a
     const timer = setTimeout(done, ms);
     stopping.signal.addEventListener("abort", done, { once: true });
   });
+  /** What `promise` settles with, or undefined once it is stopped first: its listener goes either way, so a device asked again for days holds nothing more. */
+  const unlessStopped = <T>(promise: Promise<T>) => new Promise<T | undefined>((resolve, reject) => {
+    const done = () => resolve(undefined);
+    stopping.signal.addEventListener("abort", done, { once: true });
+    if (stopping.signal.aborted) done();
+    void promise.then(resolve, reject).finally(() => stopping.signal.removeEventListener("abort", done));
+  });
 
   void (async () => {
     let first = true;
@@ -163,7 +169,7 @@ function linkFolder(name: string, publicKey: string, path: string, { identity, a
     while (!stopping.signal.aborted) {
       let next: Linked | undefined;
       const reaching = reach(first);
-      try { next = await Promise.race([reaching, stopped]); }
+      try { next = await unlessStopped(reaching); }
       catch (error) {
         if (stopping.signal.aborted) break;
         const final = failure(error, first);
@@ -184,7 +190,7 @@ function linkFolder(name: string, publicKey: string, path: string, { identity, a
       linked(next.via, first);
       first = false;
       wake();
-      await Promise.race([next.link.done, stopped]);
+      await unlessStopped(next.link.done);
       current = since = undefined;
       close(next);
       if (stopping.signal.aborted) break;
