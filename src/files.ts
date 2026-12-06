@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type Dirent } from "node:fs";
 import { access, lstat, mkdir, open, readdir, rename, stat, utimes, writeFile, type FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -254,10 +254,12 @@ export async function makeDirectory(directory: string): Promise<void> {
  * directory is not entered when an ignore pattern ending in `/**` covers all of it,
  * as one ignoring every node_modules directory does; unreadable directories below `cwd` are skipped.
  * The walk ends, with an error, once `stopped` says nobody waits for it any more, or once it has looked
- * at `entries` entries, which a search of most of a disk would.
+ * at `entries` entries, which a search of most of a disk would. `list` reads one folder, as readdir
+ * does; a paired device's glob gets one that leaves out the cns configuration folder (files-grant.ts).
  */
 export async function globFiles(pattern: string, cwd: string, options: GlobOptions = {},
-  { stopped = () => false, entries: budget = MAX_GLOB_ENTRIES }: { stopped?: () => boolean; entries?: number } = {}): Promise<string[]> {
+  { stopped = () => false, entries: budget = MAX_GLOB_ENTRIES, list = (directory: string) => readdir(directory, { withFileTypes: true }) }:
+  { stopped?: () => boolean; entries?: number; list?: (directory: string) => Promise<Dirent[]> } = {}): Promise<string[]> {
   const root = pathSchema.parse(cwd);
   const { ignore, limit, directories } = globOptionsSchema.parse(options);
   const glob = new Bun.Glob(globPatternSchema.parse(pattern));
@@ -270,7 +272,7 @@ export async function globFiles(pattern: string, cwd: string, options: GlobOptio
     if (stopped()) throw new Error("This shell session is closed.");
     const next = pending[index]!;
     let entries;
-    try { entries = await readdir(path.join(root, next), { withFileTypes: true }); }
+    try { entries = await list(path.join(root, next)); }
     catch (error) {
       if (next === "") throw error;
       continue;
@@ -353,6 +355,10 @@ export async function writeFileAt(file: string, data: Uint8Array, options: Write
   }
 }
 
+/** Open `file` to hash it: a regular file itself, never through a link. `shown` is the path as it was asked for. */
+export const openToHash = (file: string, shown = file): Promise<FileHandle> =>
+  openRegular(file, constants.O_RDONLY, { refused: () => new Error(`Cannot hash ${shown}: it is a link, or not a regular file.`) });
+
 /**
  * The SHA-256 of a regular file's first `length` bytes, or of all of it, read in parts so that a
  * large file is not held at once. As with readFile, no more is read than the size the opened file
@@ -360,12 +366,14 @@ export async function writeFileAt(file: string, data: Uint8Array, options: Write
  * /proc/PID/environ, hashes as empty. A link or anything but a regular file is refused, and a hash
  * is stopped once `stopped` says nobody waits for it any more, or once it has taken longer than
  * HASH_TIME_LIMIT_MS by `now`. cns cp asks for it to check that a partial copy holds what its source
- * starts with, without either crossing the link.
+ * starts with, without either crossing the link. `opened` opens it: a paired device's hash opens
+ * the file only once files-grant.ts has checked where it is, and is then read from that handle.
  */
-export async function hashFile(file: string, length?: number, { stopped = () => false, now = Date.now }: { stopped?: () => boolean; now?: () => number } = {}): Promise<FileHash> {
+export async function hashFile(file: string, length?: number,
+  { stopped = () => false, now = Date.now, opened = openToHash }: { stopped?: () => boolean; now?: () => number; opened?: (file: string) => Promise<FileHandle> } = {}): Promise<FileHash> {
   const target = pathSchema.parse(file);
   const wanted = lengthSchema.parse(length);
-  const handle = await openRegular(target, constants.O_RDONLY, { refused: () => new Error(`Cannot hash ${target}: it is a link, or not a regular file.`) });
+  const handle = await opened(target);
   try {
     const { size } = await handle.stat();
     const end = Math.min(wanted ?? size, size);

@@ -19,8 +19,10 @@ test("Pi attaches to a paired device by name over an encrypted link, within its 
   t.after(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); await rm(root, { recursive: true, force: true }); });
   const device = async (name: string) => {
     const dir = path.join(root, name);
-    await mkdir(dir, { mode: 0o700 });
-    return { env: { CNS_CONFIG_DIR: dir, HOME: dir }, state: path.join(dir, "daemon.json"), dir };
+    // Its configuration in ~/.cns, which the files grant does not reach, and its files beside it.
+    const config = path.join(dir, ".cns");
+    await mkdir(config, { mode: 0o700, recursive: true });
+    return { env: { CNS_CONFIG_DIR: config, HOME: dir }, state: path.join(dir, "daemon.json"), dir, config };
   };
   const studio = await device("studio");
   const pi = await device("pi");
@@ -48,7 +50,7 @@ test("Pi attaches to a paired device by name over an encrypted link, within its 
 
   const previous = process.env.CNS_CONFIG_DIR;
   t.after(() => { if (previous === undefined) delete process.env.CNS_CONFIG_DIR; else process.env.CNS_CONFIG_DIR = previous; });
-  process.env.CNS_CONFIG_DIR = pi.dir;
+  process.env.CNS_CONFIG_DIR = pi.config;
   const target = parseTarget("studio");
   assert.equal(target.kind, "paired");
   assert.equal(targetLabel(target), "studio");
@@ -62,14 +64,14 @@ test("Pi attaches to a paired device by name over an encrypted link, within its 
   host.close();
 
   // A device granted only files can read there, but Pi's commands are refused there.
-  process.env.CNS_CONFIG_DIR = reader.dir;
+  process.env.CNS_CONFIG_DIR = reader.config;
   const limited = await connectPaired(parseTarget("studio") as never, AbortSignal.timeout(10000));
   t.after(() => limited.close());
   assert.equal((await limited.stat(limited.home)).kind, "directory");
   await assert.rejects(limited.exec("printf x", limited.home, { onData: () => {}, signal: AbortSignal.timeout(10000) } as never), /Permission denied: shell not granted to reader/);
 
   // A device granted only shell attaches: bash works, and the file tools say what is missing.
-  process.env.CNS_CONFIG_DIR = shellOnly.dir;
+  process.env.CNS_CONFIG_DIR = shellOnly.config;
   const shelled = await connectPaired(parseTarget("studio") as never, AbortSignal.timeout(10000));
   t.after(() => shelled.close());
   let ran = "";
@@ -79,7 +81,7 @@ test("Pi attaches to a paired device by name over an encrypted link, within its 
 
   // A saved name that cannot be read is an error, never a hostname.
   const { writeFile } = await import("node:fs/promises");
-  await writeFile(path.join(shellOnly.dir, "peers", "broken"), '{"version":9}', { mode: 0o600 });
+  await writeFile(path.join(shellOnly.config, "peers", "broken"), '{"version":9}', { mode: 0o600 });
   assert.throws(() => parseTarget("broken"), /The saved peer broken cannot be read/);
 
   // A device removed here is not dialed, by a record of it left or restored, as from a backup.

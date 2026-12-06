@@ -16,6 +16,11 @@ so they work offline. A secret is written `NAME`, or `MESH:NAME` when two meshes
   `--env` or `--secret` remotely). Do not hand a command every secret.
 - Do not put a value in a command line. `curl -H "Authorization: Bearer $TOKEN"` puts it in
   `ps` on the device; prefer programs that read the variable themselves.
+- Every read is recorded: each `cns secret get`, `run`, `inject`, `send` and `--secret` adds a
+  `secret.read` entry to the device's audit log, with the processes that asked (yours among
+  them), which the user sees with `cns audit --secrets`. When the log cannot be written, the
+  read fails with `Cannot record this read ... in the audit log (FILE)`: tell the user, and do
+  not look for another way to the value.
 
 ## What the output shows
 

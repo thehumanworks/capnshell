@@ -654,9 +654,10 @@ export function createCli(): AnyCommand {
     since: text("since", "t", "time", "Only what happened since then: a time ago such as 30m, 2h or 7d, or a date such as 2026-11-28"),
     limit: text("limit", "l", "n", "How many entries, newest first (default: 50)"),
     follow: toggle("follow", "f", "Print the entries oldest first, then each new one as the daemon writes it, until Ctrl-C"),
-    json: toggle("json", "j", "Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, cwd, command, secrets, variables, exitCode, signal, timedOut, outcome, reason, error } per entry, each field only when it applies; with --follow, one entry per line, oldest first"),
+    secrets: toggle("secrets", "s", "Only the reads of secrets' values on this device: when, which secret, and what asked for it"),
+    json: toggle("json", "j", "Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, mesh, purpose, callers, cwd, command, secrets, variables, exitCode, signal, timedOut, outcome, reason, error } per entry, each field only when it applies; with --follow, one entry per line, oldest first"),
   }, act(async (options) => { const { audit } = await import("./commands/audit-cli.js"); await audit(options); })).pipe(
-    describe("Show what paired devices did on this device: the commands, terminals, sessions, files and skills they used", [
+    describe("Show what paired devices did on this device: the commands, terminals, sessions, files and skills they used, and each read of a secret here", [
       "The daemon appends a line to audit.log in ~/.cns (or CNS_CONFIG_DIR) for each command and terminal a",
       "paired device runs here, each named session it starts, attaches to or kills and each one's end, each",
       "file it reads or writes, each skill file it reads, and refusals. A command or terminal gets a line as",
@@ -665,6 +666,11 @@ export function createCli(): AnyCommand {
       "here (secrets) and the variables the device gave it (variables), such as a --secret from cns run;",
       "never their values. File contents and typed keys never appear either. The daemon's own upgrades",
       "(cns upgrade --auto) are there too, as the action upgrade by this device, with their outcome.",
+      "Each read of a secret's value here (cns secret get, run, inject, send, cns run --secret, a paired",
+      "device's program) is there as secret.read by this device, written before the value is read: when",
+      "the log cannot take it, the read fails. It names the secret, what read it for, and the processes",
+      "that asked (callers: names and pids, as the system gives them), never the value. Its result is",
+      "released or refused; \"may have been released\" when only its start was written. --secrets shows these.",
       "Past 10 MB the log moves to audit.log.1, so the two hold at most 20 MB. Only your user can read them.",
       "With --follow, a command's line as it starts says started, and its line as it ends follows later.",
       "Piped into head or grep -m1, --follow ends only when the next entry is written, not when they exit.",

@@ -6,6 +6,7 @@ import { errorMessage, strictlyPrintable } from "../errors.js";
 import {
   hashFile, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "../files.js";
+import { isConfigRefusal } from "../files-grant-rules.js";
 import { explainDenial } from "../peers.js";
 import { MAX_WRITE_BYTES, type ShellInfo } from "../shell.js";
 import { RETRY_MAX_MS, RETRY_MIN_MS } from "../shell-recovery.js";
@@ -646,6 +647,8 @@ async function copyFile(from: Side, source: string, described: Described, to: Si
 
 /** Why a link is skipped where CopyOptions.links is "skip". */
 const LINK_SKIPPED = "a link, which this copy does not follow";
+/** Why an entry in the device's cns configuration folder, or a link into it, is not copied (files-grant.ts). */
+const CONFIG_SKIPPED = "in the device's cns configuration folder, which the files grant does not reach";
 
 /** Run at most `limit` tasks at once; `drain` waits for the rest and throws the first failure. */
 function pool(limit: number) {
@@ -761,8 +764,15 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
       skip(directory, `${to.prefix}${into} is a link, which this copy does not write through`);
       return;
     }
+    let entries;
+    try { entries = await relinked(() => from.list(directory)); }
+    catch (error) {
+      // A folder below the source that the device keeps from the files grant, as ~/.cns in a home folder, is passed over.
+      if (directory === source || !isConfigRefusal(errorMessage(error))) throw error;
+      skip(directory, CONFIG_SKIPPED);
+      return;
+    }
     await relinked(() => to.mkdir(into));
-    const entries = await relinked(() => from.list(directory));
     if (entries.length >= MAX_DIRECTORY_ENTRIES) {
       throw new Error(`${from.prefix}${directory} has ${MAX_DIRECTORY_ENTRIES} entries or more; cns cp -r copies directories with fewer.`);
     }
@@ -780,7 +790,12 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
       if (entry.kind === "file" || entry.kind === "symlink") {
         await files.add(async () => {
           // A link to a file is copied as the file; the mode is the target's.
-          const current = await relinked(() => from.stat(child));
+          let current;
+          try { current = await relinked(() => from.stat(child)); }
+          catch (error) {
+            if (!isConfigRefusal(errorMessage(error))) throw error;
+            return skip(child, CONFIG_SKIPPED);
+          }
           if (current?.kind === "file") return copyFile(from, child, current, to, copyTo, options, skip);
           if (!current) skip(child, entry.kind === "symlink" ? "a broken link" : "removed during the copy");
           else skip(child, current.kind === "directory" ? "a link to a directory, which is not followed" : "not a regular file");

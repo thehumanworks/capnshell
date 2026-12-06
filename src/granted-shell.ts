@@ -2,14 +2,17 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { RpcTarget } from "capnweb";
 import { z } from "zod";
-import { clip, type AuditEntry, type AuditLog } from "./audit.js";
+import { clip, type AuditAction, type AuditEntry, type AuditLog } from "./audit.js";
 import { errorMessage } from "./errors.js";
+import { openToHash } from "./files.js";
+import { confinedSkill, exclusively, grantedMove, grantedPath, listForGlob, settle } from "./files-grant.js";
+import { ConfigFolderRefusal } from "./files-grant-rules.js";
 import { portSchema, type ForwardSink, type NetworkProxy, type PortForward } from "./forward.js";
 import { describeGrants, PROXY, type Grant, type LanCard, type Permission } from "./peers.js";
 import { envSchema, MAX_ENV_VARIABLES } from "./platform.js";
 import { programExited, sessionOwner, type SessionAttachment, type SessionHandle, type SessionHost } from "./pty.js";
 import {
-  concealing, ShellApi, type AttachOptions, type CaptureOptions, type KeysOptions, type PtySessionOptions, type PtySink,
+  concealing, globThrough, hashThrough, ShellApi, type AttachOptions, type CaptureOptions, type KeysOptions, type PtySessionOptions, type PtySink,
   type RunOptions, type ShellInfo, type WaitOptions,
 } from "./shell.js";
 
@@ -262,46 +265,135 @@ export class GrantedShell extends RpcTarget {
     // This device opened them, so it conceals them in what run returns; what the caller sent in env is the caller's to conceal.
     return concealing({ ...rest, env: { ...env, ...variables } }, variables) as T;
   }
-  stat(...args: Parameters<ShellApi["stat"]>) { this.#require("files"); return this.#shell.stat(...args); }
-  access(...args: Parameters<ShellApi["access"]>) { this.#require("files"); return this.#shell.access(...args); }
-  readdir(...args: Parameters<ShellApi["readdir"]>) { this.#require("files"); return this.#shell.readdir(...args); }
-  mkdir(...args: Parameters<ShellApi["mkdir"]>) {
-    return audited(this.#record, { action: "file.mkdir", target: text(args[0]) }, () => { this.#require("files"); return this.#shell.mkdir(...args); });
+  /*
+   * No file operation reaches the cns configuration folder: each checks the real path it acts on
+   * and acts on that path, with no other granted file operation in between (files-grant.ts). A
+   * refusal is a permission error, recorded as other failures are; for a call whose failures go
+   * unrecorded, such as stat, the refusal is recorded all the same (#refusals).
+   */
+  stat(...args: Parameters<ShellApi["stat"]>) {
+    this.#require("files");
+    return this.#refusals("file.stat", args[0], () => exclusively(async () => this.#shell.stat(await grantedPath(args[0]))));
   }
-  glob(...args: Parameters<ShellApi["glob"]>) { this.#require("files"); return this.#shell.glob(...args); }
+  access(...args: Parameters<ShellApi["access"]>) {
+    this.#require("files");
+    return this.#refusals("file.stat", args[0], () => exclusively(async () => this.#shell.access(await grantedPath(args[0]), args[1])));
+  }
+  readdir(...args: Parameters<ShellApi["readdir"]>) {
+    this.#require("files");
+    return this.#refusals("file.list", args[0], () => exclusively(async () => this.#shell.readdir(await grantedPath(args[0]))));
+  }
+  mkdir(...args: Parameters<ShellApi["mkdir"]>) {
+    return audited(this.#record, { action: "file.mkdir", target: text(args[0]) }, () => {
+      this.#require("files");
+      return exclusively(async () => this.#shell.mkdir(await grantedPath(args[0], { create: true })));
+    });
+  }
+  /** Each folder is checked as the walk reads it, and the configuration folder, met on the way, reads as empty. */
+  glob(...args: Parameters<ShellApi["glob"]>) {
+    this.#require("files");
+    const [pattern, cwd, options] = args;
+    return this.#refusals("file.list", cwd, async () => {
+      await exclusively(() => grantedPath(cwd));
+      return this.#shell[globThrough](pattern, cwd, options ?? {}, listForGlob);
+    });
+  }
   readFile(...args: Parameters<ShellApi["readFile"]>) {
-    return this.#part("file.read", text(args[0]), args[1], () => { this.#require("files"); return this.#shell.readFile(...args); }, (chunk) => chunk.eof ? undefined : chunk.data.byteLength);
+    return this.#part("file.read", text(args[0]), args[1], () => {
+      this.#require("files");
+      return exclusively(async () => this.#shell.readFile(await grantedPath(args[0]), args[1]));
+    }, (chunk) => chunk.eof ? undefined : chunk.data.byteLength);
   }
   writeFile(...args: Parameters<ShellApi["writeFile"]>) {
-    return audited(this.#record, { action: "file.write", target: text(args[0]) }, () => { this.#require("files"); return this.#shell.writeFile(...args); });
+    return audited(this.#record, { action: "file.write", target: text(args[0]) }, () => {
+      this.#require("files");
+      return exclusively(async () => this.#shell.writeFile(await grantedPath(args[0]), args[1]));
+    });
   }
   writeFileAt(...args: Parameters<ShellApi["writeFileAt"]>) {
     const [file, data, options] = args;
-    return this.#part("file.write", text(file), options, () => { this.#require("files"); return this.#shell.writeFileAt(...args); },
-      () => data instanceof Uint8Array ? data.byteLength : undefined);
+    return this.#part("file.write", text(file), options, () => {
+      this.#require("files");
+      return exclusively(async () => this.#shell.writeFileAt(await grantedPath(file), data, options));
+    }, () => data instanceof Uint8Array ? data.byteLength : undefined);
   }
-  /** A hash says what a file holds, as reading it does, so it is recorded as a read is. */
+  /**
+   * A hash says what a file holds, as reading it does, so it is recorded as a read is. It can take
+   * minutes, so only its check and the opening of the file wait for other file operations; it then
+   * reads the file it opened.
+   */
   hashFile(...args: Parameters<ShellApi["hashFile"]>) {
-    return audited(this.#record, { action: "file.hash", target: text(args[0]) }, () => { this.#require("files"); return this.#shell.hashFile(...args); });
+    return audited(this.#record, { action: "file.hash", target: text(args[0]) }, () => {
+      this.#require("files");
+      return this.#shell[hashThrough](args[0], args[1], (file) => exclusively(async () => openToHash(await grantedPath(file), file)));
+    });
   }
-  /** Recorded by the file it replaces; the partial copy it renames is always the hidden name beside it. */
+  /**
+   * Recorded by the file it replaces; the partial copy it renames is always the hidden name beside
+   * it. The copy is written to disk before the rename waits for other file operations, so that
+   * only the rename itself, which syncs it again, does.
+   */
   renameFile(...args: Parameters<ShellApi["renameFile"]>) {
-    return audited(this.#record, { action: "file.rename", target: text(args[1]) }, () => { this.#require("files"); return this.#shell.renameFile(...args); });
+    const [from, to, options] = args;
+    return audited(this.#record, { action: "file.rename", target: text(to) }, () => {
+      this.#require("files");
+      return settle(from).then(() => exclusively(async () => {
+        const moved = await grantedMove(from, to);
+        return this.#shell.renameFile(moved.source, moved.destination, options);
+      }));
+    });
   }
   /** Recorded by both names, each as the path it is on this device. */
   moveFile(...args: Parameters<ShellApi["moveFile"]>) {
     const [root, from, to] = args;
-    return audited(this.#record, { action: "file.move", target: below(root, from), to: below(root, to) }, () => { this.#require("files"); return this.#shell.moveFile(...args); });
+    return audited(this.#record, { action: "file.move", target: below(root, from), to: below(root, to) }, () => {
+      this.#require("files");
+      return exclusively(async () => {
+        // moveFile finds both paths below the root as these do, with the same strings, and refuses a link on the way.
+        if (typeof root === "string" && typeof from === "string" && typeof to === "string") {
+          const base = path.resolve(root);
+          await grantedMove(path.join(base, ...from.split("/")), path.join(base, ...to.split("/")));
+        }
+        return this.#shell.moveFile(...args);
+      });
+    });
   }
-  setModified(...args: Parameters<ShellApi["setModified"]>) { this.#require("files"); return this.#shell.setModified(...args); }
+  setModified(...args: Parameters<ShellApi["setModified"]>) {
+    this.#require("files");
+    return this.#refusals("file.write", args[0], () => exclusively(async () => this.#shell.setModified(await grantedPath(args[0]), args[1])));
+  }
+  /**
+   * A call whose failures go unrecorded, with a refusal by the configuration folder's rules
+   * recorded all the same, as a failure of an audited call is.
+   */
+  #refusals<T>(action: AuditAction, target: unknown, call: () => Promise<T>): Promise<T> {
+    const start = new Date().toISOString();
+    return call().catch((error: unknown) => {
+      if (error instanceof ConfigFolderRefusal) this.#record({ start, action, target: clip(text(target), FAILED_FIELD), error: clip(error.message, FAILED_FIELD) });
+      throw error;
+    });
+  }
   /** Reading skills needs `skills`, or `files`, which can read the same files anyway. */
   #requireSkills() { if (!this.#grants.current.includes("files")) this.#require("skills"); }
   skills() { this.#requireSkills(); return this.#shell.skills(); }
-  skillFiles(...args: Parameters<ShellApi["skillFiles"]>) { this.#requireSkills(); return this.#shell.skillFiles(...args); }
+  /** A skill that is, holds or is inside the configuration folder is not listed: the files grant does not reach it, nor does skills. */
+  skillFiles(...args: Parameters<ShellApi["skillFiles"]>) {
+    this.#requireSkills();
+    const [name] = args;
+    return this.#refusals("skill.read", name, () => exclusively(async () => {
+      await confinedSkill(name, undefined);
+      return this.#shell.skillFiles(...args);
+    }));
+  }
   readSkillFile(...args: Parameters<ShellApi["readSkillFile"]>) {
     const [name, file, options] = args;
-    return this.#part("skill.read", `${text(name)}/${text(file)}`, options, () => { this.#requireSkills(); return this.#shell.readSkillFile(...args); },
-      (chunk) => chunk.eof ? undefined : chunk.data.byteLength);
+    return this.#part("skill.read", `${text(name)}/${text(file)}`, options, () => {
+      this.#requireSkills();
+      return exclusively(async () => {
+        await confinedSkill(name, file);
+        return this.#shell.readSkillFile(...args);
+      });
+    }, (chunk) => chunk.eof ? undefined : chunk.data.byteLength);
   }
   ptySessions() { this.#require("sessions:list"); return this.#shell.ptySessions(); }
   /**
