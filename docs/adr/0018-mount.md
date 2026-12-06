@@ -208,6 +208,46 @@ and Dolphin by hand. Also CLI, completion, README, `skills/cns-remote`. B is ~60
 - **Not done here:** Finder, Explorer, GNOME Files and Dolphin by hand. Tests drive real daemons with
   `fetch` and `curl --digest`, through the mount's own link and the daemon's (`src/mount-e2e.test.ts`).
 
+## Later: one drive for every device
+
+`cns mount --all`, or several devices (`studio nas`, `studio,nas`, `studio:~/projects nas`), serves
+one drive with a folder per device, by its name here, each its home or the PATH named. The owner
+asked for many devices to feel like one (2026-12-06).
+
+- **Each folder is the drive above**, `mountStore` over that device's own link (`linkFolder` in
+  `commands/mount.ts`, the loop a single mount runs too), with every check it has. No new call or
+  grant. `devicesStore` in `src/mount.ts` only routes the first name to a device.
+- **Which devices.** With `--all`, each paired device whose record here grants `files`, but the
+  gateway, as `cns find` picks them; a named device is asked whatever its record says. The set is
+  read again at most once a second, once a request is let in: a device paired or granting `files`
+  since joins, one removed here, or saved under its name for another key, leaves. That set alone
+  decides: a device's folder never stops by itself, so one removed while its link was down and
+  saved again as it was before a request came is asked again, and comes back.
+- **A device without a link is left out** of the top level, rather than shown as an empty folder,
+  which would look like a device with nothing in it and take saves that fail. Its failure is said
+  once (each new refusal once), and it is asked again with forward's backoff, 15 s at most. Inside
+  its folder a refusal is 403 at once; a device not reached yet is 503 at once; one whose link was
+  lost waits up to 10 s, as a single mount does. A refusal does not end the mount: it ends only on
+  a signal, and at start for a name not paired, no device to serve or a port in use. A device on
+  an older cns is not left out: every release has the calls a listing and a read need, so it is
+  served as a single mount serves it, saves in place and no renames, each said once with `cns
+  upgrade`.
+- **Nothing waits on another device.** Requests are served 8 at a time per top-level folder, not 8
+  in all, so a device that hangs or is being reached again holds up only its own folder. The top
+  level is listed from the links' state alone, never asked of a device. Its time and ETag are
+  those of the last change to the folders it lists, so Finder asks again for a window it keeps
+  open.
+- **The top level is read-only** (403): no PUT, MKCOL, DELETE, MOVE or LOCK that makes a file
+  there, and no device's folder renamed or deleted. Finder's `.DS_Store` there is refused too.
+- **A move between two devices is 502**, RFC 4918's answer for a move to another server, so nothing
+  is ever half moved: without a delete call (ADR 0017) a move would be a copy that leaves the
+  source. The refusal has the `cns run` line that deletes the source, as a refused DELETE has. A
+  COPY between devices is made: read from one, saved whole on the other through its partial copy,
+  as any COPY.
+- **Not done here:** Finder, Explorer, GNOME Files and Dolphin by hand. macOS apps that save
+  through a `.TemporaryItems` folder at the volume's root cannot make one there. A device named as
+  a Windows device name (`con`, `nul`, `aux`) is listed but Explorer cannot open its folder.
+
 ## Known limits
 
 - A Depth 1 listing is a `stat` per entry: about 8 s for 10,000 entries at 50 ms; `readdir` stops at
