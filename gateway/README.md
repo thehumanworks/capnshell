@@ -215,15 +215,19 @@ A connector keeps the tools it was approved for, so one added before 2.37.0 has 
 
 `run_command` with `peers`, a list of device names or `"all"`, runs one command on several
 devices at once, as `cns run --all` does: up to 8 at a time, each within the call's
-`timeoutMs`, so a slow device holds up none of the others. `"all"` is every device the
-connector was approved for, and a device it was not approved for is never dialed, even when
-named. Each device runs the command with the `run` call it answers for one device, under the
-`shell` grant it gives the gateway, and writes its own audit line. Each one's exit code and
-output come back, each stream shortened to 30,000 characters as for one device. A device
-that does not answer within 10 seconds, refuses, or lacks `shell` is named in the result
-with what to run. A device keeps at most 1 MiB of output, and the gateway shortens each
-one's as it arrives, so a call holds about 60,000 characters from each device. The audit log
-names the devices each call asked.
+`timeoutMs`. `"all"` is every device the connector was approved for, and a device it was
+not approved for is never dialed, even when named. A device named twice runs it once. Each
+device runs the command with the `run` call it answers for one device, under the `shell`
+grant it gives the gateway, and writes its own audit line. A device that is not reached
+within 10 seconds, refuses, or lacks `shell` is named in the result with what to run, and
+so is one that has not answered 5 seconds after its `timeoutMs`, so a stopped device holds
+up none of the others. Once the call returns, the gateway closes its connections, which ends
+a command still running.
+Each device keeps at most 1 MiB of output and sends it whole once the command ends; the
+gateway shortens it as it arrives, so one call holds at most 8 devices' whole output at a
+time, up to 8 MiB, as 8 calls for one device would. The result holds 60,000 characters of
+output from all devices together, as one device's can, and says when that shortened it.
+The audit log names the devices each call asked.
 A gateway deployed before 2.38.0 refuses `peers`, as `cns gateway status` hints when it
 names the older cns the gateway runs: redeploy it. A connector added before 2.38.0 does not
 see `peers`: remove it and add it again. `run_command` runs commands, so `--tools read`

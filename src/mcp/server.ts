@@ -868,7 +868,8 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
       "to its start and end here, so redirect to a file and read parts of it when you need all of it. " +
       "Pass secrets to give the command mesh secrets, such as API keys, as environment variables without their values passing through here. " +
       `Pass peers, names or "all", to run it on several peers at once, as cns run --all does: up to ${AT_ONCE} at a time, each within timeoutMs, ` +
-      "and each peer's exit code and output, shortened as above, come back in results, with a note for each peer it did not run on, such as one offline or without the shell grant, with what to run. " +
+      `and each peer's exit code and output come back in results, all peers' output within the ${MAX_PEERS_OUTPUT_CHARS} characters one peer's may take, ` +
+      "with a note for each peer it did not run on, such as one offline, not answering soon after timeoutMs, or without the shell grant, with what to run. " +
       "For interactive programs or programs that keep running, use start_session.",
     inputSchema: runInput.extend(env),
     outputSchema: runOutput,
