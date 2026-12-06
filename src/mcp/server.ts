@@ -930,7 +930,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
               await link.controller.info(id);
               return id;
             })());
-          } catch (error) { return failure(name, error, "unreachable") as Failed; }
+          } catch (error) { return failure(name, error, "unreachable"); }
           // A peer it reached whose command has not ended soon after timeoutMs: it stopped answering, or a process the command left running keeps it waiting.
           const late = `the command did not end within ${timeoutMs + RUN_GRACE_MS} ms, its timeoutMs and ${RUN_GRACE_MS / 1000} seconds more. ` +
             `Either ${name} stopped answering, or a process the command started in the background kept its output open: ` +
@@ -948,7 +948,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
             if (timeoutMs && errorMessage(error) === late) return { device: name, state: "failed", reason: late };
             const told = await tooOld(error, peerId);
             if (told !== error) return { device: name, state: "failed", reason: errorMessage(told) };
-            const outcome = failure(name, error, "failed") as Failed;
+            const outcome = failure(name, error, "failed");
             if (outcome.state !== "failed") return outcome;
             const reason = /^RPC session was shut down/.test(outcome.reason) ? `lost the connection to ${name}` : outcome.reason;
             return { ...outcome, reason: `${reason.replace(/[.\s]*$/, ".")} ${target.unreachable?.(name) ?? `Run cns doctor ${name} to see why.`}` };

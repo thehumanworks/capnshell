@@ -232,8 +232,8 @@ devices' whole output at a time, up to 8 MiB, as 8 calls for one device would. T
 holds 60,000 characters of output from the devices it ran on together, as one device's can,
 and says when that shortened it.
 The audit log names the devices each call asked.
-A gateway deployed before 2.38.0 refuses `peers`, as `cns gateway status` hints when it
-names the older cns the gateway runs: redeploy it. A connector added before 2.38.0 does not
+A gateway deployed before 2.39.0 refuses `peers`, as `cns gateway status` hints when it
+names the older cns the gateway runs: redeploy it. A connector added before 2.39.0 does not
 see `peers`: remove it and add it again. `run_command` runs commands, so `--tools read`
 leaves it out, with or without `peers`.
 
