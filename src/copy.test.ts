@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { AuthError } from "./auth.js";
-import { clock, kept, lasting, Meter, meterFor, REDRAW_MS, size } from "./commands/copy-cli.js";
+import { clock, copiesLine, deviceCopyLine, kept, lasting, Meter, meterFor, REDRAW_MS, size, type DeviceCopy } from "./commands/copy-cli.js";
 import { continuesCopies, copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions, type Side } from "./commands/copy.js";
 import type { RemoteFiles } from "./console.js";
 import {
@@ -851,6 +851,28 @@ test("without O_NOFOLLOW, a link is seen before and after it is opened; on Windo
   const denied = async () => { tries++; throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" }); };
   await assert.rejects(replaceFile("from", "to", { windows: true, move: denied }), /EPERM/);
   assert.equal(tries, 6, "and on Windows given up after about a second and a half");
+});
+
+test("a copy to several devices says what each got, or why not, then how many have it and the cns cp for the others", () => {
+  const outcomes: DeviceCopy[] = [
+    { device: "studio", state: "copied", target: "/home/me/www/My Site", files: 12, bytes: 3 * 1024 * 1024, skipped: 0 },
+    { device: "pc", state: "copied", target: "C:\\Users\\me\\www\u202e\u001b[2J", files: 1, bytes: 5, skipped: 2 },
+    { device: "phone", state: "refused", reason: "Permission denied: files not granted to laptop. To allow it, run on phone: cns peer grant laptop files" },
+    { device: "nas", state: "unreachable", reason: "Cannot connect to nas: timed out" },
+  ];
+  assert.deepEqual(outcomes.map(deviceCopyLine), [
+    "cns: studio: copied 12 files, 3.0 MiB, to /home/me/www/My Site",
+    // The device chose the path: each character shows as itself.
+    "cns: pc: copied 1 file, 5 B, to C:\\Users\\me\\www??[2J; 2 skipped",
+    "cns: phone: refused: Permission denied: files not granted to laptop. To allow it, run on phone: cns peer grant laptop files",
+    "cns: nas: unreachable: Cannot connect to nas: timed out. Run cns doctor nas to see why.",
+  ]);
+  // The cns cp for the others, quoted for this device's shell: PowerShell would take a bare comma for a list.
+  const request = { source: { path: "./My Site" }, destination: { path: "~/www/" }, recursive: true, noTargetDirectory: true };
+  assert.equal(copiesLine(outcomes, request, "bash"), "cns: copied to 2 of 4 devices; to try phone, nas again: cns cp -r -T ./My\\ Site phone,nas:~/www/");
+  assert.equal(copiesLine(outcomes, request, "pwsh"), "cns: copied to 2 of 4 devices; to try phone, nas again: cns cp -r -T './My Site' 'phone,nas:~/www/'");
+  assert.equal(copiesLine(outcomes.slice(0, 2), { ...request, recursive: false }), "cns: copied to 2 of 2 devices");
+  assert.equal(copiesLine(outcomes.slice(2, 3), { source: { path: "a" }, destination: { path: "" }, recursive: false }, "bash"), "cns: copied to 0 of 1 device; to try phone again: cns cp a phone:");
 });
 
 test("only a device that lists both hashFile and renameFile has a copy continued there", () => {
