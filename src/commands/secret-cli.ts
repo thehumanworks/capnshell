@@ -131,9 +131,10 @@ export const noSecret = (ref: SecretRef) => () => new Error(`This device holds n
 /**
  * What a value is read for on this device: `get` prints it, `run` and `remote-run` (cns run
  * --secret) give it to a command, `tool` to a program a paired device starts here, `inject`
- * writes it into a file and `send` hands it to another machine.
+ * writes it into a file, `send` hands it to another machine and `broker` puts it in one request
+ * a command on another device made (cns run --broker), which never sees it.
  */
-export type ReadPurpose = "get" | "run" | "remote-run" | "tool" | "inject" | "send";
+export type ReadPurpose = "get" | "run" | "remote-run" | "tool" | "inject" | "send" | "broker";
 
 /**
  * The value of a secret found, which exactly one member must have set. Every read of a value

@@ -326,6 +326,26 @@ $ cns secret run --no-mask --only NPM_TOKEN -- ./needs-a-terminal
 - **Not concealed.** Live terminals: `cns shell`, sessions (`--name`, `-d`, `--screen`) and the MCP tools `start_session` and `read_screen`, as control codes can cut a value in ways a filter cannot follow. `cns secret get` prints the value, as asked.
 - **It stops accidents.** A command that means to show a value can: reversed, in pieces with other text between them, or in an encoding cns does not list, such as the base64 of a value inside longer text. Give a command only the secrets it needs. [docs/adr/0027-concealing-secret-values.md](docs/adr/0027-concealing-secret-values.md) has the design and [specs/conceal.qnt](specs/conceal.qnt) the rules it keeps.
 
+### Brokering a key
+
+`--secret` hands the value to the other device. When a program there, such as an agent on a sandbox, needs to call one API and should never hold the key, `--broker` gives it a placeholder and a local URL instead; this device adds the key to each request that keeps to the route and calls the API itself:
+
+```console
+laptop $ cns run sandbox --broker 'openai=https://api.openai.com/v1,bearer=cns://home/OPENAI_API_KEY,prefix=/chat,method=POST' -- 'python agent.py'
+
+# what agent.py sees on sandbox
+OPENAI_API_KEY=cns_ph_Xq3v...       # a placeholder for this run, never the key
+OPENAI_BASE_URL=http://127.0.0.1:53817/openai
+```
+
+- **The route.** `NAME=https://HOST/BASE,bearer=cns://MESH/SECRET`, then any number of `prefix=/PATH` (default: everything below `BASE`) and `method=GET|POST` (default: GET, HEAD, POST, PUT, PATCH and DELETE). `NAME` is lower-case letters, digits and `_`; give `--broker` again for another route, up to 8. Only `https` URLs, or `http` to `127.0.0.1` and `[::1]` for tests. The program gets `SECRET` holding the placeholder and `NAME_BASE_URL` holding the listener's URL; most API clients read both, as the OpenAI SDK reads `OPENAI_API_KEY` and `OPENAI_BASE_URL`.
+- **What passes.** A request with `Authorization: Bearer PLACEHOLDER`, a method the route allows, and a path under one of its prefixes, compared segment by segment (`prefix=/chat` allows `/chat/completions`, not `/chatty`). A path with `..`, `.`, `//`, an encoded `.`, `/` or `\`, or `;` is refused. Refusals are `403` (`404` for a route the run does not have), with `cns broker: refused: ...` and the reason, and nothing goes to the API.
+- **What goes to the API.** This device builds the request: the route's host (whatever `Host` the program sent), the checked path and query, the body as it is, `Authorization: Bearer KEY`, `Accept-Encoding: identity`, and of the program's headers only ordinary ones such as `Content-Type`, `Accept`, `User-Agent`, `Idempotency-Key` and API versions (`OpenAI-Beta`, `anthropic-version`, `X-GitHub-Api-Version`). The key replaces the placeholder in `Authorization` alone: a placeholder in the body or the query stays one.
+- **What comes back.** The API's status, headers and body, streamed as they come (server-sent events too), with the key masked wherever it appears, as in [Concealing values in output](#concealing-values-in-output), even cut across two pieces. A redirect is not followed and a compressed reply is refused: both reach the program as `502` with the reason.
+- **Only the run's processes.** The listener lets in a connection only when the process that made it is the command or one it started; any other process on the device gets `403`, even with the placeholder. On macOS cns asks `ps` and `lsof`, on Linux `/proc`, once per connection. Windows and other systems are not supported: `cns run` refuses `--broker` there and starts nothing.
+- **For as long as the run.** The listener closes when the command ends, the placeholder then does nothing, and `cns run` must keep running here, as this device answers every request. The keys are read here when a request passes, and never cross the link. `--broker` takes one device; it does not go with several, `--all`, `--when-online` or `--at`. The device needs cns 2.40.0 or later; an older one starts nothing and `cns` says so.
+- **What it does not stop.** A process that can read the program's memory, as the same user with a debugger can, can use the placeholder as the program does. An API that echoes the key escaped (JSON `\/`, its own URL encoding) is not masked: keys of letters, digits, `-` and `_` are safe from that. A prefix that covers an endpoint handing out other credentials hands those out: keep prefixes narrow. Only bearer keys in `Authorization` are brokered; an API that takes its key in another header, such as `x-api-key`, needs `--secret`. [docs/adr/0032-brokering-a-key-to-another-device.md](docs/adr/0032-brokering-a-key-to-another-device.md) has the design and [specs/broker.qnt](specs/broker.qnt) the rules it keeps.
+
 ## Multiple peers
 
 `cns attach` opens a console on the local daemon, which lists and selects the devices linked to it:
