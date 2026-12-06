@@ -17,6 +17,24 @@ so they work offline. A secret is written `NAME`, or `MESH:NAME` when two meshes
 - Do not put a value in a command line. `curl -H "Authorization: Bearer $TOKEN"` puts it in
   `ps` on the device; prefer programs that read the variable themselves.
 
+## What the output shows
+
+`cns secret run`, `cns run --secret` and MCP `run_command` with `secrets` or `env` replace
+each value the command was given, and its URL-encoded and base64 forms, with
+`<concealed by cns>` in what it prints. So a value printed by accident does not reach you.
+
+- `<concealed by cns>` in output means the command printed a secret. Do not try to get it
+  back another way (reversed, split, re-encoded); fix what printed it, such as a verbose flag.
+- It is a safety net, not leave to print: the rules above still hold.
+- Not concealed: values shorter than 4 bytes, and live terminals: `cns shell`, sessions
+  (`--name`, `-d`, `--screen`) and MCP `start_session` / `read_screen`. Use `run_command`
+  or `cns run` when a command may print a secret.
+- `cns secret run` gives the command pipes, not the terminal. `--no-mask` (`-m`) keeps the
+  terminal and conceals nothing: use it only when the user asks, for a program that needs a
+  terminal, and never where the output reaches your transcript.
+- A device on an older cns does not conceal `secrets` it opens itself; with `--secret` and
+  `env` the calling side conceals as well.
+
 ## Which secrets exist
 
 ```sh

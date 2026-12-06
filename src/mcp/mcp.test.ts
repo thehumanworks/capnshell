@@ -901,7 +901,9 @@ test("commands and sessions get the secrets their peer holds as variables, which
     { mesh: "home", name: "API_KEY", readBy: "all members", setBy: ["laptop"] }, { mesh: "home", name: "MINE", readBy: "studio only", setBy: ["studio"] },
   ] });
   const show = `printf '%s|%s' "\${API_KEY-unset}" "\${MINE-unset}"`;
-  assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: show, secrets: ["home:API_KEY"] } })).stdout, "sk-home|unset");
+  // A value the command prints comes back concealed; part of it, which is no value, is shown.
+  assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: show, secrets: ["home:API_KEY"] } })).stdout, "<concealed by cns>|unset");
+  assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: 'printf %s "${API_KEY#sk-}"', secrets: ["API_KEY"] } })).stdout, "home");
   assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: show } })).stdout, "unset|unset");
   const missing = await client.callTool({ name: "run_command", arguments: { command: show, secrets: ["NOPE"] } });
   assert.equal(missing.isError, true);
@@ -958,8 +960,9 @@ test("an agent's commands on a mesh member get the secrets that member holds, wi
   const { client } = await stdioClient(t, ["hub"], "auto", laptop.env);
   assert.deepEqual(succeeded(await client.callTool({ name: "list_secrets", arguments: {} })).secrets, [{ mesh: "home", name: "API_KEY", readBy: "all members", setBy: ["laptop"] }]);
   const show = `printf '%s' "\${API_KEY-unset}"`;
-  assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: show, secrets: ["API_KEY"] } })).stdout, "sk-home");
-  assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: show, secrets: ["home:API_KEY"] } })).stdout, "sk-home");
+  // hub conceals the value in what the command prints before it leaves hub.
+  assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: show, secrets: ["API_KEY"] } })).stdout, "<concealed by cns>");
+  assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: 'printf %s "${API_KEY#sk-}"', secrets: ["home:API_KEY"] } })).stdout, "home");
   const missing = await client.callTool({ name: "run_command", arguments: { command: show, secrets: ["NOPE"] } });
   assert.equal(missing.isError, true);
   assert.match(text(missing), /This device holds no mesh secret NOPE\. It holds home:API_KEY\./);
@@ -974,7 +977,9 @@ test("cns mcp --env lets calls set the variables it names from its own environme
   const schema = tools.find((tool) => tool.name === "run_command")!.inputSchema as { properties: Record<string, { items?: { enum?: string[] } }> };
   assert.deepEqual(schema.properties.env!.items!.enum, ["CNS_TEST_FORWARDED", "CNS_TEST_UNSET"]);
   const show = `printf '%s|%s' "\${CNS_TEST_FORWARDED-unset}" "\${API_KEY-unset}"`;
-  assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: show, env: ["CNS_TEST_FORWARDED"], secrets: ["API_KEY"] } })).stdout, "gh-token|sk-home");
+  assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: show, env: ["CNS_TEST_FORWARDED"], secrets: ["API_KEY"] } })).stdout, "<concealed by cns>|<concealed by cns>");
+  assert.equal(succeeded(await client.callTool({ name: "run_command", arguments: { command: 'printf %s "${CNS_TEST_FORWARDED#gh-}"', env: ["CNS_TEST_FORWARDED"] } })).stdout, "token");
+  // A session's screen is a terminal's, which is not concealed.
   const started = succeeded(await client.callTool({ name: "start_session", arguments: { name: "env", command: `${show}; sleep 30`, env: ["CNS_TEST_FORWARDED"], until: "gh-token" } }));
   assert.equal(started.matched, true);
   const unset = await client.callTool({ name: "run_command", arguments: { command: show, env: ["CNS_TEST_UNSET"] } });
@@ -988,4 +993,20 @@ test("cns mcp --env lets calls set the variables it names from its own environme
   assert.equal(run.properties.env, undefined);
   const refused = await plainServer.callTool({ name: "run_command", arguments: { command: show, env: ["CNS_TEST_FORWARDED"] } });
   assert.equal(refused.isError, true);
+});
+
+test("cns mcp conceals the values env passes in what run_command returns, also from a peer that conceals nothing", { skip: !posix, timeout: 30000 }, async (t) => {
+  process.env.CNS_TEST_FORWARDED = "gh-token-0123";
+  t.after(() => { delete process.env.CNS_TEST_FORWARDED; });
+  // A peer on a cns from before concealing: it prints the variable as it got it.
+  class Unconcealing extends RpcTarget {
+    info() { return new ShellApi().info(); }
+    run(_command: string, options: { env?: Record<string, string> }) {
+      const value = options.env?.CNS_TEST_FORWARDED ?? "";
+      return { stdout: `token=${value}\n`, stderr: `${value.slice(0, 6)}|${encodeURIComponent(value)}`, exitCode: 0, signal: null, signalNumber: null, timedOut: false, truncated: false, elapsedMs: 1 };
+    }
+  }
+  const client = await secretsClient(t, ["shell"], {}, undefined, new Unconcealing() as never, ["CNS_TEST_FORWARDED"]);
+  const ran = succeeded(await client.callTool({ name: "run_command", arguments: { command: "true", env: ["CNS_TEST_FORWARDED"] } }));
+  assert.deepEqual([ran.stdout, ran.stderr], ["token=<concealed by cns>\n", "gh-tok|<concealed by cns>"]);
 });

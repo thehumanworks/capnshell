@@ -652,16 +652,19 @@ function ptySink(stall = false) {
 test("env adds variables to one command or terminal, on top of the device's own, and is validated", { skip: windows }, async (t) => {
   const api = apiFor(t);
   const show = `printf '%s|%s|%s' "\${CNS_TEST_ONE-unset}" "\${CNS_TEST_TWO-unset}" "\${PATH:+path}"`;
-  assert.equal((await api.run(show, { env: { CNS_TEST_ONE: "a b", CNS_TEST_TWO: "é=1\n2" } })).stdout, "a b|é=1\n2|path");
+  // A command's output has each value of 4 bytes or more concealed (concealed-output.ts); "a b" is shorter.
+  assert.equal((await api.run(show, { env: { CNS_TEST_ONE: "a b", CNS_TEST_TWO: "é=1\n2" } })).stdout, "a b|<concealed by cns>|path");
+  assert.equal((await api.run('printf %s "${#CNS_TEST_TWO}"', { env: { CNS_TEST_TWO: "é=1\n2" } })).stdout, "5");
   // The variables are that command's alone.
   assert.equal((await api.run(show)).stdout, "unset|unset|path");
   const sink = new RecordingSink();
-  await api.exec(sink, show, { env: { CNS_TEST_ONE: "x" } });
-  assert.equal(Buffer.concat(sink.chunks.map((chunk) => chunk.data)).toString(), "x|unset|path");
+  await api.exec(sink, show, { env: { CNS_TEST_ONE: "x", CNS_TEST_TWO: "exec-value" } });
+  assert.equal(Buffer.concat(sink.chunks.map((chunk) => chunk.data)).toString(), "x|<concealed by cns>|path");
+  // A terminal is not concealed.
   const collected = ptySink();
-  api.openPty(collected.sink, { command: `${show}; printf '|%s' "$TERM"`, term: "vt100", env: { CNS_TEST_TWO: "y", TERM: "ignored" } });
+  api.openPty(collected.sink, { command: `${show}; printf '|%s' "$TERM"`, term: "vt100", env: { CNS_TEST_TWO: "terminal-value", TERM: "ignored" } });
   await collected.exited;
-  assert.equal(collected.output, "unset|y|path|vt100");
+  assert.equal(collected.output, "unset|terminal-value|path|vt100");
   // A session's listing says what it runs, never what it was given.
   const session = api.startPtySession("with-env", { command: "sleep 30", env: { CNS_TEST_ONE: "hidden-value" } });
   assert.ok(!JSON.stringify([session.info(), api.ptySessions()]).includes("hidden-value"));

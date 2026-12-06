@@ -383,6 +383,7 @@ export function createCli(): AnyCommand {
         exclude: list("exclude", "x", "names", "Set every secret but these"),
         env: list("env", "E", "VAR=VALUE", "Set the variable VAR, and no secret but the ones named so: to a literal, or to a mesh secret written cns://MESH/NAME; given again for more"),
         envFile: list("env-file", "F", "file", "Set the variables a file names, VAR=VALUE a line, values literal or cns://MESH/NAME; --env wins over it"),
+        noMask: toggle("no-mask", "m", "Conceal nothing: the command gets this terminal, and prints the values as they are"),
       },
     }, act(async ({ command: words, options }, invocation) => {
       // As with cns run: the command follows the delimiter.
@@ -399,7 +400,16 @@ export function createCli(): AnyCommand {
       "quoted string reaches the shell unchanged, so quote $NAME to have it read there and not here.",
       "As the words are joined, the shell also reads a word that holds spaces or shell characters, such as",
       "a file name from a script: quote it for the shell, as over ssh.",
-      "The command gets this terminal or these pipes, and cns exits with its status.",
+      "The command gets this terminal or these pipes as its input, and cns exits with its status.",
+      "Each value it was given is concealed in what it prints: cns replaces it, its URL-encoded and its",
+      "base64 forms with <concealed by cns> on stdout and stderr, however the output is cut. For that the",
+      "command's stdout and stderr are pipes, not this terminal, so programs may print without colors or",
+      "progress bars; text that could be the start of a value waits until more output or the command's end",
+      "shows what it is. A value under 4 bytes is not concealed, and cns says so on stderr. cns secret run",
+      "ends when the command's output closes, so a program it leaves running in the background keeps it",
+      "waiting: send that program's output elsewhere. --no-mask gives the command this terminal and",
+      "conceals nothing. Concealing stops accidents, such as a verbose log or a stack trace; a command that",
+      "means to show a value can, by spelling it another way.",
       "Every member of a mesh can set a secret of any name. Without --only, a variable that tells programs",
       "what to run or where to connect, such as PATH, BASH_ENV, NODE_OPTIONS or HTTPS_PROXY, stops the",
       "command when another device set it: name it with --only, or leave it out with --exclude. cns cannot",
@@ -412,10 +422,11 @@ export function createCli(): AnyCommand {
       "Files are read in order, then --env, and a later binding of a variable wins. Every reference is",
       "resolved before the command starts: if one does not, nothing starts, the message names it, and cns",
       "exits with status 2. They do not go with --only or --exclude.",
-      "Examples: cns secret run -- ./deploy.sh    cns secret run --only NPM_TOKEN -- npm publish",
+      "Examples: cns secret run -- ./deploy.sh    cns secret run --only NPM_TOKEN -- npm publish --verbose",
       "          cns secret run --exclude work:API_KEY -- 'terraform plan | tee plan.txt'",
       "          cns secret run --env GH_TOKEN=cns://home/GITHUB_PAT -- gh pr list",
       "          cns secret run --env-file .env.tpl --env LOG_LEVEL=debug -- ./server",
+      "          cns secret run --no-mask --only DB_URL -- psql",
     ].join("\n"), "[options] -- <command...>")),
     Command.make("inject", {
       options: {

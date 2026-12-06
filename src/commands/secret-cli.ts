@@ -10,6 +10,8 @@ import { bash, powershell, powershellArgs } from "../platform.js";
 import { heldSecrets, keepSecret, MAX_SECRETS, MAX_VALUE_BYTES, openSecret, sealSecret, secretNamePattern, type HeldSecret } from "../secrets.js";
 import type { SecretsHere } from "../granted-shell.js";
 import { secureReady } from "../secure.js";
+import type { Patterns } from "../conceal.js";
+import { pipeConcealed, tooShort, variablePatterns } from "../concealed-output.js";
 import { versionOrder } from "../version.js";
 import { connectControl } from "./daemon.js";
 
@@ -395,14 +397,19 @@ const steering = new RegExp(`^(${[
  * `cns secret run [--only NAMES | --exclude NAMES] -- COMMAND`: run a command on this device
  * with the secrets it reads as environment variables, each under its own name. The command
  * runs as `cns run` runs one on another device: in a fresh Bash (PowerShell on Windows),
- * with this terminal or these pipes as its input and output. Resolves with its exit status.
+ * with this terminal or these pipes as its input. Its output passes through pipes that conceal
+ * the values it was given, or with `noMask` goes to this terminal as it is. Resolves with its
+ * exit status.
  */
-export async function runWithSecrets(command: string, options: { only?: string[]; exclude?: string[]; env?: string[]; envFile?: string[] }): Promise<number> {
+export async function runWithSecrets(command: string, options: { only?: string[]; exclude?: string[]; env?: string[]; envFile?: string[]; noMask?: boolean }): Promise<number> {
   // --env and --env-file name exactly what the command gets, and nothing else from cns (secret-refs.ts).
   if (options.env || options.envFile) {
     if (options.only || options.exclude) throw new Error(`--env and --env-file name every variable the command gets, so they do not go with --${options.only ? "only" : "exclude"}. Name each secret as --env VAR=cns://MESH/NAME, or use --only or --exclude without them.`);
     const { boundEnv } = await import("./secret-refs.js");
-    return await runLocal(command, { ...process.env, ...await boundEnv(options, "run") });
+    const bound = await boundEnv(options, "run");
+    const { patterns, short } = options.noMask ? { patterns: undefined, short: [] } : variablePatterns(bound);
+    process.stderr.write(tooShort(short));
+    return await runLocal(command, { ...process.env, ...bound }, patterns);
   }
   if (options.only && options.exclude) throw new Error("Use --only or --exclude, not both.");
   const identity = await setup();
@@ -437,15 +444,29 @@ export async function runWithSecrets(command: string, options: { only?: string[]
     }
   }
   const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const secret of chosen) env[secret.name] = asVariable(identity, secret, "run");
-  return await runLocal(command, env);
+  const given: Record<string, string> = {};
+  for (const secret of chosen) env[secret.name] = given[secret.name] = asVariable(identity, secret, "run");
+  // The values the command was given are concealed in what it prints, unless --no-mask (ADR 0027).
+  const { patterns, short } = options.noMask ? { patterns: undefined, short: [] } : variablePatterns(given);
+  process.stderr.write(tooShort(short));
+  return await runLocal(command, env, patterns);
 }
 
-/** Run `command` in this device's shell with `env`, on this process's own input and output, and resolve with its exit status. */
-function runLocal(command: string, env: NodeJS.ProcessEnv): Promise<number> {
+/**
+ * Run `command` in this device's shell with `env`, on this process's own input and output, and
+ * resolve with its exit status. With `conceal`, its stdout and stderr are pipes that pass through
+ * a filter each, which masks those patterns, and its stdin is still this process's.
+ */
+function runLocal(command: string, env: NodeJS.ProcessEnv, conceal?: Patterns): Promise<number> {
   const windows = process.platform === "win32";
   const terminal = !!process.stdin.isTTY;
-  const child = spawn(windows ? powershell() : bash, windows ? powershellArgs(command, terminal) : ["--noprofile", "--norc", "-c", command], { env, stdio: "inherit" });
+  const child = spawn(windows ? powershell() : bash, windows ? powershellArgs(command, terminal) : ["--noprofile", "--norc", "-c", command],
+    { env, stdio: conceal ? ["inherit", "pipe", "pipe"] : "inherit" });
+  // Nobody reads the output any more, as under | head: end the command as a write to the closed pipe would.
+  const unread = () => { try { child.kill("SIGPIPE"); } catch { child.kill(); } };
+  const output = conceal
+    ? Promise.all([pipeConcealed(child.stdout!, process.stdout, conceal, unread), pipeConcealed(child.stderr!, process.stderr, conceal, unread)])
+    : Promise.resolve();
   const handlers = (["SIGINT", "SIGQUIT", "SIGTERM", "SIGHUP"] as const).map((signal) => {
     // At a terminal, Ctrl-C and Ctrl-\ reach the command as well as cns: passing them on would interrupt it twice.
     const handler = () => { if (!(terminal && (signal === "SIGINT" || signal === "SIGQUIT"))) child.kill(signal); };
@@ -456,7 +477,11 @@ function runLocal(command: string, env: NodeJS.ProcessEnv): Promise<number> {
   const done = () => { for (const [signal, handler] of handlers) process.off(signal, handler); };
   return new Promise((resolve, reject) => {
     child.once("error", (error) => { done(); reject(new Error(`Could not start the command: ${errorMessage(error)}`)); });
-    child.once("exit", (code, signal) => { done(); resolve(code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 1)); });
+    // Through pipes, the command is over once its output is: what the filters held back is written first.
+    child.once(conceal ? "close" : "exit", (code, signal) => void output.then(() => {
+      done();
+      resolve(code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 1));
+    }));
   });
 }
 

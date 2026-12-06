@@ -127,17 +127,18 @@ test("a secret is named without its mesh unless two hold the name, and commands 
   assert.equal((await secret(laptop, ["get", "TOKEN"])).stdout, "t-work");
 
   // secret run: every secret this device reads, or the ones --only names, or all but the ones --exclude names.
+  // --no-mask shows which values the command got; without it they are concealed (conceal-e2e.test.ts).
   const show = `printf '%s|%s' "\${API_KEY-unset}" "\${TOKEN-unset}"`;
-  const run = (...args: string[]) => devices.cli(laptop, ["secret", "run", ...args]);
+  const run = (...args: string[]) => devices.cli(laptop, ["secret", "run", "--no-mask", ...args]);
   await fails(laptop, ["secret", "run", "--", show], /API_KEY is in the meshes home and work, and the variable API_KEY holds one value\. Leave all but one out: --exclude home:API_KEY, or --exclude work:API_KEY\./);
   await fails(laptop, ["secret", "run", "--only", "API_KEY", "--", show], /Say which: --only home:API_KEY, or --only work:API_KEY\./);
   assert.deepEqual([(await run("--only", "TOKEN", "--", show)).stdout, (await run("--exclude", "work:API_KEY", "--", show)).stdout, (await run("--exclude", "API_KEY", "--", show)).stdout],
     ["unset|t-work", "sk-home|t-work", "unset|t-work"]);
   assert.equal((await run("--only", "work:API_KEY,TOKEN", "--", show)).stdout, "sk-work|t-work");
   assert.equal((await run("--only", "home:API_KEY", "--only", "TOKEN", "--", show)).stdout, "sk-home|t-work");
-  // The command is the shell's, as with cns run: words are joined, its input and status are its own.
+  // The command is the shell's, as with cns run: words are joined, its input and status are its own, and the value it prints is concealed.
   const piped = await devices.cli(laptop, ["secret", "run", "--only", "TOKEN", "--", "read", "-r", "line;", "printf", "'%s:%s'", '"$line"', '"$TOKEN";', "exit", "7"], "typed\n");
-  assert.deepEqual([piped.code, piped.stdout], [7, "typed:t-work"]);
+  assert.deepEqual([piped.code, piped.stdout], [7, "typed:<concealed by cns>"]);
   await fails(laptop, ["secret", "run", "--only", "NOPE", "--", "true"], /--only names NOPE, which this device does not hold\./);
   await fails(laptop, ["secret", "run", "--only", "TOKEN", "--exclude", "API_KEY", "--", "true"], /Use --only or --exclude, not both\./);
   await fails(laptop, ["secret", "run", "--only", "TOKEN", "true"], /secret run requires -- before its command: cns secret run -- command\./);
@@ -157,13 +158,16 @@ test("a secret is named without its mesh unless two hold the name, and commands 
   assert.equal((await devices.cli(laptop, ["run", "hub", "--", show])).stdout, "unset|unset");
 
   // --secret: a command on another device gets the secrets this device reads, whether or not that device is in their mesh.
+  // What it prints of them is concealed; the ends of the values, which are none, show which it got.
   const remote = await devices.cli(laptop, ["run", "hub", "--secret", "TOKEN", "--secret", "home:API_KEY", "--", show]);
-  assert.deepEqual([remote.code, remote.stdout, remote.stderr], [0, "sk-home|t-work", ""]);
-  assert.equal((await devices.cli(laptop, ["run", "hub", "--secret", "work:API_KEY,TOKEN", "--", show])).stdout, "sk-work|t-work");
+  assert.deepEqual([remote.code, remote.stdout, remote.stderr], [0, "<concealed by cns>|<concealed by cns>", ""]);
+  const ends = `printf '%s|%s' "\${API_KEY#sk-}" "\${TOKEN#t-}"`;
+  assert.equal((await devices.cli(laptop, ["run", "hub", "--secret", "TOKEN", "--secret", "home:API_KEY", "--", ends])).stdout, "home|work");
+  assert.equal((await devices.cli(laptop, ["run", "hub", "--secret", "work:API_KEY,TOKEN", "--", ends])).stdout, "work|work");
   await fails(laptop, ["run", "hub", "--secret", "API_KEY", "--", show], /API_KEY is in the meshes home and work\. Say which: --secret home:API_KEY, or --secret work:API_KEY\./);
   await fails(laptop, ["run", "hub", "--secret", "home:API_KEY,work:API_KEY", "--", show], /--secret names API_KEY in both home and work, and the variable API_KEY holds one value\./);
   await fails(laptop, ["run", "hub", "--secret", "NOPE", "--", show], /This device holds no secret NOPE\./);
-  // A terminal's program gets them too, and a session keeps them without showing them in its listing.
+  // A terminal's program gets them too, and a session keeps them without showing them in its listing. A terminal is not concealed.
   const terminal = await devices.cli(laptop, ["shell", "hub", "--secret", "TOKEN", "--", show], "");
   assert.deepEqual([terminal.code, terminal.stdout], [0, "unset|t-work"]);
   assert.equal((await devices.cli(laptop, ["shell", "hub", "--name", "kept", "--secret", "TOKEN", "--", `${show}; sleep 30`])).code, 0);
