@@ -1,6 +1,6 @@
 ---
 name: cns-secrets
-description: Give commands API keys and other credentials kept as cns mesh secrets, here or on another device, without printing their values (cns secret run, cns run --secret, cns secret list). Use when a command needs a token the user keeps in cns, when a variable such as OPENAI_API_KEY is missing, or when the user asks to set, share or rotate a secret.
+description: Give commands API keys and other credentials kept as cns mesh secrets, here or on another device, without printing their values (cns secret run, cns run --secret, cns secret list). Use when a command needs a token the user keeps in cns, when a variable such as OPENAI_API_KEY is missing, or when the user asks to set, share or rotate a secret, or to hand one to a machine that is not paired (cns secret send).
 ---
 
 # Mesh secrets with cns
@@ -72,3 +72,27 @@ cns secret rm home:OPENAI_API_KEY
 Only the device that set a secret changes or removes it; elsewhere the refusal says where to
 run it. A member removed from the mesh keeps the values it already read: after losing a
 device, rotate the secret at its source, then set it again.
+
+## Hand one secret to a machine that is not paired (only when the user asks)
+
+For a machine that will not join the mesh, such as a colleague's laptop or a fresh CI runner.
+The code works once, for 10 minutes unless `--expires MINUTES` says otherwise:
+
+```sh
+cns secret send NPM_TOKEN          # prints Code: 42-orbit-canyon-velvet on stdout, then waits
+cns secret receive 42-orbit-canyon-velvet -o token    # on the other machine: a new file, mode 0600
+```
+
+- The code is the secret for as long as it works: the first machine that types it gets the
+  value. Give it to the user to pass on; do not put it in logs, issues or shared chats.
+- `cns secret receive` without `-o` prints the value on stdout. Where its output reaches your
+  transcript, use `-o FILE`, or pipe it straight into the program that needs it.
+- `send` waits until the value left, the offer expired, or three tries failed. Run it in the
+  background or in a session, read its stderr for `Handed over NAME`, and stop it with Ctrl-C
+  when the user no longer wants it. A wrong code or an exchange cut off costs one of the three
+  tries, also the code typed into another command, such as `cns pair`.
+- Exit statuses: `send` 0 once the value left, 3 when the offer ended unused; `receive` 0 when
+  it arrived, 3 when the code is wrong, used or ended, 1 when the relay cannot be reached or
+  another machine is using the code (try again).
+- If `send` says it handed the value over and the user's machine has nothing, someone else took
+  it: tell the user to rotate the secret at its source.

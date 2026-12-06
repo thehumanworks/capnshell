@@ -89,7 +89,7 @@ export function memberMeshes(self: PublicKey): MeshState[] {
 }
 
 /** The meshes a command looks in: the one it names, else every mesh this device is in. */
-function meshesFor(ref: SecretRef, self: PublicKey): MeshState[] {
+export function meshesFor(ref: SecretRef, self: PublicKey): MeshState[] {
   return ref.mesh === undefined ? memberMeshes(self) : [memberOf(ref.mesh, self)];
 }
 

@@ -347,6 +347,8 @@ export function createCli(): AnyCommand {
       "studio $ cns secret get OPENAI_API_KEY                       (prints the value)",
       "studio $ cns secret run --only OPENAI_API_KEY -- 'python agent.py'",
       "laptop $ cns run studio --secret OPENAI_API_KEY -- 'python agent.py'",
+      "laptop $ cns secret send NPM_TOKEN                            (a code for a machine that is not paired)",
+      "other  $ cns secret receive 42-orbit-canyon-velvet > token",
       "",
       "A secret is named NAME, or MESH:NAME to say which mesh. The mesh may be left out when it is",
       "clear: for get, rm, run and --secret, when one mesh holds the name; for set, when this device is",
@@ -409,6 +411,34 @@ export function createCli(): AnyCommand {
       options: { device: secretDevice("The one set for this member alone"), state: stateFlag() },
     }, act(async ({ secret: first, name: second, options }) => { await (await secretCommands()).removeSecret(first, second, options); })).pipe(
       describe("Remove a secret this device set, from every member", undefined, "[options] [MESH:]NAME")),
+    Command.make("send", {
+      secret: operand("secret", "NAME, or MESH:NAME to say which mesh"),
+      options: { expires: text("expires", "e", "minutes", "How long the code works (default: 10, at most 60)") },
+    }, act(async ({ secret: name, options }) => { await (await import("./commands/secret-send.js")).sendSecret(name, options); })).pipe(
+      describe("Hand a secret to a machine that is not paired: show a code that works once, and wait", [
+        "On this device:        cns secret send NPM_TOKEN                     (shows a code and waits)",
+        "On the other machine:  cns secret receive 42-orbit-canyon-velvet > token",
+        "The other machine needs cns, not a pairing or a mesh. The code goes through the relay built into",
+        "cns, which cannot read the value; the first four letters of each word are enough. The value",
+        "leaves this device once, sealed for the machine that typed the code, and the code is spent as it",
+        "leaves: if that connection is cut then, run cns secret send again for a new code. Three failed",
+        "tries end the offer, whatever failed: a wrong code, or an exchange cut off or garbled. So do",
+        "--expires (10 minutes by default), Ctrl-C and cns stopping. Nothing is saved on either side: this",
+        "device holds the value in memory while it waits, and wipes it as the offer ends. It says when the",
+        "value left, when a try failed and how many are left, and why the offer ended.",
+        "Exit 0 once the value left; 3 when the offer ended unused; 130 on Ctrl-C.",
+      ].join("\n"), "[options] [MESH:]NAME")),
+    Command.make("receive", {
+      code: operands("code", "The code cns secret send shows, such as 42-orbit-canyon-velvet", 1),
+      options: { output: text("output", "o", "file", "Write the value to this new file, readable only by you, instead of stdout; an existing file is never replaced") },
+    }, act(async ({ code, options }) => { await (await import("./commands/secret-send.js")).receiveSecretByCode(code, options); })).pipe(
+      describe("Take the secret behind a code from cns secret send, on any machine with cns, paired or not", [
+        "Writes the value to stdout as it is, with a line break only at a terminal, or with -o to a new file",
+        "that only you can read. Nothing else is saved here: no pairing, no identity. The sender sees when",
+        "it arrived. A wrong code, or an exchange cut off, costs one of the code's three tries.",
+        "Exit 0 when the value arrived; 3 when the code was wrong, used, expired or ended; 1 when the relay",
+        "cannot be reached or another machine is using the code right now (try again).",
+      ].join("\n"), "[options] <code...>")),
     helpCommand(["cns", "secret"]),
   ]));
 
