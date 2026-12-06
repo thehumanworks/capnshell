@@ -64,7 +64,9 @@ export interface PeerConfig {
   startOnly?: string[];
   /** For run and shell: the mesh secrets to set in the program's environment, each NAME or MESH:NAME. */
   secrets?: string[];
-  /** The variables those secrets become, read on this device just before it connects. */
+  /** For run and shell: --env VAR=VALUE and --env-file FILE, whose references are resolved on this device (commands/secret-refs.ts). */
+  bindings?: { env?: string[]; envFile?: string[] };
+  /** The variables those secrets and bindings become, read on this device just before it connects. */
   env?: Record<string, string>;
   /**
    * For shell at a terminal: the key that detaches from a named session, or null when every
