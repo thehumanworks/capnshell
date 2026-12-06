@@ -85,9 +85,9 @@ function linkFolder(name: string, publicKey: string, path: string, { identity, a
     wake();
   };
   const failure = (error: unknown, first: boolean) => error instanceof Final ? error : linkFailure(error, name, first, "use its files");
-  /** Say a failure once, and with `final` answer each request with it until the next link. */
+  /** Say a failure, and with `final` answer each request with it until the next link: a device that cannot be reached is said once until it is, each new refusal once. */
   const fail = (message: string, final: boolean) => {
-    if (message !== away) say(message);
+    if (final ? message !== away : away === undefined || refused) say(message);
     away = message;
     refused = final;
     wake();
