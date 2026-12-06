@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -464,6 +464,20 @@ test("--all: a folder for each paired device that grants files; one that cannot 
   await until(dav, (listed) => listed.includes("/pi/"), "pi to join", () => child.output);
   await child.waitFor(`cns: serving pi:${pi.dir} as /pi/ via a direct link\n`);
   assert.equal(child.stderr.split("pi's folder is left out").length, 2, child.stderr);
+
+  // nas stops, and is asked again while its record here is away and once it is back: no request comes between, and nas comes back.
+  const record = path.join(laptop.dir, "peers", "nas");
+  const aside = path.join(path.dirname(laptop.dir), "nas-record");
+  before = child.output.length;
+  assert.equal((await devices.cli(nas, ["stop", "--state", nas.state])).code, 0);
+  await child.waitFor("cns: nas's folder is left out until it can be reached (", before);
+  await rename(record, aside);
+  await child.waitFor("cns: nas's folder is left out: No paired device is saved as nas. Pair with it first: cns pair.", before);
+  await rename(aside, record);
+  await devices.up(nas, nas.port);
+  await child.waitFor("cns: reconnected to nas via a direct link\n", before);
+  assert.deepEqual(await listing(dav, "/"), ["/", "/nas/", "/pi/", "/studio/"]);
+  assert.equal(await (await dav("GET", "/nas/n.txt")).text(), "nas's");
 
   // A device paired later joins; one removed here leaves.
   const late = await devices.device("late");

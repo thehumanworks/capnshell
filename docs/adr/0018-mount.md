@@ -220,7 +220,9 @@ asked for many devices to feel like one (2026-12-06).
 - **Which devices.** With `--all`, each paired device whose record here grants `files`, but the
   gateway, as `cns find` picks them; a named device is asked whatever its record says. The set is
   read again at most once a second, once a request is let in: a device paired or granting `files`
-  since joins, one removed here, or saved under its name for another key, leaves.
+  since joins, one removed here, or saved under its name for another key, leaves. That set alone
+  decides: a device's folder never stops by itself, so one removed while its link was down and
+  saved again as it was before a request came is asked again, and comes back.
 - **A device without a link is left out** of the top level, rather than shown as an empty folder,
   which would look like a device with nothing in it and take saves that fail. Its failure is said
   once (each new refusal once), and it is asked again with forward's backoff, 15 s at most. Inside

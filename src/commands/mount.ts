@@ -55,10 +55,11 @@ interface Folder extends DeviceFolder {
 /**
  * Keep a link to the paired device `name`, saved here with `publicKey`, and serve its folder `path`
  * (as cp reads it) over that link, reaching it again whenever it is lost, as cns forward does. A
- * request waits up to LINK_WAIT_MS for a link. It stops by itself once the device is no longer
- * saved here as itself, and, `alone` (cns mount DEVICE:PATH), when its first attempt fails or the
- * device refuses this one. Otherwise each failure is said once and the device asked again later;
- * while it refuses, each request gets its refusal at once.
+ * request waits up to LINK_WAIT_MS for a link. `alone` (cns mount DEVICE:PATH), it stops by itself
+ * when its first attempt fails, the device refuses this one or is no longer saved here as itself.
+ * Otherwise it stops only when told, as mount's refresh decides which devices are on the drive: each
+ * failure is said once and the device asked again later, and while it refuses, or is not saved here
+ * as itself, each request gets that at once.
  */
 function linkFolder(name: string, publicKey: string, path: string, { identity, alone, linked }: {
   identity: Identity;
@@ -166,7 +167,7 @@ function linkFolder(name: string, publicKey: string, path: string, { identity, a
       catch (error) {
         if (stopping.signal.aborted) break;
         const final = failure(error, first);
-        if (final instanceof Gone || (alone && (final || first))) { stop(final ?? new Final(errorMessage(error), 1)); break; }
+        if (alone && (final || first)) { stop(final ?? new Final(errorMessage(error), 1)); break; }
         if (!alone) fail(final ? `${name}'s folder is left out: ${final.message}` : `${name}'s folder is left out until it can be reached (${errorMessage(error).replace(/[.\s]*$/, "")}); cns doctor ${name} says why.`, final !== undefined);
         await pause(wait);
         wait = Math.min(RETRY_MAX_MS, wait * 2);
