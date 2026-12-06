@@ -9,8 +9,10 @@ import {
   type KeyFile,
 } from "../secrets-key.js";
 import { secureReady } from "../secure.js";
-import { promptHidden } from "./secret-cli.js";
+import { IDENTITY } from "../protect-rules.js";
+import { promptHidden, share } from "./secret-cli.js";
 import { secretsDaemon, type SecretsDaemon } from "./secret-open.js";
+import { trustNotes, type Change } from "./secret-trust.js";
 
 /**
  * `cns secret protect`, `unlock`, `lock`, `unprotect` and `status`: a second key for this
@@ -97,6 +99,22 @@ function unlockedLine(status: SecretsStatus | undefined): string {
   return status.unlocked ? `Unlocked ${until(status)}.` : "Locked.";
 }
 
+/**
+ * Tell the mesh: the daemon announces the key this device holds now (`own`, IDENTITY for none) to
+ * the members it is linked to, and the lines that say which key the admin endorses, and what a
+ * person must run there, end the command's output (secret-trust.ts). A failure here changes
+ * nothing that was done, so it is said and not thrown.
+ */
+async function tellMembers(identity: Identity, own: string, change: Change, options: StateOption): Promise<void> {
+  try {
+    const notes = trustNotes(identity, own, change);
+    const hint = await share(options);
+    for (const line of [...hint ? [hint] : [], ...notes]) console.error(line);
+  } catch (error) {
+    console.error(`The members could not be told: ${(error as Error).message}`);
+  }
+}
+
 /** Finish protect: by the daemon when it runs, as it also stores what arrives meanwhile; else here. */
 async function finish(identity: Identity, daemon: SecretsDaemon | undefined): Promise<{ sealed: number; dropped: number }> {
   return daemon ? await daemon.control.remote.secretsProtect() : finishProtect(identity);
@@ -119,6 +137,7 @@ export async function protectSecrets(options: StateOption & { keyEnv?: boolean; 
     if (!options.reset && file?.phase === "protecting") {
       const done = await finish(identity, daemon);
       console.log(`Secrets on this device are now locked with a second key, ${keyFingerprint(file.publicKey)}: the protect that stopped is finished${done.sealed ? `, ${done.sealed} more sealed to it` : ""}.`);
+      await tellMembers(identity, file.publicKey, "protect", options);
       return;
     }
     const pair = newSecretsKey();
@@ -157,6 +176,7 @@ export async function protectSecrets(options: StateOption & { keyEnv?: boolean; 
       console.log(`Secrets on this device are now locked with a second key, ${fingerprint}. ${unlockedLine(status)}`);
     }
     if (done.dropped) console.error(`${done.dropped} cop${done.dropped === 1 ? "y" : "ies"} that no key here opens ${done.dropped === 1 ? "was" : "were"} dropped.`);
+    await tellMembers(identity, pair.publicKey, options.reset ? "reset" : "protect", options);
   } finally { daemon?.control.close(); }
 }
 
@@ -205,6 +225,8 @@ export async function unprotectSecrets(options: StateOption): Promise<void> {
   try {
     const { unsealed } = await daemon.control.remote.secretsUnprotect();
     console.log(`Secrets on this device are sealed to its identity key again, and the second key is gone${unsealed ? ` (${unsealed} cop${unsealed === 1 ? "y" : "ies"})` : ""}.`);
+    await secureReady();
+    await tellMembers(ensureIdentity().identity, IDENTITY, "unprotect", options);
   } finally { daemon.control.close(); }
 }
 
@@ -216,7 +238,7 @@ export async function secretsStatus(options: StateOption & { json?: boolean }): 
   const status = daemon?.status;
   if (options.json) {
     console.log(JSON.stringify({
-      protected: file !== undefined, phase: file?.phase ?? "plain", key: file ? keyFingerprint(file.publicKey) : null, from: file?.from ?? null,
+      protected: file !== undefined, phase: file?.phase ?? "plain", key: file ? keyFingerprint(file.publicKey) : null, publicKey: file?.publicKey ?? null, from: file?.from ?? null,
       daemon: daemon !== undefined, unlocked: status?.unlocked ?? false, until: status?.unlocked && typeof status.until === "number" ? new Date(status.until).toISOString() : null,
       waiting: status?.waiting ?? 0,
     }, null, 2));

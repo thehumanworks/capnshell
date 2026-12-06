@@ -149,6 +149,9 @@ with no daemon running, a message that says `cns up`. This applies to `cns secre
 - `cns secret status` (or `--json`) says whether this device is protected, and locked or
   unlocked until when. `cns secret list` works while locked: names need no key.
 - Setting a secret works while locked.
+- After `cns secret protect --reset` or `unprotect`, secrets other members set do not reach the
+  device until a person runs `cns secret trust DEVICE` on the mesh's admin, as the command said.
+  Tell the user; do not run `cns secret trust` yourself.
 
 ## Set or remove a secret (only when the user asks)
 
