@@ -211,6 +211,24 @@ A connector keeps the tools it was approved for, so one added before 2.37.0 has 
 `find_files`: remove it and add it again to approve it. It changes nothing, so
 `--tools read` includes it.
 
+### Running a command on several devices
+
+`run_command` with `peers`, a list of device names or `"all"`, runs one command on several
+devices at once, as `cns run --all` does: up to 8 at a time, each within the call's
+`timeoutMs`, so a slow device holds up none of the others. `"all"` is every device the
+connector was approved for, and a device it was not approved for is never dialed, even when
+named. Each device runs the command with the `run` call it answers for one device, under the
+`shell` grant it gives the gateway, and writes its own audit line. Each one's exit code and
+output come back, each stream shortened to 30,000 characters as for one device. A device
+that does not answer within 10 seconds, refuses, or lacks `shell` is named in the result
+with what to run. A device keeps at most 1 MiB of output, and the gateway shortens each
+one's as it arrives, so a call holds about 60,000 characters from each device. The audit log
+names the devices each call asked.
+A gateway deployed before 2.38.0 refuses `peers`, as `cns gateway status` hints when it
+names the older cns the gateway runs: redeploy it. A connector added before 2.38.0 does not
+see `peers`: remove it and add it again. `run_command` runs commands, so `--tools read`
+leaves it out, with or without `peers`.
+
 ## Notes
 
 - cns's encryption uses libsodium.js, which compiles WebAssembly at run time, and Workers

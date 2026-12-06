@@ -53,9 +53,10 @@ cns shell studio -d -s work --secret NPM_TOKEN -- 'npm publish'
 ## Through cns MCP tools
 
 `list_secrets` shows the names a peer holds, never values. Pass names to `run_command` or
-`start_session` as `secrets: ["OPENAI_API_KEY"]`. Here the device that runs the program opens
-its own copies, so the values never pass through MCP. That device must be a member that reads
-the secret, and run cns 2.3.0 or later. The MCP tools cannot print, set or remove a secret.
+`start_session` as `secrets: ["OPENAI_API_KEY"]`, also with `run_command`'s `peers`. Here the
+device that runs the program opens its own copies, so the values never pass through MCP. That
+device must be a member that reads the secret, and run cns 2.3.0 or later. The MCP tools cannot
+print, set or remove a secret.
 
 ## Set or remove a secret (only when the user asks)
 
