@@ -1,6 +1,6 @@
 ---
 name: cns-secrets
-description: Give commands API keys and other credentials kept as cns mesh secrets, here or on another device, without printing their values (cns secret run, cns run --secret, cns secret list). Use when a command needs a token the user keeps in cns, when a variable such as OPENAI_API_KEY is missing, or when the user asks to set, share or rotate a secret.
+description: Give commands API keys and other credentials kept as cns mesh secrets, here or on another device, without printing their values (cns secret run --env VAR=cns://MESH/NAME, --env-file, cns run --secret, cns secret inject for config files, cns secret list). Use when a command needs a token the user keeps in cns, when a variable such as OPENAI_API_KEY is missing, when a program reads credentials from a file, or when the user asks to set, import, share or rotate a secret.
 ---
 
 # Mesh secrets with cns
@@ -12,8 +12,8 @@ so they work offline. A secret is written `NAME`, or `MESH:NAME` when two meshes
 
 - Never print a value. Do not run `cns secret get`, `echo $NAME`, `env` or `printenv` where
   the output reaches your transcript or logs, unless the user asks for the value itself.
-- Name exactly the secrets a command needs (`--only` here, `--secret` remotely). Do not hand
-  a command every secret.
+- Name exactly the secrets a command needs (`--env VAR=cns://MESH/NAME` or `--only` here,
+  `--env` or `--secret` remotely). Do not hand a command every secret.
 - Do not put a value in a command line. `curl -H "Authorization: Bearer $TOKEN"` puts it in
   `ps` on the device; prefer programs that read the variable themselves.
 
@@ -22,22 +22,33 @@ so they work offline. A secret is written `NAME`, or `MESH:NAME` when two meshes
 ```sh
 cns secret list            # MESH, NAME, READ BY, SET BY, SET (UTC): names only, never values
 cns secret list --json     # [{ mesh, name, for, setBy, version, setAt }]
+cns secret list --older-than 90d   # only the ones set longer ago: candidates to rotate
 ```
 
 ## Run a command with secrets
 
-On this device:
+On this device, naming the variable each secret becomes (`cns://MESH/NAME`; `cns secret list`
+shows MESH and NAME):
 
 ```sh
-cns secret run --only OPENAI_API_KEY -- 'python agent.py'
-cns secret run --only home:NPM_TOKEN -- 'npm publish'
+cns secret run --env GH_TOKEN=cns://home/GITHUB_PAT -- gh pr list
+cns secret run --env-file .env.tpl -- ./server     # VAR=cns://MESH/NAME or VAR=literal lines
+cns secret run --only OPENAI_API_KEY -- 'python agent.py'   # a secret under its own name
 ```
+
+- With `--env` or `--env-file` the command gets exactly the variables named, nothing else from
+  cns; they do not go with `--only`/`--exclude`. A later binding wins, `--env` over the file.
+- Every reference resolves before the command starts. Exit status 2 means one did not: the
+  message names it, and nothing ran. Fix the name (`cns secret list`), do not retry blindly.
+- An env file of references holds no value, so it may be committed. cns reads it itself and
+  expands or runs nothing in it.
 
 On another device, from here. This device opens the secrets, and the values travel beside
 the command over the encrypted link, never inside it:
 
 ```sh
 cns run studio -n --secret OPENAI_API_KEY -- 'python agent.py'
+cns run studio -n --env GH_TOKEN=cns://home/GITHUB_PAT -- 'gh pr list'
 cns shell studio -d -s work --secret NPM_TOKEN -- 'npm publish'
 ```
 
@@ -48,7 +59,22 @@ cns shell studio -d -s work --secret NPM_TOKEN -- 'npm publish'
   to devices the user would trust with them.
 - A name that two meshes hold stops the command: write `MESH:NAME`.
 - Without `--only`, `cns secret run` refuses variables such as `PATH`, `NODE_OPTIONS` or
-  `HTTPS_PROXY` that another device set. Use `--only` and this never comes up.
+  `HTTPS_PROXY` that another device set. Use `--only` or `--env` and this never comes up.
+
+## A program that reads credentials from a file
+
+Write the file from a template in which each `{{ cns://MESH/NAME }}` becomes the value:
+
+```sh
+cns secret inject -i config.tpl -o config.json    # Wrote config.json (2 secrets, mode 0600).
+```
+
+- Never inject to stdout where the output reaches your transcript: always use `-o FILE`.
+- The file is private to the user and written in one step. Exit status 2: a reference did not
+  resolve, and nothing was written.
+- A `FILE` cns did not write, or that changed since, is refused with the reason. Do not add
+  `--force` unless the user agrees that the file may be replaced.
+- The file holds the values in the clear: keep it out of git, and delete it when done.
 
 ## Through cns MCP tools
 
@@ -56,7 +82,8 @@ cns shell studio -d -s work --secret NPM_TOKEN -- 'npm publish'
 `start_session` as `secrets: ["OPENAI_API_KEY"]`, also with `run_command`'s `peers`. Here the
 device that runs the program opens its own copies, so the values never pass through MCP. That
 device must be a member that reads the secret, and run cns 2.3.0 or later. The MCP tools cannot
-print, set or remove a secret.
+print, set or remove a secret. They take names only: `cns://` references are for the command
+line, through the shell tools if need be.
 
 ## Set or remove a secret (only when the user asks)
 
@@ -66,8 +93,12 @@ The value comes from a hidden prompt or from stdin, never from an argument:
 cns secret set home:OPENAI_API_KEY                         # the user types it
 op read op://dev/openai/key | cns secret set home:OPENAI_API_KEY
 cns secret set home:DEPLOY_KEY --device ci < key.txt       # only ci and this device read it
+cns secret import .env --only 'AWS_*' --mesh home          # one secret per variable; prints names only
 cns secret rm home:OPENAI_API_KEY
 ```
+
+`import` leaves the file as it is; once the user agrees, replace its values with
+`cns://MESH/NAME` references so the file can be used with `--env-file` and holds no value.
 
 Only the device that set a secret changes or removes it; elsewhere the refusal says where to
 run it. A member removed from the mesh keeps the values it already read: after losing a

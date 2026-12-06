@@ -212,6 +212,11 @@ studio $ cns secret get home:OPENAI_API_KEY                   # the one in the m
 studio $ cns secret list                                      # names, never values
 studio $ cns secret run --only OPENAI_API_KEY -- 'python agent.py'            # here, with the secret as a variable
 studio $ cns run laptop --secret home:OPENAI_API_KEY -- 'python agent.py'     # on laptop, the same
+studio $ cns secret run --env GH_TOKEN=cns://home/GITHUB_PAT -- gh pr list    # under a variable name you choose
+studio $ cns secret run --env-file .env.tpl -- ./server                       # names and references in a file you can commit
+studio $ cns secret inject -i config.tpl -o config.json                       # a config file filled from a template
+laptop $ cns secret import .env --only 'AWS_*'                                # one secret per variable of an env file
+laptop $ cns secret list --older-than 90d                                     # the ones to rotate
 laptop $ cns secret rm home:NPM_TOKEN --device ci
 ```
 
@@ -224,6 +229,57 @@ laptop $ cns secret rm home:NPM_TOKEN --device ci
 - **Values.** `set` reads the value from a hidden prompt, or from stdin less one final line break, never from an argument, so it stays out of `ps` and shell history. `get` prints it on stdout, with a line break only at a terminal. Values hold up to 16 KiB; names are environment variable names. A value that becomes a variable must be text without a NUL byte; `run` and `--secret` refuse one that is not. A device keeps up to 64 secrets per mesh.
 - **How it travels.** The value is encrypted once per version, and its key is sealed to the device key of each member that may read it. Each device keeps its copy in `secrets/` in the configuration directory as a private file that holds only ciphertext, so `get` works offline. Daemons pass secrets to each other over their encrypted links, beside the member list; the relay and the gateway see nothing they can open. A change reaches linked members within seconds, and others when they next link to any member. The setting device's daemon must run for its first copies to go out.
 - **Leaving.** A member removed from the mesh, or that leaves it, deletes its copies and gets no new versions, but keeps what it read: after losing a device, change its secrets at their source and set them again. Once the admin removes a member, the others delete the secrets it set. [docs/adr/0007-mesh-secrets.md](docs/adr/0007-mesh-secrets.md) has the design.
+- **Which to rotate.** `cns secret list --older-than 90d` lists only the secrets whose current version was set longer ago than that (`s`, `m`, `h` or `d`), in the table and in `--json`.
+
+#### Naming the variable: `--env` and `--env-file`
+
+`--env VAR=VALUE` sets the variable `VAR` to a literal, or to a mesh secret written as a reference, `cns://MESH/NAME`, under whatever name the program reads. `--env-file FILE` does the same for each line of a file, which holds names and references but no value, so it is safe to commit:
+
+```console
+$ cns secret run --env GH_TOKEN=cns://home/GITHUB_PAT -- gh pr list
+
+$ cat .env.tpl
+DATABASE_URL=cns://home/PROD_DB_URL
+LOG_LEVEL=debug
+$ cns secret run --env-file .env.tpl -- ./server
+$ cns run studio --env-file .env.tpl --env LOG_LEVEL=info -- ./server
+```
+
+- **Exactly what is named.** With either option, the command gets the variables they name and no other secret, so `--only` and `--exclude` do not go with them; `cns secret run` refuses the combination and says which to use. The rest of your environment is passed on as always.
+- **All or nothing.** Every reference is resolved before the command starts, file after file, then each `--env`. If one does not resolve (no such secret or mesh here, a secret two members set, or a value that is not text), nothing starts, the message names the reference and where it was given, such as `cns://home/PROD_DB_URL (.env.tpl, line 1) does not resolve: ...`, and `cns` exits with status 2. A value that starts with `cns://` is always a reference, so a mistyped one fails rather than passing as text.
+- **The last binding wins.** A variable named twice takes its last value: a later line of a file, a later file, and `--env` over `--env-file`. A reference that is overridden is still resolved, so it must exist.
+- **The file.** `NAME=VALUE` lines, `#` comments and blank lines, an optional `export ` before a name, and values bare, in single quotes or in double quotes, where `\n`, `\"` and `\\` are read; a quoted value may span lines. Nothing in it is expanded or run: `$(...)`, backticks and `${...}` are plain text. cns reads it with a parser of its own: common dotenv parsers run `$(...)` as they read, which a file someone else may have written must never do. A line it cannot read stops the run with the file and line number, never the line's text.
+- **On another device.** `cns run DEVICE` and `cns shell DEVICE` take both options as they take `--secret`: this device resolves the references and sends the variables beside the command, never in it, and `--env` and `--env-file` come after `--secret`, so they win for a variable both name. As with `--secret`, they do not go with `--when-online`, `--at` or `--all`.
+- **MCP.** `run_command` and `start_session` keep their `secrets` argument, names that the device running the program opens itself; references are for the command line.
+
+#### Filling a file: `cns secret inject`
+
+Programs that read credentials from a file get one written from a template, in which each `{{ cns://MESH/NAME }}` (spaces inside the braces are optional) becomes that secret's value:
+
+```console
+$ cat config.tpl
+{"token": "{{ cns://home/API_TOKEN }}", "db": "{{ cns://home/PROD_DB_URL }}"}
+$ cns secret inject -i config.tpl -o config.json
+Wrote config.json (2 secrets, mode 0600).
+$ cns secret inject -i config.tpl          # to stdout
+```
+
+- **Values as they are.** A value is put in place without quoting or escaping; the rest of the template is kept byte for byte, other `{{ ... }}` included.
+- **Nothing on failure.** Every reference is resolved before anything is written. One that does not resolve writes nothing, names the reference, and exits with status 2.
+- **Never half written.** With `-o FILE`, the result goes to a temporary file in `FILE`'s folder, created readable by you alone (mode 0600; on Windows, an ACL for your user, SYSTEM and Administrators) before anything is written to it, then flushed to the disk and renamed over `FILE` in one step. A temporary file left by a run that was killed, which holds the values, is removed by the next run.
+- **Not overwriting your edits.** cns notes what it wrote at each `FILE` (its size, modification time and inode, taken from the temporary file just before the rename) in `inject/` in the configuration directory. An existing `FILE` is replaced only when the note matches it: a file inject did not write, or one that changed since, stops the run with the reason and nothing written. `--force` replaces it all the same. A run that was killed between the rename and the note leaves a file the next run does not know as its own; that run then needs `--force`. A write to `FILE` in the moment between cns's last look and its rename is replaced, and an edit that keeps a file's size within one tick of its clock is not seen.
+
+#### Importing an env file: `cns secret import`
+
+```console
+$ cns secret import .env --only 'AWS_*'
+Set AWS_ACCESS_KEY_ID
+Set AWS_SECRET_ACCESS_KEY
+Set AWS_REGION
+Set 3 secrets on home, readable by every member of home, now and later. .env was not changed.
+```
+
+Each variable of the file becomes a secret of its name, set as `cns secret set` sets one: in the mesh `--mesh` names, or the only one this device is in, for every member or with `--device` for one, and readable on members once this device's daemon passes them on. The file is read by the same parser as `--env-file`, so nothing in it runs, and a variable given twice is set to its last value. `--only` and `--exclude` take names or patterns with `*` and `?`, separated by commas or given again. It prints names and a count, never a value, and does not change the file. A variable that `cns secret set` would refuse (a name that is not a secret's name, an empty value, a value over 16 KiB, or a name another member set) is named on stderr and left out, the others are set, and `cns` exits with status 1.
 
 ## Multiple peers
 
