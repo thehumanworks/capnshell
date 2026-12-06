@@ -26,7 +26,7 @@ async function file(dir: string, name: string, when: string, content = "x") {
 }
 
 test("find_files searches every device linked to the daemon, and every one paired, at once, and names each it could not search with what to run", { skip: process.platform === "win32", timeout: 180000 }, async (t) => {
-  const devices = await testDevices(t, "cns-mcp-find-");
+  const devices = await testDevices(t, "cns-mcp-find-", { config: ".cns" });
   const [laptop, studio, nas, phone, gone] = await Promise.all(["laptop", "studio", "nas", "phone", "gone"].map((name) => devices.device(name)));
   for (const device of [laptop, studio, nas, phone, gone]) await devices.up(device!);
   // studio, nas and gone let laptop use their files; phone lets it use its shell and not its files.

@@ -30,7 +30,7 @@ test("through the gateway, copy_files copies between devices approved for the co
   const relay = startRelay({ bind: "127.0.0.1", port: relayPort });
   t.after(() => relay.stop());
   const RELAY = `ws://127.0.0.1:${relayPort}`;
-  const devices = await testDevices(t, "cns-gateway-copy-");
+  const devices = await testDevices(t, "cns-gateway-copy-", { config: ".cns" });
   const { object } = await gatewayObject({ env: { RELAY } });
   // Two devices, each paired with the gateway alone and granting it files: neither is paired with the other.
   const pair = async (name: string): Promise<TestDevice> => {

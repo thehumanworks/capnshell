@@ -35,7 +35,8 @@ async function until(check: () => boolean | Promise<boolean>, label: string, ms 
  * once that many bytes crossed, refusing new ones for two seconds.
  */
 async function sleepingStudio(t: test.TestContext, prefix: string) {
-  const devices = await testDevices(t, prefix);
+  // Each device keeps its configuration in ~/.cns, which the files grant does not reach, and its files beside it.
+  const devices = await testDevices(t, prefix, { config: ".cns" });
   const bin = path.join(devices.root, "nas-bin");
   await mkdir(bin);
   await writeFile(path.join(bin, "cns"), "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/woke\"\n");
@@ -73,7 +74,7 @@ async function sleepingStudio(t: test.TestContext, prefix: string) {
   await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
   t.after(() => { for (const one of carried) one.destroy(); proxy.close(); });
   const save = (on: TestDevice, other: TestDevice, record: { addresses?: string[]; incoming?: Permission[]; outgoing?: Permission[]; lan?: LanCard[] }) => {
-    process.env.CNS_CONFIG_DIR = on.dir;
+    process.env.CNS_CONFIG_DIR = on.config;
     try {
       savePairedPeer(other.name, {
         publicKey: keys.get(other)!, addresses: record.addresses ?? [], pairedAt: new Date().toISOString(),

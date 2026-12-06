@@ -45,8 +45,10 @@ test("two devices pair, run commands within their grants, and refuse everyone el
   t.after(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); await rm(root, { recursive: true, force: true }); });
   const device = async (name: string) => {
     const dir = path.join(root, name);
-    await mkdir(dir, { mode: 0o700 });
-    return { env: { CNS_CONFIG_DIR: dir, HOME: dir }, state: path.join(dir, "daemon.json"), dir };
+    // Its configuration in ~/.cns, which the files grant does not reach, and its files beside it.
+    const config = path.join(dir, ".cns");
+    await mkdir(config, { mode: 0o700, recursive: true });
+    return { env: { CNS_CONFIG_DIR: config, HOME: dir }, state: path.join(dir, "daemon.json"), dir, config };
   };
   const studio = await device("studio");
   const laptop = await device("laptop");
@@ -113,8 +115,8 @@ test("two devices pair, run commands within their grants, and refuse everyone el
   assert.equal((await cli(stranger, ["peer", "list"])).stdout, "", "a refused pairing saves nothing");
 
   // One unreadable file in the peers directory does not stop the paired devices from working.
-  await writeFile(path.join(studio.dir, "peers", ".DS_Store"), "x", { mode: 0o600 });
-  await writeFile(path.join(studio.dir, "peers", "junk"), "{ not json", { mode: 0o600 });
+  await writeFile(path.join(studio.config, "peers", ".DS_Store"), "x", { mode: 0o600 });
+  await writeFile(path.join(studio.config, "peers", "junk"), "{ not json", { mode: 0o600 });
 
   // Commands name the paired device and run within its grants.
   const run = await cli(laptop, ["run", "studio", "--", "printf ok; printf err >&2; exit 3"]);
@@ -140,9 +142,9 @@ test("two devices pair, run commands within their grants, and refuse everyone el
   ]);
   assert.ok(audited.every((entry) => entry.peer === "laptop" && entry.fingerprint === laptopIdentity.fingerprint));
   // Each command also got a line as it started, which cns audit leaves out once it ended.
-  const lines = (await readFile(path.join(studio.dir, "audit.log"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  const lines = (await readFile(path.join(studio.config, "audit.log"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(lines.filter((line) => line.phase === "start" && line.action === "run").length, 3);
-  assert.equal((await stat(path.join(studio.dir, "audit.log"))).mode & 0o777, 0o600);
+  assert.equal((await stat(path.join(studio.config, "audit.log"))).mode & 0o777, 0o600);
   assert.match((await cli(studio, ["audit"])).stdout, /^STARTED \(UTC\) +PEER +ACTION +RESULT +TARGET\n.+ laptop +session\.(kill|end) /);
 
   // Both sides list the pairing; laptop has no daemon of its own, so studio sees it offline between commands.
@@ -194,7 +196,7 @@ test("two devices pair, run commands within their grants, and refuse everyone el
 
   // A device granted only files cannot run commands, and the refusal has its own exit status.
   // Its first attempt names an alias it already uses, so it stops before connecting and the invite stays open.
-  process.env.CNS_CONFIG_DIR = reader.dir;
+  process.env.CNS_CONFIG_DIR = reader.config;
   try { savePairedPeer("studio", { publicKey: generateIdentity().publicKey, addresses: [], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: [] } }); }
   finally { delete process.env.CNS_CONFIG_DIR; }
   const readerInvite = await startInvite(["--name", "reader", "--grant", "all"]);
@@ -288,7 +290,7 @@ test("two devices pair, run commands within their grants, and refuse everyone el
   assert.match((await askedInvite.finished()).stdout, /Paired with asked \([a-z2-7-]+\)\. It may use this machine's: shell, files, sessions\. This machine may use its: shell, files, sessions\./);
 
   // A device studio never paired with is refused before anything is exported, and a URL is no target.
-  process.env.CNS_CONFIG_DIR = stranger.dir;
+  process.env.CNS_CONFIG_DIR = stranger.config;
   try { savePairedPeer("studio", { publicKey: studioIdentity.publicKey, addresses: [`ws://127.0.0.1:${port}`], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: ["shell"] } }); }
   finally { delete process.env.CNS_CONFIG_DIR; }
   const unpaired = await cli(stranger, ["run", "studio", "--", "printf x"]);
@@ -354,7 +356,7 @@ test("two devices pair, run commands within their grants, and refuse everyone el
   // Settled at once into a value, so its rejection is never unhandled while the revocation runs.
   const running = viaLink("sleep 20; printf finished").then((result) => result.stdout, (error: unknown) => error);
   await new Promise((resolve) => setTimeout(resolve, 500));
-  await rename(path.join(studio.dir, "peers", "laptop"), path.join(studio.dir, "peers", "work"));
+  await rename(path.join(studio.config, "peers", "laptop"), path.join(studio.config, "peers", "work"));
   const started_ = Date.now();
   assert.equal((await cli(studio, ["peer", "revoke", "work", "shell", "--state", studio.state])).code, 0);
   const outcome = await running;
@@ -368,7 +370,7 @@ test("two devices pair, run commands within their grants, and refuse everyone el
   assert.deepEqual(await studioLinkIds(), before, "widening a grant keeps the link");
 
   // A changed identity behind a saved address is never accepted.
-  const file = path.join(laptop.dir, "peers", "studio");
+  const file = path.join(laptop.config, "peers", "studio");
   const saved = JSON.parse(await readFile(file, "utf8"));
   await writeFile(file, JSON.stringify({ ...saved, publicKey: generateIdentity().publicKey }));
   const changed = await cli(laptop, ["run", "studio", "--", "printf x"]);

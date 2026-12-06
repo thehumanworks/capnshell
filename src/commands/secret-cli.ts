@@ -11,6 +11,8 @@ import { programEnv } from "../program-env.js";
 import { heldSecrets, keepSecret, MAX_SECRETS, MAX_VALUE_BYTES, sealSecret, secretNamePattern, type HeldSecret } from "../secrets.js";
 import { storedAtRest } from "../secrets-at-rest.js";
 import type { SecretsHere } from "../granted-shell.js";
+import { noCoreDumps } from "../no-core.js";
+import { recordedReadAsync, type ReadRecorder } from "../secret-reads.js";
 import { secureReady } from "../secure.js";
 import type { Patterns } from "../conceal.js";
 import { pipeConcealed, secretsOf, tooShort, variablePatterns } from "../concealed-output.js";
@@ -141,17 +143,23 @@ export type ReadPurpose = "get" | "run" | "remote-run" | "tool" | "inject" | "se
 /**
  * The value of a secret found, which exactly one member must have set. Every read of a value
  * on this device passes here, and says what it is for. `scope` is the --device part of the
- * command that removes a doubled secret, for the message. Once `cns secret protect` has begun,
- * the daemon opens it (openHeld), so this waits for it, and fails while secrets are locked.
+ * command that removes a doubled secret, for the message. The read is in the audit log before
+ * the value is opened, or it fails (secret-reads.ts), and this process, with what it starts,
+ * makes no core dumps from then on (no-core.ts). Once `cns secret protect` has begun, the daemon
+ * opens it (openHeld): the entry is written here, by the process that asks, before the daemon is
+ * asked, and the read fails while secrets are locked.
  */
-export async function openFound(identity: Identity, found: Found, read: { purpose: ReadPurpose; scope?: string }): Promise<Uint8Array> {
+export async function openFound(identity: Identity, found: Found, read: { purpose: ReadPurpose; scope?: string }, recorder?: ReadRecorder): Promise<Uint8Array> {
   const { state, name, copies } = found;
   const scope = read.scope ?? "";
-  if (copies.length > 1) {
-    const owners = copies.map(({ record }) => nameOf(state, record.owner, identity.publicKey)).join(" and ");
-    throw new Error(`${name} in ${state.name} was set by both ${owners}. Remove one: on that device, run cns secret rm ${state.name} ${name}${scope}.`);
-  }
-  return await openHeld(identity, copies[0]!, read.purpose);
+  noCoreDumps();
+  return await recordedReadAsync({ purpose: read.purpose, mesh: state.name, name }, async () => {
+    if (copies.length > 1) {
+      const owners = copies.map(({ record }) => nameOf(state, record.owner, identity.publicKey)).join(" and ");
+      throw new Error(`${name} in ${state.name} was set by both ${owners}. Remove one: on that device, run cns secret rm ${state.name} ${name}${scope}.`);
+    }
+    return await openHeld(identity, copies[0]!, read.purpose);
+  }, recorder);
 }
 
 /** A secret's value as an environment variable holds it: text, without the NUL byte no variable can hold. */
@@ -455,6 +463,8 @@ export async function runWithSecrets(command: string, options: { only?: string[]
   // The values the command was given are concealed in what it prints, unless --no-mask (ADR 0027).
   const { patterns, short } = options.noMask ? { patterns: undefined, short: [] } : variablePatterns(given);
   process.stderr.write(tooShort(short));
+  // The command inherits this process's core size limit, 0 since the first value was read.
+  noCoreDumps();
   return await runLocal(command, env, patterns);
 }
 
