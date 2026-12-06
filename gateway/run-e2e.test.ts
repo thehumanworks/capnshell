@@ -92,8 +92,9 @@ test("through the gateway, run_command on several peers runs only on the devices
   assert.ok(Date.now() - sent < 15000, `${Date.now() - sent} ms`);
   assert.deepEqual(stopped.results.map((result) => [result.peer, result.stdout]), [["alpha", "alpha\n"]]);
   assert.equal(stopped.notes.length, 1);
-  assert.equal(stopped.notes[0], "beta: failed: the command did not end within 8000 ms, its timeoutMs and 5 seconds more, " +
-    "perhaps because a process it started in the background kept its output open. Redirect that process's output to a file, or start it with start_session.");
+  assert.equal(stopped.notes[0], "beta: failed: the command did not end within 8000 ms, its timeoutMs and 5 seconds more. " +
+    "Either beta stopped answering, or a process the command started in the background kept its output open: " +
+    "then redirect that process's output to a file, or start it with start_session.");
 
   // A device whose daemon stopped is named, with what it takes to reach it, and the others run.
   await stopDaemon(beta.state);

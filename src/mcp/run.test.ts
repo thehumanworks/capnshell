@@ -111,7 +111,7 @@ test("run_command with peers runs the command on each device at once, and names 
   assert.equal(text(both), "Pass peer for one peer, or peers for several, not both.");
 
   // nas's daemon stops answering mid-command: studio's result comes, and nas is given up on soon after its timeoutMs, not when its link times out.
-  // As nas was reached, the note says the command did not end, as when a process it left in the background keeps its output open.
+  // As nas was reached, the note says the command did not end: nas stopped answering, or a process left in the background keeps its output open.
   const marker = path.join(nas!.dir, "started-stopped");
   const daemon = (JSON.parse(readFileSync(nas!.state, "utf8")) as { pid: number }).pid;
   t.after(() => { try { process.kill(daemon, "SIGCONT"); } catch { /* Gone. */ } });
@@ -123,8 +123,9 @@ test("run_command with peers runs the command on each device at once, and names 
   process.kill(daemon, "SIGCONT");
   assert.ok(Date.now() - sent < 15000, `${Date.now() - sent} ms`);
   assert.deepEqual(stopped.results.map((result) => [result.peer, result.stdout]), [["studio", "studio\n"]]);
-  assert.deepEqual(stopped.notes, ["nas: failed: the command did not end within 8000 ms, its timeoutMs and 5 seconds more, " +
-    "perhaps because a process it started in the background kept its output open. Redirect that process's output to a file, or start it with start_session."]);
+  assert.deepEqual(stopped.notes, ["nas: failed: the command did not end within 8000 ms, its timeoutMs and 5 seconds more. " +
+    "Either nas stopped answering, or a process the command started in the background kept its output open: " +
+    "then redirect that process's output to a file, or start it with start_session."]);
 });
 
 test("run_command with peers shares the output among the peers it ran on, names a peer too old for the call, and sends env only to peers named", async (t) => {

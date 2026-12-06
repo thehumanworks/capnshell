@@ -196,7 +196,8 @@ function keep(text: string): { text: string; length: number } {
   // A character more at each end, for clip()'s test for half a surrogate pair.
   const head = Math.floor(MAX_RESULT_CHARS / 5) + 1;
   const tail = MAX_RESULT_CHARS - head + 2;
-  return { text: text.length <= head + tail ? text : text.slice(0, head) + text.slice(-tail), length: text.length };
+  // Joined into a copy of their own: slices, and a + of them, would point into the whole text and keep it all held.
+  return { text: text.length <= head + tail ? text : [text.slice(0, head), text.slice(-tail)].join(""), length: text.length };
 }
 
 function toScreen(screen: PtyScreen): Screen {
@@ -930,9 +931,10 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
               return id;
             })());
           } catch (error) { return failure(name, error, "unreachable") as Failed; }
-          // A peer it reached whose command has not ended soon after timeoutMs, as one that a process it left running keeps waiting.
-          const late = `the command did not end within ${timeoutMs + RUN_GRACE_MS} ms, its timeoutMs and ${RUN_GRACE_MS / 1000} seconds more, ` +
-            "perhaps because a process it started in the background kept its output open. Redirect that process's output to a file, or start it with start_session.";
+          // A peer it reached whose command has not ended soon after timeoutMs: it stopped answering, or a process the command left running keeps it waiting.
+          const late = `the command did not end within ${timeoutMs + RUN_GRACE_MS} ms, its timeoutMs and ${RUN_GRACE_MS / 1000} seconds more. ` +
+            `Either ${name} stopped answering, or a process the command started in the background kept its output open: ` +
+            "then redirect that process's output to a file, or start it with start_session.";
           try {
             const answer = link.controller.run(peerId, args.command, options);
             // With timeoutMs 0 the call waits as long as the peer's link answers, which gives up on one that stops within 45 seconds.
