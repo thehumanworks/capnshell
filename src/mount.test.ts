@@ -5,10 +5,10 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, 
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { finderAgent, localShell, mountStore, moveCommand, removeCommand, runLine, type MountFiles } from "./mount.js";
+import { devicesStore, finderAgent, localShell, mountStore, moveCommand, removeCommand, runLine, type DeviceFolder, type MountFiles } from "./mount.js";
 import { FEATURES, ShellApi } from "./shell.js";
 import { CNS_VERSION } from "./version.js";
-import { davHandler } from "./webdav.js";
+import { davHandler, DavError, type Store } from "./webdav.js";
 
 const FINDER = { "User-Agent": "WebDAVFS/3.0.0 (03008000) Darwin/23.6.0 (arm64)" };
 
@@ -220,6 +220,85 @@ test("Finder's ._ and .DS_Store files stay in memory; other clients' files of th
   assert.equal((await ask("GET", "/._own", FINDER)).status, 404);
   assert.equal(finderAgent("WebDAVLib/1.3"), true);
   assert.equal(finderAgent("gvfs/1.50.2"), false);
+});
+
+test("a drive of several devices: a folder for each that has a link, a top level that stays as it is, a move between two devices refused and a copy made", async (t) => {
+  const said: string[] = [];
+  /** A device's drive over a folder here, as in drive(). */
+  const device = async (name: string) => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), `cns-${name}-`)));
+    const api = new ShellApi();
+    t.after(async () => { api[Symbol.dispose](); await rm(dir, { recursive: true, force: true }); });
+    const stores = mountStore({ device: name, root: dir, platform: process.platform, use: async (call) => await call(api as unknown as MountFiles, { features: FEATURES, version: CNS_VERSION }), say: (line) => said.push(line) });
+    return { at: (...parts: string[]) => path.join(dir, ...parts), folder: { since: 0, view: stores } as DeviceFolder };
+  };
+  const [studio, nas] = [await device("studio"), await device("nas")];
+  await writeFile(studio.at("a.txt"), "studio's");
+  await mkdir(studio.at("sub"));
+  // One that is slow to answer: what is asked of it waits until `answer` is called.
+  const answer = Promise.withResolvers<void>();
+  const slow = { stat: async () => { await answer.promise; return { name: "", folder: true, size: 0, mtimeMs: 0 }; } } as unknown as Store;
+  const folders = new Map<string, DeviceFolder>([
+    ["studio", studio.folder], ["nas", nas.folder], ["slow", { since: 0, view: () => slow }],
+    ["pi", { since: undefined, view: () => { throw new DavError(503, "pi's folder is left out until it can be reached", { "Retry-After": "5" }); } }],
+    ["box", { since: undefined, view: () => { throw new DavError(403, "box's folder is left out: box does not let this device use its files."); } }],
+  ]);
+  const stores = devicesStore(() => folders);
+  const handle = davHandler({ store: (request) => stores(finderAgent(request.headers.get("User-Agent"))), password: "pw", port: 4918, say: (line) => said.push(line), lanes: true });
+  const ask = (method: string, uri: string, headers: Record<string, string> = {}, body?: string) =>
+    handle(new Request(`http://127.0.0.1:4918${uri}`, { method, body, headers: { Host: "127.0.0.1:4918", Authorization: `Basic ${btoa("cns:pw")}`, ...headers } }));
+  const hrefs = async (uri: string) => {
+    const listed = await ask("PROPFIND", uri, { Depth: "1" });
+    assert.equal(listed.status, 207, uri);
+    return [...(await listed.text()).matchAll(/<D:href>([^<]*)<\/D:href>/g)].map((match) => decodeURIComponent(match[1]!)).sort();
+  };
+
+  // More requests than are served at once wait on the slow device; they hold up no other folder, nor the top level.
+  const waiting = Array.from({ length: 10 }, () => ask("PROPFIND", "/slow/", { Depth: "0" }));
+  assert.deepEqual(await hrefs("/"), ["/", "/nas/", "/slow/", "/studio/"]);
+  assert.deepEqual(await hrefs("/studio/"), ["/studio/", "/studio/a.txt", "/studio/sub/"]);
+  answer.resolve();
+  for (const each of await Promise.all(waiting)) assert.equal(each.status, 207);
+  folders.delete("slow");
+
+  // A device without a link is not listed, and says why, at once.
+  const away = await ask("PROPFIND", "/pi/", { Depth: "1" });
+  assert.deepEqual([away.status, away.headers.get("Retry-After"), await away.text()], [503, "5", "pi's folder is left out until it can be reached\n"]);
+  const refused = await ask("GET", "/box/notes.txt");
+  assert.deepEqual([refused.status, await refused.text()], [403, "box's folder is left out: box does not let this device use its files.\n"]);
+  assert.equal((await ask("GET", "/nobody/x.txt")).status, 404);
+  assert.equal((await ask("PUT", "/nobody/x.txt", {}, "x")).status, 409);
+
+  // Each device's folder is its own drive.
+  assert.equal(await (await ask("GET", "/studio/a.txt")).text(), "studio's");
+  assert.equal((await ask("PUT", "/nas/b.txt", {}, "nas's")).status, 201);
+  assert.equal(await readFile(nas.at("b.txt"), "utf8"), "nas's");
+  assert.equal((await ask("PUT", "/studio/.DS_Store", FINDER, "view")).status, 201);
+  assert.deepEqual((await readdir(studio.at())).sort(), ["a.txt", "sub"]);
+
+  // The top level: nothing saved or made there, Finder's files neither; no device's folder renamed or deleted.
+  const lock = `<?xml version="1.0"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`;
+  for (const [method, uri, headers, body] of [["PUT", "/x.txt", {}], ["PUT", "/.DS_Store", FINDER], ["MKCOL", "/new", {}], ["MKCOL", "/studio", {}], ["DELETE", "/studio", {}], ["DELETE", "/", {}], ["LOCK", "/x.txt", {}, lock]] as const) {
+    assert.equal((await ask(method, uri, headers, body)).status, 403, `${method} ${uri}`);
+  }
+  const move = (from: string, to: string) => ask("MOVE", from, { Destination: `http://127.0.0.1:4918${to}` });
+  for (const [from, to] of [["/studio", "/renamed"], ["/studio/a.txt", "/a.txt"], ["/studio/a.txt", "/nas"]]) assert.equal((await move(from!, to!)).status, 403, `${from} to ${to}`);
+  assert.match(await (await ask("PUT", "/x.txt", {}, "x")).text(), /the drive's top level is a folder for each device, which stays as it is/);
+
+  // Between two devices a move is refused, so nothing is half moved, and a copy is made; within one, a move is a move.
+  const across = await move("/studio/a.txt", "/nas/a.txt");
+  assert.equal(across.status, 502);
+  assert.match(await across.text(), /copy a\.txt to nas, which the drive does, then delete it on studio/);
+  assert.deepEqual([(await readdir(studio.at())).sort(), (await readdir(nas.at())).sort()], [["a.txt", "sub"], ["b.txt"]]);
+  assert.equal((await ask("COPY", "/studio/a.txt", { Destination: "http://127.0.0.1:4918/nas/a.txt" })).status, 201);
+  assert.equal(await readFile(nas.at("a.txt"), "utf8"), "studio's");
+  assert.equal((await move("/studio/a.txt", "/studio/sub/a.txt")).status, 201);
+  assert.equal(await readFile(studio.at("sub", "a.txt"), "utf8"), "studio's");
+
+  // A device that leaves the drive is no longer there.
+  folders.delete("nas");
+  assert.deepEqual(await hrefs("/"), ["/", "/studio/"]);
+  assert.equal((await ask("GET", "/nas/b.txt")).status, 404);
 });
 
 test("on a device that tells cases apart, a move to another case of a name is a move over that file", { skip: process.platform !== "linux" }, async (t) => {
