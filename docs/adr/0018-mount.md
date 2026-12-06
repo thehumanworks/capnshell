@@ -241,8 +241,9 @@ asked for many devices to feel like one (2026-12-06).
   there, and no device's folder renamed or deleted. Finder's `.DS_Store` there is refused too.
 - **A move between two devices is 502**, RFC 4918's answer for a move to another server, so nothing
   is ever half moved: without a delete call (ADR 0017) a move would be a copy that leaves the
-  source. A COPY between devices is made: read from one, saved whole on the other through its
-  partial copy, as any COPY.
+  source. The refusal has the `cns run` line that deletes the source, as a refused DELETE has. A
+  COPY between devices is made: read from one, saved whole on the other through its partial copy,
+  as any COPY.
 - **Not done here:** Finder, Explorer, GNOME Files and Dolphin by hand. macOS apps that save
   through a `.TemporaryItems` folder at the volume's root cannot make one there. A device named as
   a Windows device name (`con`, `nul`, `aux`) is listed but Explorer cannot open its folder.

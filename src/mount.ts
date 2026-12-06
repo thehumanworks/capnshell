@@ -106,11 +106,17 @@ export function runLine(device: string, platform: string, command: (quote: Quote
   return `cns run ${device} -- ${word(line, here === "PowerShell" ? "PowerShell" : "Bash")}`;
 }
 
+/** A device's drive (mountStore), which also says how to delete a file there, as it does not. */
+export interface MountView extends Store {
+  /** How to delete what `names` name: `To delete it, run: LINE` (as a refused DELETE says it). */
+  deleting(names: string[]): Promise<string>;
+}
+
 /**
  * The drive over a paired device's folder `root`, through `use`: as Finder sees it, with its own
  * files in memory, or as any other client, which sees and writes the device's own.
  */
-export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS }: MountOptions): (finder: boolean) => Store {
+export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS }: MountOptions): (finder: boolean) => MountView {
   const paths = platform === "win32" ? path.win32 : path.posix;
   const at = (names: string[]) => names.length ? paths.join(root, ...names) : root;
   const key = (names: string[]) => names.join("/");
@@ -214,6 +220,10 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
     if (!found) throw new DavError(404, `There is nothing at ${at(names)} on ${device}.`);
     return found;
   };
+  // ADR 0017 has not decided how a paired device's files are removed (its removeFile). Until it
+  // has, a delete is refused with the command that does it with the shell grant; a device that
+  // lists removeFile would then get it here, by root and name, as moveFile is.
+  const deleting = async (names: string[]) => instead("delete it", removeCommand(platform, at(names), (await existing(names)).kind === "directory"));
   const folder = async (names: string[]) => {
     if ((await find(names))?.kind !== "directory") throw new DavError(409, `There is no folder ${at(names)} on ${device} to hold it.`);
   };
@@ -309,7 +319,7 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
   // One save per name, in any case, at a time: the next waits for it, so the last to end wins, whole.
   const saving = new Map<string, Promise<unknown>>();
 
-  const view = (finder: boolean): Store => {
+  const view = (finder: boolean): MountView => {
     const finders = (names: string[]) => finder && names.length > 0 && finderName(names.at(-1)!, folds);
     return {
       async stat(names, fresh) {
@@ -458,14 +468,15 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
           return;
         }
         if (!names.length) throw new DavError(403, "The drive's root stays.");
-        const found = await existing(names);
-        // ADR 0017 has not decided how a paired device's files are removed (its removeFile). Until it
-        // has, a delete is refused with the command that does it with the shell grant; a device that
-        // lists removeFile would then get it here, by root and name, as moveFile is.
-        const recursive = found.kind === "directory";
-        const why = `did not delete ${at(names)} on ${device}: cns mount does not delete files yet. ${instead("delete it", removeCommand(platform, at(names), recursive))}`;
+        const why = `did not delete ${at(names)} on ${device}: cns mount does not delete files yet. ${await deleting(names)}`;
         say(why);
         throw new DavError(403, why);
+      },
+      async deleting(names) {
+        checked(names);
+        // Finder's own are in memory here, not on the device, whose own may have the same name.
+        if (finders(names)) { finderFile(names); return "The drive deletes this one, as Finder's own files are in its memory."; }
+        return await deleting(names);
       },
       async touch(names, mtimeMs) {
         checked(names);
@@ -485,7 +496,7 @@ export interface DeviceFolder {
   /** When its link came up, while it has one: the drive's top level lists only such folders. */
   readonly since: number | undefined;
   /** Its folder as Finder or another client sees it (mountStore); throws a DavError that says why when it cannot be used now. */
-  view(finder: boolean): Store;
+  view(finder: boolean): MountView;
 }
 
 /**
@@ -549,8 +560,8 @@ export function devicesStore(folders: () => ReadonlyMap<string, DeviceFolder>): 
       },
       async move(from, to, overwrite) {
         if (from.length < 2 || to.length < 2) throw top(`/${from.join("/")} is not moved`);
-        if (from[0] !== to[0]) throw new DavError(502, `cns mount moves files within one device's folder, so nothing is half moved: copy ${from.at(-1)} to ${to[0]}, which the drive does, then delete it on ${from[0]}.`);
         const { store, rest } = within(from);
+        if (from[0] !== to[0]) throw new DavError(502, `cns mount moves files within one device's folder, so nothing is half moved: copy ${from.at(-1)} to ${to[0]}, which the drive does, then delete the original. ${await store.deleting(rest)}`);
         return await store.move(rest, to.slice(1), overwrite);
       },
       async remove(names) {

@@ -442,10 +442,10 @@ test("--all: a folder for each paired device that grants files; one that cannot 
   assert.equal((await move("/studio/a.txt", "/a.txt")).status, 403);
   assert.deepEqual(await listing(dav, "/"), ["/", "/nas/", "/studio/"]);
 
-  // Between two devices a move is refused, and nothing moves; a copy is made, and saved whole.
+  // Between two devices a move is refused, with the line that deletes the original, and nothing moves; a copy is made, and saved whole.
   before = child.stderr.length;
   assert.equal((await move("/studio/a.txt", "/nas/a.txt")).status, 502);
-  await child.waitFor("MOVE /studio/a.txt: cns mount moves files within one device's folder, so nothing is half moved: copy a.txt to nas, which the drive does, then delete it on studio.\n", before);
+  await child.waitFor(`MOVE /studio/a.txt: cns mount moves files within one device's folder, so nothing is half moved: copy a.txt to nas, which the drive does, then delete the original. To delete it, run: ${hint((quote) => `rm -- ${quote(path.join(studio.dir, "a.txt"))}`)}\n`, before);
   assert.deepEqual((await readdir(nas.dir)).filter((name) => name.includes("a.txt")), []);
   assert.equal((await dav("COPY", "/studio/a.txt", { headers: { Destination: `http://127.0.0.1:${port}/nas/a.txt` } })).status, 201);
   assert.deepEqual([await readFile(path.join(studio.dir, "a.txt"), "utf8"), await readFile(path.join(nas.dir, "a.txt"), "utf8")], ["studio's", "studio's"]);

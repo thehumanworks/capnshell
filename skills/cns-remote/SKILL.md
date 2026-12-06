@@ -166,7 +166,7 @@ cns mount studio:~/projects nas              # one drive: /studio/ is ~/projects
   reached. A device that cannot be reached or refuses is left out, with a line that says why and
   what to run, and joins once it answers; the mount goes on. Nothing can be saved at the top
   level, and a move between two devices' folders is refused (502): copy, then delete on the
-  first device.
+  first device with the `cns run` line the refusal prints.
 
 - Run it as a background process and wait for its stderr line `cns: serving studio:PATH via
   ...`. stdout has the drive's URL, a password made for this mount, and how to mount it on

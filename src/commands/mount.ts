@@ -4,7 +4,7 @@ import { openDeviceLink, type DeviceLink } from "../device-link.js";
 import { errorMessage } from "../errors.js";
 import type { FileStat } from "../files.js";
 import { ensureIdentity, type Identity } from "../identity.js";
-import { devicesStore, finderAgent, mountStore, type DeviceFolder, type MountFiles, type Use } from "../mount.js";
+import { devicesStore, finderAgent, mountStore, type DeviceFolder, type MountFiles, type MountView, type Use } from "../mount.js";
 import { splitRemote } from "../options.js";
 import { reachablePeers, resolvePeer } from "../peers.js";
 import { secureReady } from "../secure.js";
@@ -72,7 +72,7 @@ function linkFolder(name: string, publicKey: string, path: string, { identity, a
   let current: Linked | undefined;
   let since: number | undefined;
   let root: string | undefined;
-  let store: ((finder: boolean) => Store) | undefined;
+  let store: ((finder: boolean) => MountView) | undefined;
   /** Without `alone`: what was said of the last failure, while there is no link, and whether it was a refusal. */
   let away: string | undefined;
   let refused = false;

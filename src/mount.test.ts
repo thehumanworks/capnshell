@@ -5,10 +5,10 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, 
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { devicesStore, finderAgent, localShell, mountStore, moveCommand, removeCommand, runLine, type DeviceFolder, type MountFiles } from "./mount.js";
+import { devicesStore, finderAgent, localShell, mountStore, moveCommand, removeCommand, runLine, type DeviceFolder, type MountFiles, type MountView } from "./mount.js";
 import { FEATURES, ShellApi } from "./shell.js";
 import { CNS_VERSION } from "./version.js";
-import { davHandler, DavError, type Store } from "./webdav.js";
+import { davHandler, DavError } from "./webdav.js";
 
 const FINDER = { "User-Agent": "WebDAVFS/3.0.0 (03008000) Darwin/23.6.0 (arm64)" };
 
@@ -237,7 +237,7 @@ test("a drive of several devices: a folder for each that has a link, a top level
   await mkdir(studio.at("sub"));
   // One that is slow to answer: what is asked of it waits until `answer` is called.
   const answer = Promise.withResolvers<void>();
-  const slow = { stat: async () => { await answer.promise; return { name: "", folder: true, size: 0, mtimeMs: 0 }; } } as unknown as Store;
+  const slow = { stat: async () => { await answer.promise; return { name: "", folder: true, size: 0, mtimeMs: 0 }; } } as unknown as MountView;
   const folders = new Map<string, DeviceFolder>([
     ["studio", studio.folder], ["nas", nas.folder], ["slow", { since: 0, view: () => slow }],
     ["pi", { since: undefined, view: () => { throw new DavError(503, "pi's folder is left out until it can be reached", { "Retry-After": "5" }); } }],
@@ -285,10 +285,12 @@ test("a drive of several devices: a folder for each that has a link, a top level
   for (const [from, to] of [["/studio", "/renamed"], ["/studio/a.txt", "/a.txt"], ["/studio/a.txt", "/nas"]]) assert.equal((await move(from!, to!)).status, 403, `${from} to ${to}`);
   assert.match(await (await ask("PUT", "/x.txt", {}, "x")).text(), /the drive's top level is a folder for each device, which stays as it is/);
 
-  // Between two devices a move is refused, so nothing is half moved, and a copy is made; within one, a move is a move.
+  // Between two devices a move is refused, so nothing is half moved, with the line that deletes the original; a copy is made; within one, a move is a move.
   const across = await move("/studio/a.txt", "/nas/a.txt");
-  assert.equal(across.status, 502);
-  assert.match(await across.text(), /copy a\.txt to nas, which the drive does, then delete it on studio/);
+  assert.deepEqual([across.status, await across.text()], [502, `cns mount moves files within one device's folder, so nothing is half moved: copy a.txt to nas, which the drive does, then delete the original. To delete it, run: ${runLine("studio", process.platform, removeCommand(process.platform, studio.at("a.txt"), false))}\n`]);
+  const finders = await ask("MOVE", "/studio/.DS_Store", { ...FINDER, Destination: "http://127.0.0.1:4918/nas/.DS_Store" });
+  assert.deepEqual([finders.status, (await finders.text()).split(". ").at(-1)], [502, "The drive deletes this one, as Finder's own files are in its memory.\n"]);
+  assert.equal((await move("/studio/gone.txt", "/nas/gone.txt")).status, 404);
   assert.deepEqual([(await readdir(studio.at())).sort(), (await readdir(nas.at())).sort()], [["a.txt", "sub"], ["b.txt"]]);
   assert.equal((await ask("COPY", "/studio/a.txt", { Destination: "http://127.0.0.1:4918/nas/a.txt" })).status, 201);
   assert.equal(await readFile(nas.at("a.txt"), "utf8"), "studio's");
