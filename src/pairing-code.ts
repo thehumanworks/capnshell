@@ -33,25 +33,33 @@ import { WORDS } from "./words.js";
  *   host  -> guest: { t: "invite", tag, nonce, box }    or { t: "wrong", left }
  *
  * The same exchange carries a mesh bot token (mesh-token.ts) from `cns mesh token --code` to
- * `cns mesh join --code`, and a one-off code's ticket (one-off.ts) from `cns serve` to
- * `cns run CODE`. Their hellos say `use: "bot"` or `use: "run"`, so a code typed into the wrong
- * command stops before it costs a try, and each use's CPace channel and sealing key are bound to
- * a protocol name of its own, so an exchange for one use is never valid for another.
+ * `cns mesh join --code`, a one-off code's ticket (one-off.ts) from `cns serve` to
+ * `cns run CODE`, and a secret from `cns secret send` to `cns secret receive` (send-code.ts,
+ * which hosts that one itself). Their hellos say `use: "bot"`, `use: "run"` or `use: "secret"`,
+ * so a code typed into the wrong command leaves before it answers, and each use's CPace channel
+ * and sealing key are bound to a protocol name of its own, so an exchange for one use is never
+ * valid for another.
  */
 
 export const CODE_WORDS = 3;
 /** Wrong codes a host takes before the code stops working. */
 export const MAX_WRONG_CODES = 3;
 /** How often a host pings the relay, so the room's connection stays up while it waits. */
-const ROOM_PING_MS = 25_000;
+export const ROOM_PING_MS = 25_000;
 
-/** What a code carries: a pairing invite, a mesh bot token, or a one-off code's ticket. */
-export type CodeUse = "invite" | "bot" | "run";
-const USES = {
+/** What a code carries: a pairing invite, a mesh bot token, a one-off code's ticket, or a secret. */
+export type CodeUse = "invite" | "bot" | "run" | "secret";
+/** The uses whose code carries a text that starts with a prefix of its own. */
+type TextUse = Exclude<CodeUse, "secret">;
+const TEXTS = {
   invite: { protocol: "cns-pairing-code-1", prefix: INVITE_PREFIX, what: "an invite", command: "cns pair" },
   bot: { protocol: "cns-bot-code-1", prefix: BOT_TOKEN_PREFIX, what: "a mesh bot token", command: "cns mesh token --code" },
   run: { protocol: "cns-run-code-1", prefix: ONE_OFF_PREFIX, what: "a one-off code", command: "cns serve" },
-} as const satisfies Record<CodeUse, { protocol: string; prefix: string; what: string; command: string }>;
+} as const satisfies Record<TextUse, { protocol: string; prefix: string; what: string; command: string }>;
+const USES = {
+  ...TEXTS,
+  secret: { protocol: "cns-secret-code-1", what: "a secret", command: "cns secret send" },
+} as const satisfies Record<CodeUse, { protocol: string; what: string; command: string }>;
 
 const DSI = Buffer.from("CPaceRistretto255");
 /** SHA-512's input block size, which the generator string pads to. */
@@ -83,6 +91,7 @@ export function parseCode(parts: string | readonly string[], use: CodeUse = "inv
     bot: "A code is a number and three words, such as 42-orbit-canyon-velvet. Type the code that cns mesh token --code shows on the mesh's admin.",
     invite: "A pairing code is a number and three words, such as 42-orbit-canyon-velvet. Type the code cns pair shows on the other device.",
     run: "A one-off code is a number and three words, such as 42-orbit-canyon-velvet. Type the code cns serve shows on the other device.",
+    secret: "A code is a number and three words, such as 42-orbit-canyon-velvet. Type the code cns secret send shows on the other machine.",
   }[use];
   if (!tokens.length || !/^[1-9][0-9]{0,5}$/.test(tokens[0]!)) throw new Error(usage);
   const words = tokens.slice(1);
@@ -147,7 +156,7 @@ export function intermediateKey(sid: Uint8Array, k: Uint8Array, ya: Uint8Array, 
 const EMPTY = new Uint8Array(0);
 
 /** The keys both sides derive from one exchange: tags confirming each side's message (draft section 10.4), and the key the invite is sealed with. */
-function sessionKeys(use: CodeUse, sid: Uint8Array, k: Uint8Array, ya: Uint8Array, yb: Uint8Array) {
+export function sessionKeys(use: CodeUse, sid: Uint8Array, k: Uint8Array, ya: Uint8Array, yb: Uint8Array) {
   const isk = intermediateKey(sid, k, ya, EMPTY, yb, EMPTY);
   const macKey = createHash("sha512").update("CPaceMac").update(sid).update(isk).digest();
   return {
@@ -158,22 +167,23 @@ function sessionKeys(use: CodeUse, sid: Uint8Array, k: Uint8Array, ya: Uint8Arra
 }
 
 /** What both sides bind the exchange to: the protocol of its use, the relay as dialed, and the room. */
-function channelId(use: CodeUse, relay: string, room: number): Buffer {
+export function channelId(use: CodeUse, relay: string, room: number): Buffer {
   return lvCat(Buffer.from(USES[use].protocol), Buffer.from(new URL(roomEndpoint(relay)).host.toLowerCase()), Buffer.from(String(room)));
 }
-const password = (words: readonly string[]) => Buffer.from(words.join("-"));
+/** CPace's password: the code's words. */
+export const codePassword = (words: readonly string[]) => Buffer.from(words.join("-"));
 
-const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+export const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
 const bytesOf = (length?: number) => z.string().regex(/^[A-Za-z0-9_-]+$/).max(MAX_ROOM_MESSAGE_BYTES).transform((value) => new Uint8Array(Buffer.from(value, "base64url")))
   .refine((value) => length === undefined || value.length === length);
 // A pairing hello has no `use`, so cns versions from before bot codes still read it.
-const helloSchema = z.strictObject({ t: z.literal("hello"), v: z.literal(1), sid: bytesOf(16), y: bytesOf(POINT_BYTES), use: z.enum(["bot", "run"]).optional() });
-const replySchema = z.strictObject({ t: z.literal("reply"), y: bytesOf(POINT_BYTES), tag: bytesOf(64) });
+const helloSchema = z.strictObject({ t: z.literal("hello"), v: z.literal(1), sid: bytesOf(16), y: bytesOf(POINT_BYTES), use: z.enum(["bot", "run", "secret"]).optional() });
+export const replySchema = z.strictObject({ t: z.literal("reply"), y: bytesOf(POINT_BYTES), tag: bytesOf(64) });
 const hostAnswerSchema = z.discriminatedUnion("t", [
   z.strictObject({ t: z.literal("invite"), tag: bytesOf(64), nonce: bytesOf(24), box: bytesOf() }),
   z.strictObject({ t: z.literal("wrong"), left: z.int().min(0).max(MAX_WRONG_CODES) }),
 ]);
-const relayToHostSchema = z.discriminatedUnion("t", [
+export const relayToHostSchema = z.discriminatedUnion("t", [
   z.strictObject({ t: z.literal("room"), room: z.int().min(1).max(999_999) }),
   z.strictObject({ t: z.literal("guest") }),
   z.strictObject({ t: z.literal("msg"), m: z.string().max(MAX_ROOM_MESSAGE_BYTES) }),
@@ -181,7 +191,7 @@ const relayToHostSchema = z.discriminatedUnion("t", [
   z.strictObject({ t: z.literal("pong") }),
 ]);
 
-function parseJson<T extends z.ZodType>(schema: T, text: unknown): z.infer<T> | undefined {
+export function parseJson<T extends z.ZodType>(schema: T, text: unknown): z.infer<T> | undefined {
   if (typeof text !== "string" || text.length > MAX_ROOM_MESSAGE_BYTES * 2) return undefined;
   try { const parsed = schema.safeParse(JSON.parse(text)); return parsed.success ? parsed.data : undefined; } catch { return undefined; }
 }
@@ -249,7 +259,7 @@ export interface HostEvents {
  */
 export async function hostCode(relay: string, text: string, events: HostEvents = {}, signal = AbortSignal.timeout(ROOM_GUEST_MS)): Promise<HostedCode> {
   await sodium.ready;
-  const use = (Object.keys(USES) as CodeUse[]).find((candidate) => text.startsWith(USES[candidate].prefix));
+  const use = (Object.keys(TEXTS) as TextUse[]).find((candidate) => text.startsWith(TEXTS[candidate].prefix));
   if (!use) throw new Error("Only a cns1: invite, a cnsbot1: mesh bot token or a cnsrun1: one-off code can be sent with a code.");
   const socket = await openSocket(roomEndpoint(relay), signal);
   const messages = inbox(socket);
@@ -261,7 +271,7 @@ export async function hostCode(relay: string, text: string, events: HostEvents =
   const room = first.room;
   const words = randomWords();
   const ci = channelId(use, relay, room);
-  const prs = password(words);
+  const prs = codePassword(words);
   const stop = new AbortController();
   const ping = setInterval(() => { try { socket.send(JSON.stringify({ t: "ping" })); } catch { /* Closing. */ } }, ROOM_PING_MS);
   const send = (value: unknown) => socket.send(JSON.stringify(value));
@@ -306,9 +316,7 @@ export async function hostCode(relay: string, text: string, events: HostEvents =
         }
         try { events.deliver?.(); }
         catch (error) { endGuest("The other device could not finish the exchange."); throw error; }
-        const nonce = randomBytes(sodium.crypto_secretbox_NONCEBYTES);
-        const box = sodium.crypto_secretbox_easy(Buffer.from(text), nonce, keys.boxKey);
-        send({ t: "send", m: JSON.stringify({ t: "invite", tag: b64(keys.hostTag), nonce: b64(nonce), box: b64(box) }) });
+        send({ t: "send", m: sealedAnswer(keys, Buffer.from(text)) });
         return;
       }
     } finally {
@@ -329,6 +337,13 @@ export async function hostCode(relay: string, text: string, events: HostEvents =
   };
 }
 
+/** The host's answer to the right code: its key confirmation and `plain`, sealed under the exchange's key, as the room message to send. */
+export function sealedAnswer(keys: ReturnType<typeof sessionKeys>, plain: Uint8Array): string {
+  const nonce = randomBytes(sodium.crypto_secretbox_NONCEBYTES);
+  const box = sodium.crypto_secretbox_easy(plain, nonce, keys.boxKey);
+  return JSON.stringify({ t: "invite", tag: b64(keys.hostTag), nonce: b64(nonce), box: b64(box) });
+}
+
 /** Join the room of `code` at `relay` and get the invite it guards. */
 export function inviteForCode(relay: string, code: PairingCode, signal?: AbortSignal): Promise<string> { return textForCode(relay, code, "invite", signal); }
 
@@ -338,7 +353,23 @@ export function botTokenForCode(relay: string, code: PairingCode, signal?: Abort
 /** Join the room of `code` at `relay` and get the one-off code's ticket it guards. */
 export function oneOffForCode(relay: string, code: PairingCode, signal?: AbortSignal): Promise<string> { return textForCode(relay, code, "run", signal); }
 
-async function textForCode(relay: string, code: PairingCode, use: CodeUse, signal = AbortSignal.timeout(ROOM_GUEST_MS + 5_000)): Promise<string> {
+/**
+ * Join the room of `code` at `relay` and take the secret `cns secret send` offers there: `read`
+ * gets the bytes it sealed, and the sender is told it arrived only once `read` returned.
+ */
+export function secretForCode<T>(relay: string, code: PairingCode, read: (opened: Uint8Array) => T, signal?: AbortSignal): Promise<T> {
+  return openForCode(relay, code, "secret", read, signal);
+}
+
+function textForCode(relay: string, code: PairingCode, use: TextUse, signal?: AbortSignal): Promise<string> {
+  return openForCode(relay, code, use, (opened) => {
+    const text = Buffer.from(opened).toString("utf8");
+    if (!text.startsWith(TEXTS[use].prefix)) throw new PairingCodeError("relay", `The other device sent something other than ${TEXTS[use].what}.`);
+    return text;
+  }, signal);
+}
+
+async function openForCode<T>(relay: string, code: PairingCode, use: CodeUse, read: (opened: Uint8Array) => T, signal = AbortSignal.timeout(ROOM_GUEST_MS + 5_000)): Promise<T> {
   await sodium.ready;
   const { command } = USES[use];
   let socket: WebSocket;
@@ -356,7 +387,8 @@ async function textForCode(relay: string, code: PairingCode, use: CodeUse, signa
   try {
     const hello = parseJson(helloSchema, await messages.next(signal).catch(() => undefined));
     if (!hello) return refused();
-    // A code for another command: leave before answering, so it costs no try.
+    // A code for another command: leave before answering. That costs a pairing, bot or one-off
+    // code no try; a secret's sender counts every exchange cut off as one (send-code.ts).
     const shown = hello.use ?? "invite";
     if (shown !== use) {
       const typed = formatCode(code);
@@ -364,11 +396,12 @@ async function textForCode(relay: string, code: PairingCode, use: CodeUse, signa
         invite: `Code ${typed} is a pairing code. Type it with cns pair ${typed} instead.`,
         bot: `Code ${typed} adds a machine to a mesh as a bot. Type it on that machine with cns mesh join --code ${typed} instead.`,
         run: `Code ${typed} runs one command on the device that shows it. Type it with cns run ${typed} -- COMMAND instead.`,
+        secret: `Code ${typed} hands over a secret. Type it with cns secret receive ${typed} instead.`,
       }[shown]);
     }
     const ci = channelId(use, relay, code.room);
     const scalar = sampleScalar();
-    const share = scalarMult(scalar, calculateGenerator(password(code.words), ci, hello.sid));
+    const share = scalarMult(scalar, calculateGenerator(codePassword(code.words), ci, hello.sid));
     const k = scalarMultVfy(scalar, hello.y);
     if (!k) throw new PairingCodeError("relay", "The other device sent an invalid code message.");
     const keys = sessionKeys(use, hello.sid, k, hello.y, share);
@@ -384,9 +417,10 @@ async function textForCode(relay: string, code: PairingCode, use: CodeUse, signa
     let opened: Uint8Array;
     try { opened = sodium.crypto_secretbox_open_easy(answer.box, answer.nonce, keys.boxKey); }
     catch { throw new PairingCodeError("wrong", `What the other device sent did not open with this code. Run ${command} there for a new code.`); }
-    const text = Buffer.from(opened).toString("utf8");
-    if (!text.startsWith(USES[use].prefix)) throw new PairingCodeError("relay", `The other device sent something other than ${USES[use].what}.`);
-    return text;
+    const result = read(opened);
+    // A secret's sender waits to hear that the value arrived, to tell its person; the value was spent as it left either way.
+    if (use === "secret") { try { socket.send(JSON.stringify({ t: "got" })); } catch { /* The room has closed: the sender says it heard nothing. */ } }
+    return result;
   } finally {
     closeSocket(socket, "Pairing code finished");
   }

@@ -68,6 +68,7 @@ laptop $ cns shell studio
 | `mesh create/add/join/token/remove/leave/delete NAME` | Group paired devices so each reaches the others (see [Meshes](#meshes)). |
 | `secret set/get/list/rm [MESH:]NAME` | Share secrets, such as API keys, with a mesh's members. |
 | `secret run -- '<command>'` | Run a command on this device with those secrets as environment variables. |
+| `secret send [MESH:]NAME`, `secret receive CODE` | Hand one secret to a machine that is not paired, by a code that works once (see [Sending a secret to a machine that is not paired](#sending-a-secret-to-a-machine-that-is-not-paired)). |
 | `mcp [DEVICE]` | Serve MCP tools on a paired device, or on the devices linked to the daemon. |
 | `attach` | Open a console for the local daemon. |
 | `stop` | Stop the local daemon and its sessions. |
@@ -224,6 +225,28 @@ laptop $ cns secret rm home:NPM_TOKEN --device ci
 - **Values.** `set` reads the value from a hidden prompt, or from stdin less one final line break, never from an argument, so it stays out of `ps` and shell history. `get` prints it on stdout, with a line break only at a terminal. Values hold up to 16 KiB; names are environment variable names. A value that becomes a variable must be text without a NUL byte; `run` and `--secret` refuse one that is not. A device keeps up to 64 secrets per mesh.
 - **How it travels.** The value is encrypted once per version, and its key is sealed to the device key of each member that may read it. Each device keeps its copy in `secrets/` in the configuration directory as a private file that holds only ciphertext, so `get` works offline. Daemons pass secrets to each other over their encrypted links, beside the member list; the relay and the gateway see nothing they can open. A change reaches linked members within seconds, and others when they next link to any member. The setting device's daemon must run for its first copies to go out.
 - **Leaving.** A member removed from the mesh, or that leaves it, deletes its copies and gets no new versions, but keeps what it read: after losing a device, change its secrets at their source and set them again. Once the admin removes a member, the others delete the secrets it set. [docs/adr/0007-mesh-secrets.md](docs/adr/0007-mesh-secrets.md) has the design.
+
+#### Sending a secret to a machine that is not paired
+
+To give one secret, once, to a machine that will not join the mesh, such as a colleague's laptop or a fresh CI runner, without pasting it into a chat:
+
+```console
+laptop $ cns secret send NPM_TOKEN
+Code: 42-orbit-canyon-velvet
+On the other machine, run: cns secret receive 42-orbit-canyon-velvet
+Waiting to hand over NPM_TOKEN (the code works once and expires in 10 minutes)...
+
+other $ cns secret receive 42-orbit-canyon-velvet > token
+Received NPM_TOKEN. The code no longer works.
+
+laptop: Handed over NPM_TOKEN: the other machine has it. The code no longer works.
+```
+
+- **Who can take it.** The first machine that types the code, with cns installed: it needs no pairing, mesh or identity, and the first four letters of each word are enough. `send` reads the secret as `get` does: the one set for this device alone before the mesh's, and `MESH:NAME` when two meshes hold the name. `receive` writes the value to stdout as it is, with a line break only at a terminal, or with `-o FILE` to a new file only you can read (mode 0600; on Windows, an ACL for you, SYSTEM and Administrators). It never replaces a file, and a name that is taken stops it before the code is used.
+- **Once.** The value leaves this device once, sealed for the machine that proved the code, and the code is spent as it leaves, not when the other machine has it: this device cannot tell a value that was lost from an acknowledgement that was, and spending it on arrival could deliver twice. If the connection is cut at that moment, the other machine has nothing; run `cns secret send` again. While one machine exchanges the code, another is told it is in use.
+- **How it ends.** Three failed tries end the offer, whatever failed: a wrong code, a reply that cannot be read, or a machine that left in the middle of the exchange, which includes the code typed into another command such as `cns pair`. So do the expiry (`--expires MINUTES`, 10 by default, at most 60), Ctrl-C, and losing the relay. An offer that ended answers nothing. `send` says when the value left and whether the other machine said it arrived, when a try failed and how many are left, and why the offer ended. `send` exits 0 once the value left, 3 when the offer ended unused, 130 on Ctrl-C; `receive` exits 0 when the value arrived, 3 when the code was wrong, used, expired or ended, 1 when the relay cannot be reached or another machine is using the code right now.
+- **What is kept.** Nothing, on either side. The sending device holds the value in memory while it waits and wipes it as the offer ends; the other machine saves nothing but the file `-o` names.
+- **How it travels.** As a pairing code: a PAKE (CPace) through a room on the relay, under a use of its own, so a code from `cns pair`, `cns serve` or `cns mesh token --code` never fetches a secret, and the other way round. The relay sees neither the words nor the value. Anyone who can reach the relay can end an offer by spending its three tries, as rooms are numbered from 1 and a live code's room is easy to find: that stops the handover, and discloses nothing. [ADR 0030](docs/adr/0030-sending-a-secret-with-a-one-time-code.md) has the design.
 
 ## Multiple peers
 
@@ -1032,6 +1055,8 @@ Pushing a tag `vX.Y.Z` that matches `package.json`'s version runs `.github/workf
 A paired device can do on this one what it was granted, as the user running the daemon: `shell` and `sessions:create` amount to running any command, `skills` reads only `~/.agents/skills`, without its hidden files, `port:N` reaches only that port on localhost, and `proxy` reaches every TCP port of the hosts on this device's private local networks, but not this device itself. Pairing, `cns mesh join` and `cns mesh token` let the other side use `all` unless `--grant` or `--allow` says less: give less to a device that does not need it all, and take it back with `cns peer revoke` or `cns mesh allow`. A member of a mesh this device joined can do what `cns mesh allow` lets members do here (see [Meshes](#meshes)), and can read the secrets set for every member of that mesh (see [Mesh secrets](#mesh-secrets)). Only paired devices that authenticate with their identities can connect, and every link is encrypted end to end (see [Paired devices](#paired-devices)), so the daemon listens on every interface by default; `--bind` narrows it. Browser-origin WebSocket requests are rejected. A paired device's daemon that this device lets use something learns this device's network cards over their link, for `cns wake`: each MAC address with its IPv4 address and prefix on a local network, whichever addresses `--bind` listens on. That grants it nothing more; one command's connection, a device granted nothing and the cns gateway, which never opens a daemon link, learn none.
 
 A one-off code from `cns serve` lets whoever holds it run one command of their choosing as the serving user, once the person at `cns serve` allows it, or at once with `--yes`. Show the code only to the device it is meant for, and read the command before you allow it.
+
+A code from `cns secret send` gives the secret to the first machine that types it. Show it only to the person it is for. If `cns secret send` says it handed the secret over and that person has nothing, someone else took it: change the secret at its source.
 
 Daemon control uses authenticated Cap’n Web RPC on a separate loopback endpoint, with its token in private local state. Keep the state directory private. Commands queued with `cns run --when-online` or `--at` wait there in plain text, never with a secret's value, and reach only the identity they were queued for, with what it grants when they run. Peer selection prevents accidental routing; it is not an authorization boundary or sandbox.
 
