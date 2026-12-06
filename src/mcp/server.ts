@@ -4,7 +4,7 @@ import type { RpcStub } from "capnweb";
 import { z } from "zod";
 import { DEFAULT_UNTIL_MS, describeExit, formatSessions } from "../session-text.js";
 import { copy, duration, PARALLEL_FILES, remoteSide, size, type Side } from "../commands/copy.js";
-import { atOnce } from "../commands/multi-run.js";
+import { AT_ONCE, atOnce, failure } from "../commands/multi-run.js";
 import { shellWord } from "../commands/upgrade.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { ALL_MATCHES, DEVICE_MATCHES, FIND_TIMEOUT_MS, foundNotes, namePattern, newestFirst, searchOn, tooComplex, type Failed, type Link as SearchLink, type Narrowing, type Searched } from "../find.js";
@@ -15,7 +15,7 @@ import { commandSchema, MAX_ENV_VARIABLES } from "../platform.js";
 import { byNewest, mainFile, type SkillFile } from "../skills.js";
 import {
   MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_GLOB_RESULTS, MAX_SCREEN_HISTORY, MAX_TIMEOUT_MS, MAX_WRITE_BYTES, sessionNameSchema,
-  type PtyExit, type PtyScreen, type PtySessionInfo, type ShellApi, type ShellInfo,
+  type PtyExit, type PtyScreen, type PtySessionInfo, type RunResult, type ShellApi, type ShellInfo,
 } from "../shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
 import type { PeerSummary, RemoteFiles } from "../console.js";
@@ -29,7 +29,7 @@ const PROGRESS_MS = 10_000;
 
 const instructions = `cns runs commands and terminal programs on other machines ("peers") as the user running cns there.
 - list_peers shows each peer's operating system and shell. Commands use that shell's syntax: Bash on Linux and macOS, Windows PowerShell on Windows.
-- run_command starts a fresh non-interactive shell for every call and returns when the command finishes. cd and variables do not persist; pass cwd instead. Stdin is closed.
+- run_command starts a fresh non-interactive shell for every call and returns when the command finishes. cd and variables do not persist; pass cwd instead. Stdin is closed. To run the same command on several peers, such as to check each one, pass peers, their names or "all", in one call rather than one call for each.
 - For interactive programs, REPLs, TUIs, servers and watchers, use a named session: start_session, then send_keys and read_screen, then kill_session. Sessions keep running between calls until killed, and other clients of the same peer can see them. A session whose program has ended keeps its final screen for an hour, then the peer removes it.
 - To wait for a program, pass until to read_screen or send_keys rather than sleeping.
 - For files on a peer, use read_file, write_file, list_directory and glob rather than cat, echo or ls through run_command. Paths are in the peer's own syntax; relative ones start from the default working directory.
@@ -104,12 +104,15 @@ const peerSchema = z.object({
 const runInput = z.strictObject({
   command: commandSchema.describe("One command string in the peer shell's syntax, up to 8192 characters."),
   peer,
+  peers: z.union([z.array(z.string().min(1).max(64)).min(1).max(100), z.literal("all")]).optional()
+    .describe("Run the command on several peers at once, in place of peer: their names from list_peers, or \"all\" for every peer this server may reach, answering or not. " +
+      "results then holds each peer's exit code and output, and notes names each peer it did not run on, with why and what to run."),
   cwd,
   timeoutMs: z.int().min(0).max(MAX_TIMEOUT_MS).optional()
     .describe(`Kill the command's process tree after this many milliseconds. Default ${DEFAULT_RUN_TIMEOUT_MS}; 0 means no deadline.`),
   secrets,
 });
-const runOutput = z.object({
+const ranOutput = z.object({
   peer: z.string(),
   exitCode: z.int().nullable(),
   signal: z.string().nullable().describe("The signal that ended the command, if any."),
@@ -118,6 +121,11 @@ const runOutput = z.object({
   stdout: z.string(),
   stderr: z.string(),
   truncated: z.boolean().describe("True when some output is missing: beyond the peer's 1 MiB limit, or shortened in this result."),
+});
+/** One peer's result as it always was; with peers, one for each peer the command ran on. */
+const runOutput = ranOutput.partial().extend({
+  results: z.array(ranOutput).optional().describe("With peers: the result on each peer the command ran on, by its name, in the order asked."),
+  notes: z.array(z.string()).optional().describe("With peers: a line for each peer the command did not run on, with why and what to run."),
 });
 const startInput = z.strictObject({
   name,
@@ -261,6 +269,26 @@ async function withSession<T>(link: Link, peerId: string, sessionName: string, u
   const session = await link.controller.ptySession(peerId, sessionName);
   try { return await use(session); }
   finally { session[Symbol.dispose](); }
+}
+
+/** What run_command says of a command that ran on `peer`: how it ended, and each of its streams within MAX_RESULT_CHARS. */
+function ran(peer: string, result: RunResult, timeoutMs: number): { text: string; structured: z.infer<typeof ranOutput> } {
+  const stdout = clip(result.stdout);
+  const stderr = clip(result.stderr);
+  const status = result.timedOut ? `Timed out after ${timeoutMs} ms; its processes were killed`
+    : result.exitCode !== null ? `Exit code ${result.exitCode}` : `Killed by ${result.signal ?? "a signal"}`;
+  const lines = [`${status} (${result.elapsedMs} ms).`];
+  if (stdout.text) lines.push("--- stdout ---", stdout.text);
+  if (stderr.text) lines.push("--- stderr ---", stderr.text);
+  if (!stdout.text && !stderr.text) lines.push("(no output)");
+  if (result.truncated) lines.push("[The peer discarded output beyond 1 MiB.]");
+  return {
+    text: lines.join("\n"),
+    structured: {
+      peer, exitCode: result.exitCode, signal: result.signal, timedOut: result.timedOut, elapsedMs: result.elapsedMs,
+      stdout: stdout.text, stderr: stderr.text, truncated: result.truncated || stdout.clipped || stderr.clipped,
+    },
+  };
 }
 
 /** Lines read_file returns when the call does not say. */
@@ -675,6 +703,23 @@ async function hashOn(call: FileCall, file: string): Promise<{ sha256: string | 
   catch (error) { return { sha256: null, note: `hash not available on ${call.label}: ${explainDenial(errorMessage(error), call.label)}` }; }
 }
 
+/**
+ * The peers `names` names, else every one this server may reach, answering or not: those linked to
+ * the local daemon and those paired here, or those a gateway connector was approved for. Each once.
+ */
+async function choosePeers(link: Link, target: McpTarget, names: readonly string[] | undefined, doing: string): Promise<Reachable[]> {
+  const known = link.devices ? await link.devices() : undefined;
+  const listed: Reachable[] = names?.map((name) => known?.find((device) => device.name === name) ?? { name })
+    ?? known ?? (await link.controller.peers()).map((summary) => ({ name: summary.peer?.name ?? summary.id }));
+  const peers = listed.filter((device, index) => listed.findIndex((other) => other.name === device.name) === index);
+  if (!peers.length) throw new Error(`${target.label} reaches no peers to ${doing}; list_peers shows the peers it reaches.`);
+  return peers;
+}
+
+/** The note for a peer a call that asks several could not use: why, and what to run. */
+const failedNote = (target: McpTarget, result: Failed) => result.state !== "unreachable" ? `${result.device}: ${result.state}: ${result.reason}`
+  : `${result.device}: unreachable: ${result.reason.replace(/[.\s]*$/, ".")} ${target.unreachable?.(result.device) ?? `Run cns doctor ${result.device} to see why.`}`;
+
 /** How find_files' messages name its arguments, where cns find's name its options. */
 const FIND_ARGUMENTS: Narrowing = {
   pattern: "`pattern`", inFolder: "pass the folder as `folder`, as in { \"pattern\": \"report\", \"folder\": \"Documents\" }", folder: "`folder`", oneFolder: "`folder`",
@@ -801,33 +846,55 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
       "Nothing persists between calls and stdin is closed. The peer keeps up to 1 MiB of output; long output is shortened " +
       "to its start and end here, so redirect to a file and read parts of it when you need all of it. " +
       "Pass secrets to give the command mesh secrets, such as API keys, as environment variables without their values passing through here. " +
+      `Pass peers, names or "all", to run it on several peers at once, as cns run --all does: up to ${AT_ONCE} at a time, each within timeoutMs, ` +
+      "and each peer's exit code and output, shortened as above, come back in results, with a note for each peer it did not run on, such as one offline or without the shell grant, with what to run. " +
       "For interactive programs or programs that keep running, use start_session.",
     inputSchema: runInput.extend(env),
     outputSchema: runOutput,
     annotations: destructive,
-  }, async (args, ctx) => invoke(target, ctx, "Running", async (link) => {
-    const peerId = await link.peer(args.peer);
-    const timeoutMs = args.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
-    // Only a call that names secrets sends the option, so every other call still runs on a peer with an older cns.
-    const result = await link.controller.run(peerId, args.command, { cwd: args.cwd ?? target.cwd, timeoutMs, ...args.secrets ? { secrets: args.secrets } : {}, ...localEnv((args as { env?: string[] }).env) })
-      .catch(async (error: unknown) => { throw await older(error, link, peerId, "secrets for agents", SECRETS_RELEASE); });
-    const stdout = clip(result.stdout);
-    const stderr = clip(result.stderr);
-    const status = result.timedOut ? `Timed out after ${timeoutMs} ms; its processes were killed`
-      : result.exitCode !== null ? `Exit code ${result.exitCode}` : `Killed by ${result.signal ?? "a signal"}`;
-    const lines = [`${status} (${result.elapsedMs} ms).`];
-    if (stdout.text) lines.push("--- stdout ---", stdout.text);
-    if (stderr.text) lines.push("--- stderr ---", stderr.text);
-    if (!stdout.text && !stderr.text) lines.push("(no output)");
-    if (result.truncated) lines.push("[The peer discarded output beyond 1 MiB.]");
-    return {
-      text: lines.join("\n"),
-      structured: {
-        peer: peerId, exitCode: result.exitCode, signal: result.signal, timedOut: result.timedOut, elapsedMs: result.elapsedMs,
-        stdout: stdout.text, stderr: stderr.text, truncated: result.truncated || stdout.clipped || stderr.clipped,
-      },
-    };
-  }));
+  }, async (args, ctx) => {
+    let done = 0;
+    let total = 0;
+    return invoke(target, ctx, args.peers === undefined ? "Running" : (seconds) => `Done on ${done} of ${total} peers after ${seconds} s`, async (link) => {
+      const env = (args as { env?: string[] }).env;
+      if (args.peers !== undefined && args.peer !== undefined) throw new Error("Pass peer for one peer, or peers for several, not both.");
+      // As cns run --all refuses --secret: values from here go only to the peers named.
+      if (args.peers === "all" && env) throw new Error("env gives its values to each peer: name the peers, as in peers: [\"studio\", \"nas\"], rather than \"all\".");
+      const timeoutMs = args.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
+      // Only a call that names secrets sends the option, so every other call still runs on a peer with an older cns.
+      const options = { cwd: args.cwd ?? target.cwd, timeoutMs, ...args.secrets ? { secrets: args.secrets } : {}, ...localEnv(env) };
+      const run = (peerId: string) => link.controller.run(peerId, args.command, options)
+        .catch(async (error: unknown) => { throw await older(error, link, peerId, "secrets for agents", SECRETS_RELEASE); });
+      if (args.peers === undefined) {
+        const peerId = await link.peer(args.peer);
+        return ran(peerId, await run(peerId), timeoutMs);
+      }
+      const peers = await choosePeers(link, target, args.peers === "all" ? undefined : args.peers, "run on");
+      total = peers.length;
+      // Each peer runs it within its own time, AT_ONCE at a time, so a slow one holds up none of the others.
+      const outcomes = await atOnce(peers, async ({ name, away }): Promise<{ device: string; result: RunResult } | Failed> => {
+        try {
+          if (away) return { device: name, state: "unreachable", reason: away };
+          let peerId: string;
+          // Reached first, as find_files reaches each peer, so that one that does not answer is told from a command that failed.
+          try {
+            peerId = await link.peer(name);
+            await link.controller.info(peerId);
+          } catch (error) { return failure(name, error, "unreachable") as Failed; }
+          try { return { device: name, result: await run(peerId) }; }
+          catch (error) { return failure(name, error, "failed") as Failed; }
+        } finally { done++; }
+      }, ctx.mcpReq.signal);
+      const results = outcomes.flatMap((outcome) => "result" in outcome ? [ran(outcome.device, outcome.result, timeoutMs)] : []);
+      // Devices chose much of each note: every character shows as itself.
+      const notes = outcomes.flatMap((outcome) => "result" in outcome ? [] : [strictlyPrintable(failedNote(target, outcome))]);
+      const names = results.map((result) => strictlyPrintable(result.structured.peer));
+      const lines = [`[Ran on ${results.length} of ${peers.length} ${peers.length === 1 ? "peer" : "peers"}${names.length ? `: ${names.join(", ")}` : ""}]`];
+      results.forEach((result, index) => lines.push(`=== ${names[index]} ===`, result.text));
+      for (const note of notes) lines.push(`[${note}]`);
+      return { text: lines.join("\n"), structured: { results: results.map((result) => result.structured), notes } };
+    });
+  });
 
   server.registerTool("start_session", {
     title: "Start terminal session",
@@ -1041,11 +1108,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     annotations: observing,
   }, async (args, ctx) => invoke(target, ctx, "Searching", async (link) => {
     const pattern = namePattern(args.pattern, FIND_ARGUMENTS);
-    const known = link.devices ? await link.devices() : undefined;
-    const listed: Reachable[] = args.peers?.map((name) => known?.find((device) => device.name === name) ?? { name })
-      ?? known ?? (await link.controller.peers()).map((summary) => ({ name: summary.peer?.name ?? summary.id }));
-    const peers = listed.filter((device, index) => listed.findIndex((other) => other.name === device.name) === index);
-    if (!peers.length) throw new Error(`${target.label} reaches no peers to search; list_peers shows the peers it reaches.`);
+    const peers = await choosePeers(link, target, args.peers, "search");
     // Unless named, a peer that does not let this device use its files, as saved here, is not asked, as cns find does.
     const asked = args.peers ? peers : peers.filter((device) => !device.grants || device.grants.includes("files"));
     const skipped = peers.filter((device) => !asked.includes(device)).map((device) => device.name);
@@ -1060,10 +1123,8 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     const searched = await atOnce(asked, async (peer): Promise<Searched> => peer.away ? { device: peer.name, state: "unreachable", reason: peer.away }
       : await searchOn(peer, open, pattern, args.folder ?? "~", args.timeoutMs ?? FIND_TIMEOUT_MS, FIND_ARGUMENTS));
     const { matches, over } = newestFirst(searched, FIND_ARGUMENTS);
-    const failed = (result: Failed) => result.state !== "unreachable" ? `${result.device}: ${result.state}: ${result.reason}`
-      : `${result.device}: unreachable: ${result.reason.replace(/[.\s]*$/, ".")} ${target.unreachable?.(result.device) ?? `Run cns doctor ${result.device} to see why.`}`;
     // Devices chose much of each note and path: every character shows as itself.
-    const notes = [...searched.flatMap((result) => result.state !== "found" ? [failed(result)] : foundNotes(result, FIND_ARGUMENTS)),
+    const notes = [...searched.flatMap((result) => result.state !== "found" ? [failedNote(target, result)] : foundNotes(result, FIND_ARGUMENTS)),
       ...skipped.length ? [notAsked(skipped)] : []].map(strictlyPrintable);
     if (pattern.named.spent) notes.push(tooComplex(FIND_ARGUMENTS));
     if (over) notes.push(over);
