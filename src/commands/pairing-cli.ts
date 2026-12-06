@@ -17,7 +17,7 @@ import { endpointUrl } from "../options.js";
 import { decisionSchema, decodeInvite, DEFAULT_INVITE_MS, INVITE_PREFIX, MAX_INVITE_MS, suggestedName, type Decision, type Invite, type PairingApi, type Proposal } from "../pairing.js";
 import { hostCode, inviteForCode, isPairingCode, MAX_WRONG_CODES, PairingCodeError, parseCode, type HostedCode } from "../pairing-code.js";
 import { peerFileExists, peerNamePattern, removePeerFile, validatePeerUrl } from "../peer-files.js";
-import { savedCertFor } from "../mesh.js";
+import { listMeshes, savedCertFor } from "../mesh.js";
 import { describeGrants, expandGrants, findPairedPeer, getPeer, heldGrantsSchema, isRevoked, listPeers, refuseRemoved, revokeDevice, revokedDevices, savedKey, savePairedPeer, updatePairedPeer, PERMISSIONS, type Grant, type Permission } from "../peers.js";
 import { plain } from "../terminal.js";
 import { selfCheck, type SelfFacts } from "../self-check.js";
@@ -1066,17 +1066,22 @@ export async function peers(options: PeersOptions): Promise<void> {
     catch { /* A daemon that cannot answer: everything is offline. */ }
     finally { control.close(); }
   }
+  // The secrets key a mesh's admin endorsed for each member, which this device seals its copies to (secrets-trust.ts).
+  let endorsed = new Map<string, string>();
+  try { const { endorsedKeys } = await import("../secrets-trust.js"); endorsed = endorsedKeys(listMeshes()); } catch { /* cns mesh list says what cannot be read. */ }
   const rows = saved.map((peer) => {
     const link = online.get(peer.fingerprint);
     // Known only while linked: what a device runs can change whenever it is offline.
-    return { name: peer.name, fingerprint: peer.fingerprint, status: link ? "online" : "offline", connection: link?.via ?? null, version: link?.version ?? null, access: peer.grants.outgoing, grants: peer.grants.incoming, addresses: peer.addresses, mesh: peer.mesh ?? null, revoked: removed.has(peer.fingerprint) };
+    return { name: peer.name, fingerprint: peer.fingerprint, status: link ? "online" : "offline", connection: link?.via ?? null, version: link?.version ?? null, access: peer.grants.outgoing, grants: peer.grants.incoming, addresses: peer.addresses, mesh: peer.mesh ?? null, revoked: removed.has(peer.fingerprint), secretsKey: endorsed.get(peer.publicKey) ?? null };
   });
   if (options.json) { console.log(JSON.stringify(rows, null, 2)); return; }
   if (!rows.length) { console.error("No paired devices. Run cns pair to pair with another device."); return; }
   // Only when there is a mesh member, so the table of a device in no mesh stays as it was.
   const meshes = rows.some((row) => row.mesh !== null);
-  const table = [["NAME", "STATUS", "CONNECTION", "VERSION", "ACCESS", ...meshes ? ["MESH"] : [], "FINGERPRINT"], ...rows.map((row) => [
-    row.name, row.revoked ? "removed" : row.status, row.connection ?? "-", row.status === "online" ? row.version ?? "older" : "-", describeGrants(row.access), ...meshes ? [row.mesh ?? "-"] : [], row.fingerprint,
+  // Only when a member is protected: SECRETS KEY is what this device seals its secrets to; "-", its identity key.
+  const keys = rows.some((row) => row.secretsKey !== null);
+  const table = [["NAME", "STATUS", "CONNECTION", "VERSION", "ACCESS", ...meshes ? ["MESH"] : [], ...keys ? ["SECRETS KEY"] : [], "FINGERPRINT"], ...rows.map((row) => [
+    row.name, row.revoked ? "removed" : row.status, row.connection ?? "-", row.status === "online" ? row.version ?? "older" : "-", describeGrants(row.access), ...meshes ? [row.mesh ?? "-"] : [], ...keys ? [row.secretsKey ?? "-"] : [], row.fingerprint,
   ])];
   console.log(columns(table, paint(process.stdout), (cell, column) => column !== 1 ? undefined : cell === "online" ? "green" : cell === "removed" ? "red" : "dim"));
   // A mesh member's access is learned over its first link, and cns mesh allow, not cns peer grant, widens it.

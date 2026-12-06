@@ -10,6 +10,8 @@ import { bash, powershell, powershellArgs } from "../platform.js";
 import { programEnv } from "../program-env.js";
 import { heldSecrets, keepSecret, MAX_SECRETS, MAX_VALUE_BYTES, sealSecret, secretNamePattern, type HeldSecret } from "../secrets.js";
 import { storedAtRest } from "../secrets-at-rest.js";
+import { readKeyFile } from "../secrets-key.js";
+import { IDENTITY } from "../protect-rules.js";
 import type { SecretsHere } from "../granted-shell.js";
 import { noCoreDumps } from "../no-core.js";
 import { recordedReadAsync, type ReadRecorder } from "../secret-reads.js";
@@ -552,4 +554,8 @@ export async function listSecrets(mesh: string | undefined, options: { json?: bo
   if (!rows.length) { console.error(`This device holds no secrets${mesh === undefined ? "" : ` in ${mesh}`}. Set one with: cns secret set MESH NAME.`); return; }
   const table = [["MESH", "NAME", "READ BY", "SET BY", "SET (UTC)"], ...rows.map((row) => [row.mesh, row.name, row.for ?? "all members", row.setBy, row.setAt.slice(0, 16).replace("T", " ")])];
   console.log(columns(table, paint(process.stdout)));
+  // Which members are protected, and which seal to this device's identity key still (secret-trust.ts).
+  const { keysSummary } = await import("./secret-trust.js");
+  const keys = keysSummary(identity, states, readKeyFile()?.publicKey ?? IDENTITY);
+  if (keys.length) console.log(`\n${keys.join("\n")}`);
 }

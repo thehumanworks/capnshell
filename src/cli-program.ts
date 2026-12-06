@@ -338,7 +338,7 @@ export function createCli(): AnyCommand {
       describe("Delete a mesh this device runs, once every other member has been removed from it", "Only the device that runs a mesh deletes it, and only when it is the last member: take the others\nout first with cns mesh remove NAME DEVICE..., which names them when any are left. Deleting\nforgets the mesh and its secrets here. Pairings made by hand stay.")),
     Command.make("list", {
       name: optionalOperand("name"),
-      options: { json: toggle("json", "j", "Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit }] } per mesh; on the admin, allow is what the mesh's sandboxes may use there") },
+      options: { json: toggle("json", "j", "Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit, secretsKey, announced }] } per mesh; on the admin, allow is what the mesh's sandboxes may use there; secretsKey is the endorsed key members seal to, announced the keys waiting for cns secret trust") },
     }, act(async ({ name, options }) => { (await meshCommands()).listMeshesCommand(name, options); })).pipe(describe("List this device's meshes and their members")),
     helpCommand(["cns", "mesh"]),
   ]));
@@ -374,7 +374,8 @@ export function createCli(): AnyCommand {
       "versions, but keeps what it read.",
       "",
       "cns secret protect locks this device's copies with a second key, under a passphrase: reads then",
-      "need cns secret unlock, and the daemon. cns secret status says whether they are locked.",
+      "need cns secret unlock, and the daemon. cns secret status says whether they are locked. Members",
+      "seal to the key the mesh's admin endorsed; cns secret trust DEVICE there endorses a changed one.",
     ].join("\n")), Command.withSubcommands([
     Command.make("set", {
       ...secretOperands,
@@ -507,6 +508,11 @@ export function createCli(): AnyCommand {
         "passphrase, --reset makes a new key: secrets other devices also read come again from them, and",
         "those only this device reads are lost, which it names first. A protect that stops halfway goes on",
         "when run again.",
+        "The device announces its key to the members of its meshes. Each mesh's admin endorses the first key",
+        "by itself, and members then seal what they send it to that key, so someone holding a copy of its",
+        "identity key is sent nothing they can open. After --reset, the new key waits for a person on the",
+        "admin: cns secret trust DEVICE there; until then members seal to the old one. protect says which",
+        "members run a cns that seals to the identity key still.",
       ].join("\n"))),
     Command.make("unlock", {
       options: { for: text("for", "f", "time", "How long, such as 30m, 8h or 2d (default 8h; at most 7d)"), state: stateFlag() },
@@ -522,10 +528,33 @@ export function createCli(): AnyCommand {
       describe("Wipe the key the daemon holds now, until the next cns secret unlock")),
     Command.make("unprotect", { options: { state: stateFlag() } },
       act(async ({ options }) => { await (await protectCommands()).unprotectSecrets(options); })).pipe(
-      describe("Seal this device's secrets to its identity key again and delete the second key; needs it unlocked")),
-    Command.make("status", { options: { json: toggle("json", "j", "Print JSON: { protected, phase, key, from, daemon, unlocked, until, waiting }"), state: stateFlag() } },
+      describe("Seal this device's secrets to its identity key again and delete the second key; needs it unlocked", [
+        "Needs the device unlocked. Members go on sealing what they send it to the key the mesh's admin",
+        "endorsed, which this device no longer has, until a person runs cns secret trust DEVICE on the admin.",
+      ].join("\n"))),
+    Command.make("status", { options: { json: toggle("json", "j", "Print JSON: { protected, phase, key, publicKey, from, daemon, unlocked, until, waiting }"), state: stateFlag() } },
       act(async ({ options }) => { await (await protectCommands()).secretsStatus(options); })).pipe(
       describe("Show whether this device's secrets are protected, and locked or unlocked until when")),
+    Command.make("trust", {
+      device: operand("device", "The member, by this device's name for it or the mesh's"),
+      options: {
+        key: text("key", "k", "fingerprint", "Trust this key without asking: the fingerprint cns secret status shows on the device, its full key, or none"),
+        state: stateFlag(),
+      },
+    }, act(async ({ device, options }) => { const { trustSecretsKey } = await import("./commands/secret-trust.js"); await trustSecretsKey(device, options); })).pipe(
+      describe("On a mesh's admin device: let members seal to the new secrets key a member announced", [
+        "Other members seal what they send a protected device to its secrets key, the one the mesh's admin",
+        "device endorsed. The admin endorses the first key a device announces by itself. Any later change,",
+        "a new key after cns secret protect --reset or none after cns secret unprotect, waits for this",
+        "command, on the admin: it shows the key endorsed and the one announced, and asks. Compare the",
+        "fingerprint with the one cns secret status shows on the device in your hands, and trust only that:",
+        "whoever copied the device's identity key can announce a key of their own, and members would seal",
+        "to it. Until then members seal to the key endorsed before. Members hear of the new endorsement",
+        "from the admin or any member that has, and never take an older one back. In every mesh this",
+        "device runs that lists DEVICE. Without a terminal, or when several keys were announced, --key",
+        "names the one to trust; it also names a key trusted before and replaced, to undo a mistaken trust.",
+        "Example: cns secret trust laptop    cns secret trust laptop --key 'b803 5a1e c44d'",
+      ].join("\n"), "[options] <device>")),
     Command.make("send", {
       secret: operand("secret", "NAME, or MESH:NAME to say which mesh"),
       options: { expires: text("expires", "e", "minutes", "How long the code works (default: 10, at most 60)") },
@@ -688,7 +717,11 @@ export function createCli(): AnyCommand {
     ].join("\n")));
 
   const devices = Command.make("peers", { json: toggle("json", "j", "Print the list as JSON"), state: stateFlag() },
-    act(async (options) => { const { peers } = await import("./commands/pairing-cli.js"); await peers(options); })).pipe(describe("List paired devices with their status"));
+    act(async (options) => { const { peers } = await import("./commands/pairing-cli.js"); await peers(options); })).pipe(describe("List paired devices with their status", [
+      "MESH shows the mesh a member is known through. SECRETS KEY, shown once a member is protected, is the",
+      "fingerprint of the secrets key its mesh's admin endorsed, which this device seals that member's",
+      "secrets to; \"-\" is its identity key.",
+    ].join("\n")));
 
   const audit = Command.make("audit", {
     peer: text("peer", "p", "name", "Only what this paired device did: its name here, or its fingerprint"),

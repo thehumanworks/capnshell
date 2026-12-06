@@ -244,13 +244,19 @@ test("a locked device keeps receiving its mesh's secrets, and passes its own on 
   assert.equal((await devices.cli(hub, ["mesh", "add", "home", "laptop", "--state", hub.state])).code, 0);
   assert.equal((await devices.cli(laptop, ["mesh", "join", "home", "--via", "hub", "--state", laptop.state])).code, 0);
 
-  // laptop protects, then locks.
-  assert.equal((await secret(laptop, ["protect"], `${PASSPHRASE}\n`)).code, 0);
+  // laptop protects, then locks. hub, the admin, endorses laptop's first key by itself.
+  const protectedNow = await secret(laptop, ["protect"], `${PASSPHRASE}\n`);
+  assert.equal(protectedNow.code, 0, protectedNow.stderr);
+  const key = /second key, ([0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4})\./.exec(protectedNow.stdout)![1]!;
+  assert.match(protectedNow.stderr, /home: hub, its admin, endorses this key by itself once it hears of it; members then seal what they send this device to it\./);
   assert.equal((await secret(laptop, ["lock"])).code, 0);
-  // hub sets one: the locked laptop checks it, and keeps it sealed to its secrets key.
+  const endorsedOnHub = async () => (JSON.parse((await devices.cli(hub, ["mesh", "list", "--json"])).stdout) as { members: { name: string; secretsKey: string | null }[] }[])[0]!.members.find((member) => member.name === "laptop")!.secretsKey;
+  await eventually("hub endorses laptop's key", async () => await endorsedOnHub() === key);
+  // hub sets one, sealed to laptop's secrets key: the locked laptop cannot check it, so it waits, and is kept at the next unlock.
   assert.equal((await secret(hub, ["set", "home", "API_KEY", "--state", hub.state], "sk-fake-hub\n")).code, 0);
-  await eventually("laptop keeps hub's secret while locked", () => devices.forms(laptop).includes("API_KEY:locked"));
-  assert.ok((await secret(laptop, ["get", "home", "API_KEY"])).stderr.includes(LOCKED));
+  await eventually("hub's secret waits on the locked laptop", async () => (JSON.parse((await secret(laptop, ["status", "--json"])).stdout) as { waiting: number }).waiting === 1);
+  assert.deepEqual(devices.forms(laptop), []);
+  assert.match((await secret(laptop, ["get", "home", "API_KEY"])).stderr, /This device holds no secret API_KEY/);
 
   // laptop sets one while locked: it cannot pass it on until it is unlocked.
   assert.equal((await secret(laptop, ["set", "home", "FROM_LAPTOP", "--state", laptop.state], "sk-fake-laptop\n")).code, 0);

@@ -178,6 +178,14 @@ admin until `cns mesh allow home GRANTS` there. Anyone with the token gets what 
 `all` by default, so `--limit GRANTS` when making it narrows it. `cns mesh token home --rotate`
 replaces it and `--revoke` ends it; devices already listed stay. Only the admin removes members.
 
+A member protected with `cns secret protect` gets secrets sealed to its second key, which the
+admin endorses: the first one by itself, any later one (after `protect --reset`, or none after
+`unprotect`) only when a person runs `cns secret trust DEVICE` on the admin. `cns mesh list`
+there shows the keys waiting as `announced FP: cns secret trust DEVICE`. This is the user's
+decision: tell them to compare the fingerprint with what `cns secret status` shows on the device
+in their hands and run it themselves. Never pass `--key` for them: a key they did not check may
+be a thief's, and members would seal every secret to it.
+
 ## Claude connectors through the gateway
 
 A connector gets nothing until the user approves its sign-in code on one of their devices:

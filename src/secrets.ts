@@ -6,7 +6,7 @@ import { inMesh, type MeshState } from "./mesh.js";
 import { peerNamePattern, secretFiles } from "./peer-files.js";
 import { publicKeySchema, revokedDevices } from "./peers.js";
 import { LOCKED } from "./protect-rules.js";
-import { lockedKeySchema } from "./secrets-key.js";
+import { lockedKeySchema, sealVersionKey } from "./secrets-key.js";
 
 /**
  * Secrets shared in a mesh (docs/adr/0007-mesh-secrets.md).
@@ -261,17 +261,26 @@ export function pruneSecrets(self: PublicKey, states: readonly MeshState[]): num
  * The records to offer `peer`: those it may read, each with its key sealed to it. None of a mesh
  * whose admin was removed here: its last list may name devices that whoever has that key added.
  * A copy whose key `atRest` cannot open now, while locked, is left out until it can.
+ *
+ * `endorsed` names the secrets key the mesh's admin endorsed for `peer` (secrets-trust.ts): the
+ * key is then sealed to it, in `locked`, whoever is asking, so a thief holding the peer's
+ * identity cannot open it. Without one, as for a sandbox or a device that is not protected, it
+ * is sealed to the peer's identity.
  */
-export function secretsFor(peer: PublicKey, identity: Identity, states: readonly MeshState[], atRest: AtRest = identityAtRest(identity)): SecretCopy[] {
+export function secretsFor(peer: PublicKey, identity: Identity, states: readonly MeshState[], atRest: AtRest = identityAtRest(identity), endorsed: (state: MeshState, device: PublicKey) => string | undefined = () => undefined): SecretCopy[] {
   const revoked = revokedDevices();
   // A device removed here gets no link (the daemon refuses it), and if it had one, it would get nothing.
   if (peer === identity.publicKey || revoked.has(fingerprint(peer))) return [];
   // A sandbox carries nothing: members take secrets only from members (takeSecrets).
   const offered = heldSecrets(identity.publicKey, states).filter(({ record, state }) => !revoked.has(fingerprint(state.admin)) && isMember(state, identity.publicKey) && mayRead(record, state, peer)).slice(0, MAX_OFFER);
-  return offered.flatMap(({ copy }) => {
+  return offered.flatMap(({ copy, state }) => {
     if (copy.key === undefined && copy.locked === undefined) return [{ text: copy.text, sig: copy.sig }];
     try {
-      const sealed = atRest.withKey(copy, (key) => ({ text: copy.text, sig: copy.sig, key: sealTo(key, peer) }));
+      // Read before the key is opened: what cannot be read leaves the copy out, rather than sealed to the identity.
+      const to = endorsed(state, peer);
+      const sealed = atRest.withKey(copy, (key): SecretCopy => to === undefined
+        ? { text: copy.text, sig: copy.sig, key: sealTo(key, peer) }
+        : { text: copy.text, sig: copy.sig, locked: sealVersionKey(to, key) });
       return sealed ? [sealed] : [];
     } catch { return []; }
   });

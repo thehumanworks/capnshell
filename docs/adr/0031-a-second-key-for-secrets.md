@@ -18,6 +18,12 @@ works the same on macOS, Linux and Windows, in no keychain, with no native modul
 The rules are `specs/protect.qnt`, checked by TLC; `src/protect.spec.test.ts` replays its runs
 against `src/protect-rules.ts`.
 
+A second key on the device is not enough while other members seal what they send it to its
+identity key: whoever copied the identity file asks them for copies as the device and opens them.
+They must seal to the secrets key instead, and the device cannot settle which key that is by
+itself, since whoever holds its identity can say anything it says. Those rules are
+`specs/trust.qnt`; `src/trust.spec.test.ts` replays its runs against `src/trust-rules.ts`.
+
 ## Decision
 
 - **A second key pair, for secrets only.** `cns secret protect` makes a secp256k1 pair with
@@ -81,14 +87,59 @@ against `src/protect-rules.ts`.
 - **Unprotect** needs the device unlocked: it checks what waits, seals every copy to the identity
   again, saving each, and deletes the key file last.
 
+### Which key other members seal to
+
+- **The device announces, the admin endorses.** A protected device signs, with its identity, a
+  statement of its secrets key's public half and the time (`cns-secrets-key-1`); after
+  `unprotect`, one that it has none. A device never protected announces nothing. The mesh's
+  admin signs endorsements (`cns-secrets-endorsement-1`): mesh, device, key or none, a number,
+  and whether its daemon made it by itself or a person did. Its daemon endorses the first key a
+  member announces by itself, as soon as it hears it: number 1, never none. Every later change
+  is number + 1 and is made only by `cns secret trust DEVICE` on the admin, which shows the key
+  endorsed and the one announced, and asks; without a terminal, `--key FINGERPRINT` names the
+  key. The fingerprint is compared with the one `cns secret status` shows on the device in hand.
+- **Members keep the newest.** Daemons swap statements over the links they already keep, with a
+  new call, `secretKeys`, after the member lists and before the secrets; any member passes on
+  what it has heard, none can make one. Each device keeps per mesh, in `secrets-trust/MESH`: the
+  newest endorsement per member, taken only when its number is higher than the one held; the
+  last 4 keys each member announced; and the number each member last said it goes by for this
+  device. A member listed in the mesh, not the gateway and not a sandbox, gets an endorsement;
+  one signed by anyone but the admin, for another mesh, or for a device not listed is dropped.
+  A file that cannot be read stops sealing for that mesh rather than fall back to the identity.
+- **Sealing follows the endorsement, whoever asks.** Passing a secret on, a member seals the
+  version key to the endorsed key in the `locked` form, else to the identity as before.
+  `cns mesh list` shows each member's endorsed key and the keys waiting for a person;
+  `cns peers` the key this device seals each member's secrets to; `cns secret list` which
+  members seal to this device's key, and which not yet.
+- **The device says what is left to do.** `protect` names the members that have not shown they
+  run a cns that seals to secrets keys; `protect --reset` and `unprotect` end by saying to run
+  `cns secret trust DEVICE` on the admin, and why: until then members seal to the old key, which
+  the device can no longer open, and it drops such copies; they arrive once the new key is
+  trusted.
+
 ## Consequences
 
 - A copy of the configuration directory, identity key included, opens no secret without the
   passphrase or the variable. That is what this protects against.
 - It does not protect against a program that runs as the person while the device is unlocked: it
-  can ask the daemon as `cns secret get` does. Nor against someone with the identity key posing
-  as the device to receive new copies from members; which key members seal to is `trust.qnt`
-  and the next change.
+  can ask the daemon as `cns secret get` does.
+- Someone with a copy of the identity key who asks members for copies as the device gets copies
+  sealed to the endorsed key, which they cannot open, once the members have heard the
+  endorsement. Until a member hears it, and always for a member on a cns from before this, copies
+  are sealed to the identity. The protected device seals those again as they arrive.
+- If the identity was copied before the device was protected, the copier can announce a key
+  first and have it endorsed. The owner's `protect` then says another key is endorsed, and a
+  person settles it with `cns secret trust`. A member that never heard the newer endorsement can
+  still be shown the older one.
+- Everything rests on the person comparing fingerprints. A fingerprint is 48 bits, few enough
+  that someone can make a key that shows the same one: when two announced keys show one
+  fingerprint, `cns secret trust` lists both and takes only the full key, which
+  `cns secret status --json` shows as `publicKey`. The copier can keep announcing keys; the admin
+  keeps the last 4 per device and shows every one announced since the endorsed key, and a key a
+  person replaced is shown again only when announced again (`--key` still names it, to undo a
+  mistaken trust).
+- The admin's identity is the root of the mesh, as before: whoever holds it can endorse keys.
+  An endorsement is for one mesh; a device in two meshes is endorsed in each.
 - A secret only this device reads is lost with the passphrase. `protect` says so before it asks
   for one, and `--reset` names them.
 - While locked, the device passes on nothing that needs its key. When it is the only member online
@@ -115,3 +166,13 @@ against `src/protect-rules.ts`.
 - **Sealing new arrivals while locked by keeping them as they came, sealed to the identity, until
   the next unlock.** A copy of the disk would then open them; sealing to the public half needs no
   unlock.
+- **Members seal to the key the device names when it asks.** The copier of the identity names
+  theirs. The endorsement settles the key apart from whoever asks.
+- **The admin endorses every key by itself.** The copier's key would be endorsed the moment it was
+  announced. Only the first is automatic, as a member's first listing is.
+- **Endorsements inside the signed member list.** Every member list would change on each key
+  change, and older daemons and the gateway parse that list strictly. A separate call, which a
+  cns from before this does not answer, leaves both alone.
+- **Telling members on an older cns apart by version number.** A device says which cns it runs
+  only while linked. What each member last told this device it goes by, recorded as they swap
+  statements, is what `protect` reports.

@@ -202,6 +202,8 @@ export const joinTokenFiles = privateFiles(() => path.join(configDirectory(), "m
 export const secretFiles = privateFiles(() => path.join(configDirectory(), "secrets"), "secret");
 /** Copies of secrets that arrived sealed to this device's secrets key while it was locked, waiting for the next unlock (secrets-at-rest.ts). */
 export const secretInboxFiles = privateFiles(() => path.join(configDirectory(), "secrets-inbox"), "waiting secret");
+/** Which secrets key each member of a mesh announced and its admin endorsed, one file per mesh name (secrets-trust.ts). */
+export const trustFiles = privateFiles(() => path.join(configDirectory(), "secrets-trust"), "mesh");
 /** The devices removed here, which no mesh gives a record, one file per fingerprint (peers.ts). */
 export const revokedFiles = privateFiles(() => path.join(configDirectory(), "revoked"), "revoked device");
 /** The commands queued for paired devices, one file per command, named by its id (queue.ts). */

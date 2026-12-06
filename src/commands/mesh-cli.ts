@@ -10,6 +10,9 @@ import { botTokenForCode, hostCode, MAX_WRONG_CODES, PairingCodeError, parseCode
 import { builtInRelay } from "../relay-config.js";
 import { describeGrants, expandGrants, getPeer, listPeers, permissionsOf, resolvePeer, revokedDevices, savePairedPeer, type Permission } from "../peers.js";
 import { heldSecrets } from "../secrets.js";
+import { IDENTITY } from "../protect-rules.js";
+import { keyFingerprint } from "../secrets-key.js";
+import { memberKeys } from "../secrets-trust.js";
 import { connectDevice } from "./connect-device.js";
 import { promptHidden } from "./secret-cli.js";
 import { connectControl } from "./daemon.js";
@@ -632,6 +635,16 @@ export function listMeshesCommand(name: string | undefined, options: { json?: bo
   const peers = listPeers(() => {});
   const here = new Map(peers.map((peer) => [peer.publicKey, peer.name]));
   const revoked = revokedDevices();
+  // Which secrets key members seal each one's copies to, as this device has heard (secrets-trust.ts).
+  const keys = new Map(states.map((state) => [state.name, memberKeys(state)]));
+  const secretsKey = (state: MeshState, key: PublicKey) => {
+    const known = keys.get(state.name)?.get(key);
+    return {
+      secretsKey: known && known.serial > 0 && known.key !== IDENTITY ? keyFingerprint(known.key) : null,
+      // Announced since, waiting for cns secret trust on the admin.
+      announced: (known?.waiting ?? []).map((waiting) => waiting === IDENTITY ? "none" : keyFingerprint(waiting)),
+    };
+  };
   const rows = states.map((state) => ({
     name: state.name,
     admin: state.admin === identity.publicKey ? "this device" : adminName(state),
@@ -647,6 +660,7 @@ export function listMeshesCommand(name: string | undefined, options: { json?: bo
       limit: member.limit ?? null,
       // Removed here (cns peer remove): it gets no record here from this mesh, and lists it signs are not taken.
       revoked: revoked.has(fingerprint(member.key)),
+      ...secretsKey(state, member.key),
     })),
     tokens: (state.list.tokens ?? []).map((token) => ({ name: token.name, fingerprint: fingerprint(token.key), limit: token.limit ?? null, forgetAfterMinutes: token.forget ?? FORGET_AFTER_MINUTES })),
     // This device, when it is a sandbox of the mesh: the name it gave itself and its token.
@@ -658,12 +672,16 @@ export function listMeshesCommand(name: string | undefined, options: { json?: bo
   }));
   if (options.json) { console.log(JSON.stringify(rows, null, 2)); return; }
   if (!rows.length) { console.error("This device is in no mesh. Start one with cns mesh create NAME, or join one with cns mesh join NAME --via DEVICE."); return; }
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     const joins = row.tokens.some((token) => token.name === JOIN_TOKEN_NAME);
     const allowed = row.admin !== "this device" ? `; members may use here: ${describeGrants(row.allow)}` : row.tokens.length || row.allow.length ? `; ${joins ? "devices that join with its token, and sandboxes," : "sandboxes"} may use here: ${describeGrants(row.allow)}` : "";
     console.log(`${row.name}: run by ${row.admin}, version ${row.version}${allowed}`);
-    for (const member of row.members) {
-      console.log(`  ${member.name}${member.admin ? " (admin)" : member.gateway ? " (gateway)" : ""}${member.revoked ? " (revoked)" : ""}\t${member.fingerprint}${member.limit ? `\tlimited to ${describeGrants(member.limit)}` : ""}`);
+    for (const [at, member] of row.members.entries()) {
+      const sealed = member.secretsKey ? `\tsecrets key ${member.secretsKey}` : "";
+      // In the list's order, so the list's name for it, which cns secret trust takes whatever this device calls it.
+      const trustAs = states[index]!.list.members[at]!.name;
+      const waiting = member.announced.length ? `\tannounced ${member.announced.join(", ")}: ${row.admin === "this device" ? `cns secret trust ${trustAs}` : `waits for cns secret trust on ${row.admin}`}` : "";
+      console.log(`  ${member.name}${member.admin ? " (admin)" : member.gateway ? " (gateway)" : ""}${member.revoked ? " (revoked)" : ""}\t${member.fingerprint}${member.limit ? `\tlimited to ${describeGrants(member.limit)}` : ""}${sealed}${waiting}`);
     }
     // The join token goes by its name in the list, which only the admin's cns mesh token gives it.
     if (row.sandbox?.token === JOIN_TOKEN_NAME) console.log(`  this device, as ${row.sandbox.name}: joined with the mesh's token; ${row.admin} lists it the first time they are both online`);
