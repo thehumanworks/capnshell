@@ -193,6 +193,44 @@ test("with --key-env, the daemon takes the key from CNS_SECRETS_KEY and needs no
   assert.deepEqual([status.unlocked, status.until], [true, null]);
   assert.match((await secret(bot, ["status"])).stdout, /STATE\s+unlocked while the daemon runs/);
   assert.equal((await secret(bot, ["get", "home", "TOKEN"])).stdout, "fake-token");
+
+  // No program cns starts gets the variable: not cns secret run's command, though it is set where cns runs,
+  const shown = `printf '%s|%s' "\${CNS_SECRETS_KEY-unset}" "\${TOKEN#fake-}"`;
+  bot.env.CNS_SECRETS_KEY = privateKey;
+  const run = await secret(bot, ["run", "--only", "TOKEN", "--", shown]);
+  const named = await secret(bot, ["run", "--env", "CNS_SECRETS_KEY=fake", "--", "true"]);
+  delete bot.env.CNS_SECRETS_KEY;
+  assert.deepEqual([run.code, run.stdout], [0, "unset|token"], run.stderr);
+  assert.equal(named.code, 1);
+  assert.match(named.stderr, /--env CNS_SECRETS_KEY: no command cns starts gets CNS_SECRETS_KEY, which holds this device's secrets key, so it cannot be set for one\./);
+  // and not one a paired device starts through the daemon, which was started with it, nor a named session there.
+  const laptop = await devices.device("laptop");
+  await devices.pair(bot, laptop);
+  const remote = await devices.cli(laptop, ["run", "bot", "--", `printf '%s' "\${CNS_SECRETS_KEY-unset}"`]);
+  assert.deepEqual([remote.code, remote.stdout], [0, "unset"], remote.stderr);
+  const sent = await devices.cli(laptop, ["run", "bot", "--env", "CNS_SECRETS_KEY=fake", "--", "true"]);
+  assert.equal(sent.code, 1);
+  const seen = path.join(bot.dir, "session-saw");
+  const session = await devices.cli(laptop, ["shell", "bot", "--name", "probe", "--", `printf '%s' "\${CNS_SECRETS_KEY-unset}" > '${seen}'; sleep 30`]);
+  assert.equal(session.code, 0, session.stderr);
+  await eventually("the session writes what it saw", () => existsSync(path.join(bot.dir, "session-saw")) && readFileSync(seen, "utf8") !== "");
+  assert.equal(readFileSync(seen, "utf8"), "unset");
+
+  // A restart takes no key along: the daemon took it out of its environment, so the next one starts locked and says so.
+  const restarted = await devices.cli(bot, ["daemon", "restart", "--state", bot.state]);
+  assert.equal(restarted.code, 0, restarted.stderr);
+  status = JSON.parse((await secret(bot, ["status", "--json"])).stdout) as Record<string, unknown>;
+  assert.deepEqual([status.daemon, status.unlocked], [true, false]);
+  assert.match((await secret(bot, ["status"])).stdout, /STATE\s+locked \(CNS_SECRETS_KEY=\.\.\. cns secret unlock; a restart or an upgrade of the daemon does not keep the key\)/);
+  const logs = readdirSync(path.dirname(bot.state)).filter((file) => file.endsWith(".log")).map((file) => readFileSync(path.join(path.dirname(bot.state), file), "utf8")).join("\n");
+  assert.match(logs, /Secrets: locked\. This device's secrets key is kept in CNS_SECRETS_KEY, which this daemon was started without, as a restart or an upgrade starts it\./);
+  assert.ok(!logs.includes(privateKey));
+  assert.ok((await secret(bot, ["get", "home", "TOKEN"])).stderr.includes(LOCKED));
+  bot.env.CNS_SECRETS_KEY = privateKey;
+  const unlocked = await secret(bot, ["unlock"]);
+  delete bot.env.CNS_SECRETS_KEY;
+  assert.equal(unlocked.code, 0, unlocked.stderr);
+  assert.equal((await secret(bot, ["get", "home", "TOKEN"])).stdout, "fake-token");
 });
 
 test("a locked device keeps receiving its mesh's secrets, and passes its own on once unlocked", { skip: process.platform === "win32", timeout: 240000 }, async (t) => {

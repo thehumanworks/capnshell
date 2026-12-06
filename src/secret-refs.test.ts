@@ -40,7 +40,8 @@ async function inConfig<T>(use: () => Promise<T> | T): Promise<T> {
   try { return await use(); } finally {
     if (saved.dir === undefined) delete process.env.CNS_CONFIG_DIR; else process.env.CNS_CONFIG_DIR = saved.dir;
     // What a refused run sets for cns's exit is not this test process's.
-    process.exitCode = saved.exitCode;
+    // Bun keeps an exit code set to undefined, so 0 stands for none.
+    process.exitCode = saved.exitCode ?? 0;
   }
 }
 

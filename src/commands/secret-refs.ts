@@ -2,6 +2,7 @@ import { readEnvFile } from "../env-file.js";
 import { errorMessage } from "../errors.js";
 import type { Identity } from "../identity.js";
 import { inMesh, readMesh } from "../mesh.js";
+import { SECRETS_KEY_VARIABLE } from "../program-env.js";
 import { begin, binding, hasReference, IDLE, parseEnvOption, referenceText, resolveOne, secretVariables, start, UnresolvedReference, type Binding, type SecretAddress } from "../refs.js";
 import { asVariable, readable, setup, type Found, type ReadPurpose } from "./secret-cli.js";
 import { secretsLocked, UNLOCK_HINT } from "./secret-open.js";
@@ -26,7 +27,11 @@ function unresolved(error: Error, after: string): never {
 /** The bindings in order: each --env-file's variables, file after file, then each --env. A later binding of a variable wins. */
 export function bindingsOf(options: BindingOptions): Binding[] {
   const fromFiles = (options.envFile ?? []).flatMap((file) => readEnvFile(file).map((entry) => binding(entry.name, entry.value, `${file}, line ${entry.line}`)));
-  return [...fromFiles, ...(options.env ?? []).map(parseEnvOption)];
+  const request = [...fromFiles, ...(options.env ?? []).map(parseEnvOption)];
+  // Dropped from every command's environment (program-env.ts): say so, rather than start a command without it.
+  const key = request.find((each) => each.variable.toUpperCase() === SECRETS_KEY_VARIABLE);
+  if (key) throw new Error(`${key.from}: no command cns starts gets ${SECRETS_KEY_VARIABLE}, which holds this device's secrets key, so it cannot be set for one.`);
+  return request;
 }
 
 /** The secret `ref` names, as this device reads it, or why it does not resolve. Opens no value. */
