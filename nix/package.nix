@@ -30,7 +30,7 @@ let
     '';
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-7y5eoZzJL5crR9hDoxQrfre7UH01xs8rEpV85sC9nzc=";
+    outputHash = "sha256-cHjnWW3ESZUfmkIJF/2cNqMLVoLTXmyNcMSjSzlVzwI=";
   };
 in
 stdenvNoCC.mkDerivation {
