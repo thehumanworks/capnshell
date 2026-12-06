@@ -23,12 +23,14 @@
     "typecheck": "bun node_modules/typescript/bin/tsc --noEmit",
     "start": "bun src/cli.ts",
     "test": "bun test --timeout 30000 ./src ./pi ./gateway",
+    "verify:specs": "bun scripts/verify-specs.ts",
     "test:compiled": "bun run build && CAPNWEB_TEST_BINARY=1 bun test --timeout 30000 ./src ./pi ./gateway"
   },
   "engines": {
     "bun": "1.4.4"
   },
   "dependencies": {
+    "@dotenvx/primitives": "4.4.0",
     "@modelcontextprotocol/server": "2.4.0",
     "@xterm/addon-serialize": "0.14.0",
     "@xterm/headless": "6.0.0",

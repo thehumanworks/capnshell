@@ -1,0 +1,71 @@
+{
+  "quint": "0.33.0",
+  "specs": [
+    {
+      "name": "conceal",
+      "title": "Secret values are concealed in a command's output",
+      "rules": ["noLeak", "shownIsExact", "cutAnywhere", "heldIsShort", "completeAtEnd", "oneMaskPerRun"],
+      "traces": { "seed": "0xc0ce01", "count": 12, "maxSteps": 9 }
+    },
+    {
+      "name": "refs",
+      "title": "A command gets exactly the variables that were named",
+      "rules": ["allOrNothing", "nothingOnFailure", "onlyNamed", "lastWins", "lockedMeansNo"],
+      "traces": { "seed": "0x5ef502", "count": 12, "maxSteps": 10 }
+    },
+    {
+      "name": "inject",
+      "title": "A config file is filled from a template without half-written or overwritten files",
+      "rules": ["neverPartial", "alwaysPrivate", "noClobber", "nothingOnFailure", "crashSafe"],
+      "traces": { "seed": "0x1e7ec3", "count": 12, "maxSteps": 25 }
+    },
+    {
+      "name": "audit",
+      "title": "A secret is read on this device only after the read is on record",
+      "rules": ["releasedWasLogged", "failClosed", "appendOnly", "refusedReleasesNothing"],
+      "traces": { "seed": "0xa0d174", "count": 12, "maxSteps": 12 }
+    },
+    {
+      "name": "protect",
+      "title": "A device locks its secrets with a second key",
+      "rules": ["atRest", "nothingLost", "protectLosesNothing", "readsNeedUnlock", "lockedHoldsNothing", "keptAlwaysOpens", "autoLock", "oneKey"],
+      "traces": { "seed": "0x9507ec5", "count": 12, "maxSteps": 25 }
+    },
+    {
+      "name": "trust",
+      "title": "Other devices seal to the key the mesh's admin endorsed",
+      "rules": ["protectedStaysProtected", "memberNeverGoesBack", "memberFollowsAdmin", "onlyFirstIsAutomatic", "ownersKeyStays"],
+      "traces": { "seed": "0x7205706", "count": 12, "maxSteps": 20 }
+    },
+    {
+      "name": "taint",
+      "title": "A command inside cns secret run is refused everything else",
+      "rules": ["attachedIsRefused", "noFalseTaint", "deadRunTaintsNobody", "neverServedInside"],
+      "traces": { "seed": "0x7a1e707", "count": 12, "maxSteps": 20 }
+    },
+    {
+      "name": "broker",
+      "title": "A command on another device uses a key without holding it",
+      "rules": ["keyStaysHome", "onlyRouteHost", "scoped", "runOnly", "deadAfterRun", "senderInRun"],
+      "traces": { "seed": "0xb50ce508", "count": 12, "maxSteps": 20 }
+    },
+    {
+      "name": "ask",
+      "title": "A marked secret is used only with a person's approval",
+      "rules": ["everyReleaseApproved", "onceIsOnce", "leaseBounded", "scopeBound", "expiredNeverApproves", "denyCooldown"],
+      "traces": { "seed": "0xa5c09", "count": 12, "maxSteps": 20 }
+    },
+    {
+      "name": "send",
+      "title": "A secret is handed over once, with a one-time code",
+      "rules": ["atMostOnce", "noDeliveryAfterEnd", "everyFailureCounts", "threeStrikes", "nothingKept"],
+      "traces": { "seed": "0x5e2d0a", "count": 12, "maxSteps": 12 }
+    },
+    {
+      "name": "filesgrant",
+      "title": "The files grant cannot reach the cns configuration folder",
+      "rules": ["noLeak", "noTamper", "pathStillFindsIt"],
+      "traces": { "seed": "0xf11e50b", "count": 12, "maxSteps": 15 }
+    }
+  ]
+}

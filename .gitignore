@@ -12,4 +12,6 @@ result-*
 relay-token
 .dev.vars
 evals/*/results/
+# What quint's Apalache backend leaves where it ran.
+_apalache-out/
 .claude/worktrees/
