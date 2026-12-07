@@ -53,6 +53,9 @@
               pkgs.bash
               pkgs.git
               pkgs.dotenvx
+              # Checks the formal rules in specs/: `bun run verify:specs`. It brings its own Java.
+              # mise.toml and specs/specs.json name the same version.
+              pkgs.quint
               # Reads what `cns --usage-spec` prints: `usage generate markdown`, `completion`
               # and `sdk`, which `bun run build:sdk` writes sdk/ with.
               self.packages.${system}.usage

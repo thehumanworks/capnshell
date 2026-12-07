@@ -5,6 +5,7 @@ import { remotePath } from "./commands/copy.js";
 import { failure, type Outcome } from "./commands/multi-run.js";
 import type { DeviceLink } from "./device-link.js";
 import { errorMessage } from "./errors.js";
+import { isConfigRefusal } from "./files-grant-rules.js";
 import type { ShellInfo } from "./shell.js";
 import { plain } from "./terminal.js";
 
@@ -319,8 +320,11 @@ export function leftOut(info: Pick<ShellInfo, "platform" | "cwd">, folder: strin
   return data ? [...SKIPPED, data] : SKIPPED;
 }
 
-/** Whether a stat failed for the file itself, as when it went meanwhile, rather than for the link. */
-const systemError = (error: unknown) => /^E[A-Z]+\b/.test(errorMessage(error));
+/**
+ * Whether a stat failed for the file itself, as when it went meanwhile, rather than for the link;
+ * or because the file, through a link, is in the device's cns configuration folder (files-grant.ts).
+ */
+const systemError = (error: unknown) => /^E[A-Z]+\b/.test(errorMessage(error)) || isConfigRefusal(errorMessage(error));
 
 /** The files under `folder` on a device whose names match, at most DEVICE_MATCHES of them, whether there were more, and how many paths were too long. */
 async function matchesOn(remote: Link["remote"], device: string, info: ShellInfo, folder: string, pattern: ReturnType<typeof namePattern>):

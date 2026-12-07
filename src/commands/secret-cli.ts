@@ -7,17 +7,26 @@ import { inMesh, listMeshes, readMesh, type MeshState } from "../mesh.js";
 import { peerNamePattern } from "../peer-files.js";
 import { getPeer, listPeers } from "../peers.js";
 import { bash, powershell, powershellArgs } from "../platform.js";
-import { heldSecrets, keepSecret, MAX_SECRETS, MAX_VALUE_BYTES, openSecret, sealSecret, secretNamePattern, type HeldSecret } from "../secrets.js";
+import { programEnv } from "../program-env.js";
+import { heldSecrets, keepSecret, MAX_SECRETS, MAX_VALUE_BYTES, sealSecret, secretNamePattern, type HeldSecret } from "../secrets.js";
+import { storedAtRest } from "../secrets-at-rest.js";
+import { readKeyFile } from "../secrets-key.js";
+import { IDENTITY } from "../protect-rules.js";
 import type { SecretsHere } from "../granted-shell.js";
+import { noCoreDumps } from "../no-core.js";
+import { recordedReadAsync, type ReadRecorder } from "../secret-reads.js";
 import { secureReady } from "../secure.js";
+import type { Patterns } from "../conceal.js";
+import { pipeConcealed, secretsOf, tooShort, variablePatterns } from "../concealed-output.js";
 import { versionOrder } from "../version.js";
 import { connectControl } from "./daemon.js";
+import { openHeld } from "./secret-open.js";
 
 interface StateOption { state?: string }
 interface DeviceOption { device?: string }
 
 /** This device's identity, with libsodium loaded for sealing and opening. */
-async function setup(): Promise<Identity> {
+export async function setup(): Promise<Identity> {
   await secureReady();
   return ensureIdentity().identity;
 }
@@ -35,7 +44,7 @@ function checkName(name: string): void {
 }
 
 /** The member `name` names: this device's name for a device, or the admin's name for a member, as cns mesh list shows. */
-function memberKey(state: MeshState, name: string): PublicKey {
+export function memberKey(state: MeshState, name: string): PublicKey {
   const peer = getPeer(name);
   if (peer?.sandbox && peer.mesh === state.name) throw new Error(`${name} is a sandbox of the mesh ${state.name}: it reads only what is set for the whole mesh. Leave out --device, or use a mesh of its own.`);
   const key = peer?.publicKey ?? state.list.members.find((member) => member.name === name)?.key;
@@ -84,12 +93,12 @@ function refsOf(flag: string, values: readonly string[]): SecretRef[] {
 }
 
 /** Every mesh this device is in and is still listed in, or a sandbox of (mesh.ts). */
-function memberMeshes(self: PublicKey): MeshState[] {
+export function memberMeshes(self: PublicKey): MeshState[] {
   return listMeshes().filter((state) => inMesh(state, self));
 }
 
 /** The meshes a command looks in: the one it names, else every mesh this device is in. */
-function meshesFor(ref: SecretRef, self: PublicKey): MeshState[] {
+export function meshesFor(ref: SecretRef, self: PublicKey): MeshState[] {
   return ref.mesh === undefined ? memberMeshes(self) : [memberOf(ref.mesh, self)];
 }
 
@@ -97,10 +106,10 @@ function meshesFor(ref: SecretRef, self: PublicKey): MeshState[] {
  * A secret under one name in one mesh, as a member reads it. `copies` holds one secret,
  * or more when two members set the same name: then nobody reads it until one is removed.
  */
-interface Found { state: MeshState; name: string; copies: HeldSecret[] }
+export interface Found { state: MeshState; name: string; copies: HeldSecret[] }
 
 /** What this device reads in `states`: for each name in a mesh, the secret set for this device alone, else the mesh's. */
-function readable(self: PublicKey, states: readonly MeshState[]): Found[] {
+export function readable(self: PublicKey, states: readonly MeshState[]): Found[] {
   const held = heldSecrets(self, states);
   return states.flatMap((state) => {
     const names = new Set(held.filter(({ record }) => record.mesh === state.name && record.admin === state.admin && record.value !== undefined
@@ -116,7 +125,7 @@ const sameSecret = (found: Found, ref: SecretRef) => found.name === ref.name && 
 const list = (names: readonly string[]) => names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join("");
 
 /** The one secret `ref` names among `found`. `choice` writes the way to name it in one mesh, for when several hold the name. */
-function single(found: readonly Found[], ref: SecretRef, choice: (mesh: string) => string, none: () => Error): Found {
+export function single(found: readonly Found[], ref: SecretRef, choice: (mesh: string) => string, none: () => Error): Found {
   const named = found.filter((secret) => sameSecret(secret, ref));
   if (named.length === 1) return named[0]!;
   if (!named.length) throw none();
@@ -124,21 +133,41 @@ function single(found: readonly Found[], ref: SecretRef, choice: (mesh: string) 
   throw new Error(`${ref.name} is in the meshes ${list(meshes)}. Say which: ${meshes.map(choice).join(", or ")}.`);
 }
 
-const noSecret = (ref: SecretRef) => () => new Error(`This device holds no secret ${ref.name}${ref.mesh === undefined ? "" : ` in ${ref.mesh}`}. cns secret list${ref.mesh === undefined ? "" : ` ${ref.mesh}`} shows the ones here. If it was set just now, check that this device's daemon runs: cns up.`);
+export const noSecret = (ref: SecretRef) => () => new Error(`This device holds no secret ${ref.name}${ref.mesh === undefined ? "" : ` in ${ref.mesh}`}. cns secret list${ref.mesh === undefined ? "" : ` ${ref.mesh}`} shows the ones here. If it was set just now, check that this device's daemon runs: cns up.`);
 
-/** The value of a secret found, which exactly one member must have set. */
-function open(identity: Identity, found: Found, scope = ""): Uint8Array {
+/**
+ * What a value is read for on this device: `get` prints it, `run` and `remote-run` (cns run
+ * --secret) give it to a command, `tool` to a program a paired device starts here, `inject`
+ * writes it into a file, `send` hands it to another machine and `broker` puts it in one request
+ * a command on another device made (cns run --broker), which never sees it.
+ */
+export type ReadPurpose = "get" | "run" | "remote-run" | "tool" | "inject" | "send" | "broker";
+
+/**
+ * The value of a secret found, which exactly one member must have set. Every read of a value
+ * on this device passes here, and says what it is for. `scope` is the --device part of the
+ * command that removes a doubled secret, for the message. The read is in the audit log before
+ * the value is opened, or it fails (secret-reads.ts), and this process, with what it starts,
+ * makes no core dumps from then on (no-core.ts). Once `cns secret protect` has begun, the daemon
+ * opens it (openHeld): the entry is written here, by the process that asks, before the daemon is
+ * asked, and the read fails while secrets are locked.
+ */
+export async function openFound(identity: Identity, found: Found, read: { purpose: ReadPurpose; scope?: string }, recorder?: ReadRecorder): Promise<Uint8Array> {
   const { state, name, copies } = found;
-  if (copies.length > 1) {
-    const owners = copies.map(({ record }) => nameOf(state, record.owner, identity.publicKey)).join(" and ");
-    throw new Error(`${name} in ${state.name} was set by both ${owners}. Remove one: on that device, run cns secret rm ${state.name} ${name}${scope}.`);
-  }
-  return openSecret(identity, copies[0]!);
+  const scope = read.scope ?? "";
+  noCoreDumps();
+  return await recordedReadAsync({ purpose: read.purpose, mesh: state.name, name }, async () => {
+    if (copies.length > 1) {
+      const owners = copies.map(({ record }) => nameOf(state, record.owner, identity.publicKey)).join(" and ");
+      throw new Error(`${name} in ${state.name} was set by both ${owners}. Remove one: on that device, run cns secret rm ${state.name} ${name}${scope}.`);
+    }
+    return await openHeld(identity, copies[0]!, read.purpose);
+  }, recorder);
 }
 
 /** A secret's value as an environment variable holds it: text, without the NUL byte no variable can hold. */
-function asVariable(identity: Identity, found: Found): string {
-  const value = open(identity, found);
+export async function asVariable(identity: Identity, found: Found, purpose: ReadPurpose): Promise<string> {
+  const value = await openFound(identity, found, { purpose });
   try {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(value);
     if (text.includes("\0")) throw new Error("NUL");
@@ -204,7 +233,7 @@ export function promptHidden(question: string): Promise<Uint8Array> {
  * Have the running daemon offer linked members what changed, through the same call that
  * passes on mesh lists. Returns what to tell the person, if anything.
  */
-async function share(options: StateOption): Promise<string | undefined> {
+export async function share(options: StateOption): Promise<string | undefined> {
   let control: Awaited<ReturnType<typeof connectControl>>;
   try { control = await connectControl(options.state); }
   catch { return "This device's daemon is not running, so no member gets it yet. Start it: cns up."; }
@@ -218,8 +247,11 @@ async function share(options: StateOption): Promise<string | undefined> {
   } finally { control.close(); }
 }
 
-/** The mesh a new secret goes to: the one named, else the only mesh this device is in. A guess here would hand the value to the wrong members. */
-function meshToSet(ref: SecretRef, self: PublicKey): MeshState {
+/**
+ * The mesh a new secret goes to: the one named, else the only mesh this device is in. A guess
+ * here would hand the value to the wrong members. `choice` writes the command that names a mesh.
+ */
+export function meshToSet(ref: SecretRef, self: PublicKey, choice = (mesh: string) => `cns secret set ${mesh}:${ref.name}`): MeshState {
   // A sandbox reads what members set for the whole mesh; nothing it set would reach them (secrets.ts).
   const states = meshesFor(ref, self).filter((state) => {
     if (state.sandbox?.key !== self) return true;
@@ -229,7 +261,37 @@ function meshToSet(ref: SecretRef, self: PublicKey): MeshState {
   if (states.length === 1) return states[0]!;
   if (!states.length) throw new Error("This device is in no mesh, so there is nowhere to set a secret. cns mesh create NAME starts one.");
   const meshes = states.map((state) => state.name);
-  throw new Error(`This device is in the meshes ${list(meshes)}. Say which gets ${ref.name}: ${meshes.map((mesh) => `cns secret set ${mesh}:${ref.name}`).join(", or ")}.`);
+  throw new Error(`This device is in the meshes ${list(meshes)}. Say which gets ${ref.name}: ${meshes.map(choice).join(", or ")}.`);
+}
+
+/**
+ * Whether this device may set `name` in `state`, for the member `device` alone or for every
+ * member, and how to keep a value under it: set and import both pass here. Throws, saying why,
+ * when another member set the name or this device keeps as many secrets as it may.
+ * `deviceName` is --device as typed, for the messages.
+ */
+export function settable(identity: Identity, state: MeshState, name: string, device: PublicKey | undefined, deviceName?: string): { changes: boolean; keep(value: Uint8Array): void } {
+  const self = identity.publicKey;
+  const mesh = state.name;
+  const held = heldSecrets(self, [state]);
+  const mine = held.find(({ record }) => record.owner === self && record.name === name && record.device === device);
+  const other = matching(held, state, name, device).find(({ record }) => record.owner !== self);
+  const scope = device === undefined ? "" : ` --device ${deviceName}`;
+  if (other) {
+    const owner = nameOf(state, other.record.owner, self);
+    throw new Error(`${name} in ${mesh}${device === undefined ? "" : ` for ${deviceName}`} was set by ${owner}, and only ${owner} changes it. On ${owner}, run: cns secret set ${mesh} ${name}${scope}, or cns secret rm ${mesh} ${name}${scope} there first.`);
+  }
+  if (!mine && held.length >= MAX_SECRETS) throw new Error(`This device keeps ${MAX_SECRETS} secrets of the mesh ${mesh}, as many as it may. Remove one first: cns secret rm ${mesh} NAME.`);
+  return {
+    changes: mine !== undefined,
+    keep(value) {
+      const now = Date.now();
+      // Versions only go up. Seconds since 1970 keep them going up even if this device lost its copy.
+      const version = Math.max((mine?.record.version ?? 0) + 1, Math.floor(now / 1000));
+      // On a protected device, sealed to the secrets key's public half, which needs no unlock.
+      keepSecret(storedAtRest(identity, sealSecret(identity, { mesh, admin: state.admin, name, ...device === undefined ? {} : { device }, version, setAt: new Date(now).toISOString() }, value)));
+    },
+  };
 }
 
 /** `cns secret set [MESH:]NAME [--device DEVICE]`: set a secret for every member of a mesh, or for one. */
@@ -241,23 +303,12 @@ export async function setSecret(first: string, second: string | undefined, optio
   const state = meshToSet(ref, self);
   const mesh = state.name;
   const device = options.device === undefined ? undefined : memberKey(state, options.device);
-  const held = heldSecrets(self, [state]);
-  const mine = held.find(({ record }) => record.owner === self && record.name === name && record.device === device);
-  const other = matching(held, state, name, device).find(({ record }) => record.owner !== self);
-  const scope = device === undefined ? "" : ` --device ${options.device}`;
-  if (other) {
-    const owner = nameOf(state, other.record.owner, self);
-    throw new Error(`${name} in ${mesh}${device === undefined ? "" : ` for ${options.device}`} was set by ${owner}, and only ${owner} changes it. On ${owner}, run: cns secret set ${mesh} ${name}${scope}, or cns secret rm ${mesh} ${name}${scope} there first.`);
-  }
-  if (!mine && held.length >= MAX_SECRETS) throw new Error(`This device keeps ${MAX_SECRETS} secrets of the mesh ${mesh}, as many as it may. Remove one first: cns secret rm ${mesh} NAME.`);
+  const setting = settable(identity, state, name, device, options.device);
   const value = await readValue(name);
-  const now = Date.now();
-  // Versions only go up. Seconds since 1970 keep them going up even if this device lost its copy.
-  const version = Math.max((mine?.record.version ?? 0) + 1, Math.floor(now / 1000));
-  keepSecret(sealSecret(identity, { mesh, admin: state.admin, name, ...device === undefined ? {} : { device }, version, setAt: new Date(now).toISOString() }, value));
+  setting.keep(value);
   value.fill(0);
   const readers = device === undefined ? `every member of ${mesh}, now and later` : `${options.device} and this device only`;
-  console.log(`${mine ? "Changed" : "Set"} ${name} in the mesh ${mesh}, readable by ${readers}.`);
+  console.log(`${setting.changes ? "Changed" : "Set"} ${name} in the mesh ${mesh}, readable by ${readers}.`);
   const hint = await share(options);
   console.log(hint ?? "Members linked now get it within seconds; others when they next link to any member.");
 }
@@ -290,7 +341,7 @@ export async function getSecret(first: string, second: string | undefined, optio
     ? single(readable(self, meshesFor(ref, self)), ref, (mesh) => `cns secret get ${mesh}:${ref.name}`, noSecret(ref))
     : single(setFor(self, ref, options.device), ref, (mesh) => `cns secret get ${mesh}:${ref.name}${scope}`,
       () => new Error(`This device holds no ${ref.name} set for ${options.device}${ref.mesh === undefined ? "" : ` in ${ref.mesh}`}. A secret set for one member is readable only there and on the device that set it.`));
-  const value = open(identity, found, scope);
+  const value = await openFound(identity, found, { purpose: "get", scope });
   process.stdout.write(value);
   if (process.stdout.isTTY) process.stdout.write("\n");
   value.fill(0);
@@ -302,11 +353,11 @@ export async function getSecret(first: string, second: string | undefined, optio
  * options, never in its text.
  */
 export async function secretEnv(values: readonly string[]): Promise<Record<string, string>> {
-  return variables(await setup(), refsOf("--secret", values), "--secret", noSecret);
+  return await variables(await setup(), refsOf("--secret", values), "--secret", "remote-run", noSecret);
 }
 
 /** The variables the secrets `refs` name become here. `flag` is what named them, for messages. */
-function variables(identity: Identity, refs: readonly SecretRef[], flag: string, none: (ref: SecretRef) => () => Error): Record<string, string> {
+async function variables(identity: Identity, refs: readonly SecretRef[], flag: string, purpose: ReadPurpose, none: (ref: SecretRef) => () => Error): Promise<Record<string, string>> {
   const self = identity.publicKey;
   const all = readable(self, memberMeshes(self));
   const env: Record<string, string> = {};
@@ -317,7 +368,7 @@ function variables(identity: Identity, refs: readonly SecretRef[], flag: string,
     const earlier = from.get(found.name);
     if (earlier !== undefined && earlier !== found.state.name) throw new Error(`${flag} names ${found.name} in both ${earlier} and ${found.state.name}, and the variable ${found.name} holds one value. Name one of them.`);
     from.set(found.name, found.state.name);
-    env[found.name] = asVariable(identity, found);
+    env[found.name] = await asVariable(identity, found, purpose);
   }
   return env;
 }
@@ -338,7 +389,7 @@ export function secretsHere(identity: Identity): SecretsHere {
     const held = summaries().map((secret) => `${secret.mesh}:${secret.name}`);
     return new Error(`This device holds no mesh secret ${ref.name}${ref.mesh === undefined ? "" : ` in ${ref.mesh}`}. ${held.length ? `It holds ${list(held)}.` : "It holds none."}`);
   };
-  return { list: summaries, variables: (names) => variables(identity, refsOf("secrets", names), "secrets", none) };
+  return { list: summaries, variables: (names) => variables(identity, refsOf("secrets", names), "secrets", "tool", none) };
 }
 
 /**
@@ -362,9 +413,21 @@ const steering = new RegExp(`^(${[
  * `cns secret run [--only NAMES | --exclude NAMES] -- COMMAND`: run a command on this device
  * with the secrets it reads as environment variables, each under its own name. The command
  * runs as `cns run` runs one on another device: in a fresh Bash (PowerShell on Windows),
- * with this terminal or these pipes as its input and output. Resolves with its exit status.
+ * with this terminal or these pipes as its input. Its output passes through pipes that conceal
+ * the values it was given, or with `noMask` goes to this terminal as it is. Resolves with its
+ * exit status.
  */
-export async function runWithSecrets(command: string, options: { only?: string[]; exclude?: string[] }): Promise<number> {
+export async function runWithSecrets(command: string, options: { only?: string[]; exclude?: string[]; env?: string[]; envFile?: string[]; noMask?: boolean }): Promise<number> {
+  // --env and --env-file name exactly what the command gets, and nothing else from cns (secret-refs.ts).
+  if (options.env || options.envFile) {
+    if (options.only || options.exclude) throw new Error(`--env and --env-file name every variable the command gets, so they do not go with --${options.only ? "only" : "exclude"}. Name each secret as --env VAR=cns://MESH/NAME, or use --only or --exclude without them.`);
+    const { bound } = await import("./secret-refs.js");
+    const { env: given, secret } = await bound(options, "run");
+    // The references' values are concealed, as every secret's is below; the literals are the person's own and are shown.
+    const { patterns, short } = options.noMask ? { patterns: undefined, short: [] } : variablePatterns(secretsOf(given, secret));
+    process.stderr.write(tooShort(short));
+    return await runLocal(command, { ...process.env, ...given }, patterns);
+  }
   if (options.only && options.exclude) throw new Error("Use --only or --exclude, not both.");
   const identity = await setup();
   const self = identity.publicKey;
@@ -398,15 +461,31 @@ export async function runWithSecrets(command: string, options: { only?: string[]
     }
   }
   const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const secret of chosen) env[secret.name] = asVariable(identity, secret);
-  return await runLocal(command, env);
+  const given: Record<string, string> = {};
+  for (const secret of chosen) env[secret.name] = given[secret.name] = await asVariable(identity, secret, "run");
+  // The values the command was given are concealed in what it prints, unless --no-mask (ADR 0027).
+  const { patterns, short } = options.noMask ? { patterns: undefined, short: [] } : variablePatterns(given);
+  process.stderr.write(tooShort(short));
+  // The command inherits this process's core size limit, 0 since the first value was read.
+  noCoreDumps();
+  return await runLocal(command, env, patterns);
 }
 
-/** Run `command` in this device's shell with `env`, on this process's own input and output, and resolve with its exit status. */
-function runLocal(command: string, env: NodeJS.ProcessEnv): Promise<number> {
+/**
+ * Run `command` in this device's shell with `env`, on this process's own input and output, and
+ * resolve with its exit status. With `conceal`, its stdout and stderr are pipes that pass through
+ * a filter each, which masks those patterns, and its stdin is still this process's.
+ */
+function runLocal(command: string, env: NodeJS.ProcessEnv, conceal?: Patterns): Promise<number> {
   const windows = process.platform === "win32";
   const terminal = !!process.stdin.isTTY;
-  const child = spawn(windows ? powershell() : bash, windows ? powershellArgs(command, terminal) : ["--noprofile", "--norc", "-c", command], { env, stdio: "inherit" });
+  const child = spawn(windows ? powershell() : bash, windows ? powershellArgs(command, terminal) : ["--noprofile", "--norc", "-c", command],
+    { env: programEnv(env), stdio: conceal ? ["inherit", "pipe", "pipe"] : "inherit" });
+  // Nobody reads the output any more, as under | head: end the command as a write to the closed pipe would.
+  const unread = () => { try { child.kill("SIGPIPE"); } catch { child.kill(); } };
+  const output = conceal
+    ? Promise.all([pipeConcealed(child.stdout!, process.stdout, conceal, unread), pipeConcealed(child.stderr!, process.stderr, conceal, unread)])
+    : Promise.resolve();
   const handlers = (["SIGINT", "SIGQUIT", "SIGTERM", "SIGHUP"] as const).map((signal) => {
     // At a terminal, Ctrl-C and Ctrl-\ reach the command as well as cns: passing them on would interrupt it twice.
     const handler = () => { if (!(terminal && (signal === "SIGINT" || signal === "SIGQUIT"))) child.kill(signal); };
@@ -417,7 +496,11 @@ function runLocal(command: string, env: NodeJS.ProcessEnv): Promise<number> {
   const done = () => { for (const [signal, handler] of handlers) process.off(signal, handler); };
   return new Promise((resolve, reject) => {
     child.once("error", (error) => { done(); reject(new Error(`Could not start the command: ${errorMessage(error)}`)); });
-    child.once("exit", (code, signal) => { done(); resolve(code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 1)); });
+    // Through pipes, the command is over once its output is: what the filters held back is written first.
+    child.once(conceal ? "close" : "exit", (code, signal) => void output.then(() => {
+      done();
+      resolve(code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 1));
+    }));
   });
 }
 
@@ -445,12 +528,21 @@ export async function removeSecret(first: string, second: string | undefined, op
   if (hint) console.log(hint);
 }
 
-/** `cns secret list [MESH]`: the secrets this device holds, by name, never values. */
-export async function listSecrets(mesh: string | undefined, options: { json?: boolean }): Promise<void> {
+/** The time --older-than names: so long before `now`, such as 90d or 12h. */
+export function olderThan(value: string, now = Date.now()): number {
+  const ago = /^(\d+)([smhd])$/.exec(value.trim());
+  if (!ago) throw new Error("--older-than takes a time ago: a number and s, m, h or d, such as 90d or 12h.");
+  return now - Number(ago[1]) * { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[ago[2] as "s" | "m" | "h" | "d"];
+}
+
+/** `cns secret list [MESH] [--older-than DURATION]`: the secrets this device holds, by name, never values. */
+export async function listSecrets(mesh: string | undefined, options: { json?: boolean; olderThan?: string }): Promise<void> {
+  // Only the secrets whose current version was set before then: the ones to rotate.
+  const before = options.olderThan === undefined ? undefined : olderThan(options.olderThan);
   const identity = await setup();
   const self = identity.publicKey;
   const states = mesh === undefined ? listMeshes() : [memberOf(mesh, self)];
-  const rows = heldSecrets(self, states).filter(({ record }) => record.value !== undefined).map(({ record, state }) => ({
+  const rows = heldSecrets(self, states).filter(({ record }) => record.value !== undefined && (before === undefined || Date.parse(record.setAt) < before)).map(({ record, state }) => ({
     mesh: record.mesh,
     name: record.name,
     for: record.device === undefined ? null : nameOf(state, record.device, self),
@@ -459,7 +551,12 @@ export async function listSecrets(mesh: string | undefined, options: { json?: bo
     setAt: record.setAt,
   })).sort((a, b) => a.mesh.localeCompare(b.mesh) || a.name.localeCompare(b.name) || (a.for ?? "").localeCompare(b.for ?? ""));
   if (options.json) { console.log(JSON.stringify(rows, null, 2)); return; }
+  if (!rows.length && before !== undefined) { console.error(`No secret here${mesh === undefined ? "" : ` in ${mesh}`} was set more than ${options.olderThan!.trim()} ago.`); return; }
   if (!rows.length) { console.error(`This device holds no secrets${mesh === undefined ? "" : ` in ${mesh}`}. Set one with: cns secret set MESH NAME.`); return; }
   const table = [["MESH", "NAME", "READ BY", "SET BY", "SET (UTC)"], ...rows.map((row) => [row.mesh, row.name, row.for ?? "all members", row.setBy, row.setAt.slice(0, 16).replace("T", " ")])];
   console.log(columns(table, paint(process.stdout)));
+  // Which members are protected, and which seal to this device's identity key still (secret-trust.ts).
+  const { keysSummary } = await import("./secret-trust.js");
+  const keys = keysSummary(identity, states, readKeyFile()?.publicKey ?? IDENTITY);
+  if (keys.length) console.log(`\n${keys.join("\n")}`);
 }

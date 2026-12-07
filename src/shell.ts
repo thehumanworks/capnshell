@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import type { Dirent } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import os from "node:os";
 import { RpcTarget } from "capnweb";
 import treeKill from "tree-kill";
@@ -10,6 +12,9 @@ import {
 import { listSkillFiles, listSkills, readSkillFile } from "./skills.js";
 import { NetworkProxy, PortForward, portSchema } from "./forward.js";
 import { bash, commandSchema, optionsSchema, powershell, powershellArgs, type RunOptions } from "./platform.js";
+import { filterFor } from "./concealed-output.js";
+import type { BrokerOption, SandboxBroker } from "./broker-sandbox.js";
+import { programEnv } from "./program-env.js";
 import {
   HandleScope, MAX_PTYS, openUnnamedPty, ptyOptionsSchema, PtyRegistry,
   type PtyOptions, type PtySession, type PtySessionOptions, type PtySink, type SessionHost,
@@ -28,7 +33,26 @@ export {
   HandleScope, NamedPty, PtyAttachment, PtyRegistry, PtySession, type SessionHandle, type SessionHost,
 } from "./pty.js";
 
+/** ShellApi's hashFile and glob with a check of their own (files-grant.ts), for GrantedShell alone. */
+export const hashThrough = Symbol("hashThrough");
+export const globThrough = Symbol("globThrough");
+
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
+
+/**
+ * The mesh secrets this device opened for a command, by the options object it runs with: run
+ * conceals their values in what the command prints (ADR 0027). Only code here sets them
+ * (granted-shell.ts), never a caller: the variables a caller sends in `env` are the caller's to
+ * conceal, as only it knows which are secrets and which are literals such as LOG_LEVEL=debug.
+ */
+const ownSecrets = new WeakMap<object, Readonly<Record<string, string>>>();
+
+/** `options`, whose `env` holds `secrets`, this device's own: run conceals them. */
+export function concealing<T extends object>(options: T, secrets: Readonly<Record<string, string>>): T {
+  ownSecrets.set(options, secrets);
+  return options;
+}
+
 /** Forks per shell that have not been released. */
 export const MAX_FORKS = 32;
 /** Commands running at once per shell. */
@@ -53,10 +77,23 @@ export interface ShellInfo {
 
 /**
  * The calls this release answers that earlier ones did not: hashFile, renameFile and writeFileAt's
- * `part`, with which cns cp continues a partial copy on this device, and moveFile, with which
- * cns mount renames a file or an empty folder.
+ * `part`, with which cns cp continues a partial copy on this device, moveFile, with which
+ * cns mount renames a file or an empty folder, and exec's `broker` option (cns run --broker).
  */
-export const FEATURES = ["hashFile", "renameFile", "moveFile"];
+export const FEATURES = ["hashFile", "renameFile", "moveFile", "broker"];
+/** exec's options: run's, and `broker`, the routes and channel of cns run --broker (broker-sandbox.ts). */
+export type ExecOptions = RunOptions & { broker?: BrokerOption };
+
+/** `options` without `broker` and with `variables` added, still concealing what `options` conceals. */
+function withVariables(options: ExecOptions, variables: Readonly<Record<string, string>>): RunOptions {
+  const { broker: _, ...rest } = options;
+  const env = (rest.env ?? {}) as Record<string, string>;
+  const twice = Object.keys(variables).find((name) => Object.hasOwn(env, name));
+  if (twice) throw new Error(`${twice} is given both as a variable and by --broker; give it once.`);
+  const next = { ...rest, env: { ...env, ...variables } };
+  const secrets = ownSecrets.get(options);
+  return secrets ? concealing(next, secrets) : next;
+}
 export interface RunResult {
   stdout: string;
   stderr: string;
@@ -145,7 +182,10 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
 
   info(): ShellInfo { return localShellInfo(); }
 
-  /** Start a command in a fresh noninteractive shell and resolve with how it ended once it has closed. */
+  /**
+   * Start a command in a fresh noninteractive shell and resolve with how it ended once it has closed.
+   * `filter` conceals the values of this device's own secrets among its variables in what it prints (`concealing`).
+   */
   #start(command: string, options: RunOptions, stdin = false) {
     if (this.#closed) throw new Error("This shell session is closed.");
     // RPC callers are not necessarily TypeScript: validate at the trust boundary.
@@ -160,7 +200,8 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
     const started = Date.now();
     const child = spawn(executable, args, {
       cwd,
-      ...env ? { env: { ...process.env, ...env } } : {},
+      // Never CNS_SECRETS_KEY, whether this process has it or the caller sent it (program-env.ts).
+      env: programEnv({ ...process.env, ...env }),
       stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: true,
       detached: !windows,
@@ -191,26 +232,28 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
         });
       });
     });
-    return { child, ended };
+    return { child, ended, filter: filterFor(ownSecrets.get(options)) };
   }
 
   async run(command: string, options: RunOptions = {}): Promise<RunResult> {
-    const { child, ended } = this.#start(command, options);
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
+    const { child, ended, filter } = this.#start(command, options);
+    const stdout: Uint8Array[] = [];
+    const stderr: Uint8Array[] = [];
     let remaining = MAX_OUTPUT_BYTES;
     let truncated = false;
     // Keep draining after the shared cap; max-buffer helpers usually kill the
     // process instead, which would change the shell's exit status and semantics.
-    const capture = (chunks: Buffer[], data: Buffer) => {
+    const capture = (chunks: Uint8Array[], data: Uint8Array) => {
       const length = Math.min(remaining, data.length);
       if (length) chunks.push(data.subarray(0, length));
       remaining -= length;
       if (length < data.length) truncated = true;
     };
-    child.stdout!.on("data", (data) => capture(stdout, data));
-    child.stderr!.on("data", (data) => capture(stderr, data));
+    // The values are concealed before the cap, so that the cap never cuts one and shows its start.
+    child.stdout!.on("data", (data: Buffer) => capture(stdout, filter ? filter.write("stdout", data) : data));
+    child.stderr!.on("data", (data: Buffer) => capture(stderr, filter ? filter.write("stderr", data) : data));
     const result = await ended;
+    if (filter) { capture(stdout, filter.end("stdout")); capture(stderr, filter.end("stderr")); }
     return { ...result, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), truncated };
   }
 
@@ -224,11 +267,22 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
    * input that fails, or sends something other than a chunk, kills the command too.
    * Releasing the shell kills the command and settles the call even while the
    * sink has not acknowledged output.
+   * With `broker` (cns run --broker), a listener on loopback serves the command alone, until it
+   * ends, and the command gets its URLs and placeholders as variables (broker-sandbox.ts).
    */
-  async exec(sink: ExecSink, command: string, options: RunOptions = {}, input?: ExecInput): Promise<ExecResult> {
+  async exec(sink: ExecSink, command: string, options: ExecOptions = {}, input?: ExecInput): Promise<ExecResult> {
     if (!sink || (typeof sink !== "object" && typeof sink !== "function")) throw new Error("An exec sink is required.");
     if (input !== undefined && input !== null && typeof input !== "object" && typeof input !== "function") throw new Error("An exec input must be an object with a read method.");
-    const { child, ended } = this.#start(command, options, !!input);
+    let broker: SandboxBroker | undefined;
+    if (options && typeof options === "object" && options.broker !== undefined) {
+      if (this.#closed) throw new Error("This shell session is closed.");
+      broker = await (await import("./broker-sandbox.js")).SandboxBroker.open(options.broker);
+    }
+    let started: { child: ChildProcess; ended: Promise<ExecResult>; filter: ReturnType<typeof filterFor> };
+    try { started = this.#start(command, broker ? withVariables(options, broker.variables) : options, !!input); }
+    catch (error) { await broker?.close(); throw error; }
+    broker?.admit(started.child.pid);
+    const { child, ended, filter } = started;
     const stdout = child.stdout!;
     const stderr = child.stderr!;
     let pending = Promise.resolve();
@@ -240,7 +294,7 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
       failure = error ?? new Error(fallback);
       killTree(child);
     };
-    const forward = (stream: "stdout" | "stderr", data: Buffer) => {
+    const forward = (stream: "stdout" | "stderr", data: Uint8Array) => {
       if (failure !== undefined) return;
       waiting++;
       stdout.pause();
@@ -256,8 +310,12 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
         }
       });
     };
-    stdout.on("data", (data: Buffer) => forward("stdout", data));
-    stderr.on("data", (data: Buffer) => forward("stderr", data));
+    const deliver = (stream: "stdout" | "stderr", data: Uint8Array) => {
+      const shown = filter ? filter.write(stream, data) : data;
+      if (shown.length) forward(stream, shown);
+    };
+    stdout.on("data", (data: Buffer) => deliver("stdout", data));
+    stderr.on("data", (data: Buffer) => deliver("stderr", data));
     if (input && child.stdin) {
       const stdin = child.stdin;
       // A command that exits, or closes its input, before reading all of it is not an error.
@@ -291,7 +349,11 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
     } finally {
       exited = true;
       child.stdin?.destroy();
+      // The broker ends with the command: its URL then refuses connections, and replies under way stop.
+      await broker?.close();
     }
+    // The output has ended: what the filters held back goes out after the rest.
+    if (filter) for (const stream of ["stdout", "stderr"] as const) { const rest = filter.end(stream); if (rest.length) forward(stream, rest); }
     // A released shell's caller is gone: do not wait on its sink.
     await Promise.race([pending, this.#released.promise]);
     if (failure !== undefined) throw failure;
@@ -348,10 +410,24 @@ export class ShellApi<H extends SessionHost = PtyRegistry> extends RpcTarget {
 
   /** The SHA-256 of a regular file's first `length` bytes, or all of it, worked out here, one file at a time. */
   async hashFile(path: string, length?: number) {
+    return this[hashThrough](path, length);
+  }
+
+  /**
+   * hashFile with the file opened by `opened`, and glob with each folder read by `list`: how a
+   * paired device's GrantedShell has them, its paths checked first (files-grant.ts). A symbol
+   * names each, so no device can call them over RPC.
+   */
+  async [hashThrough](path: string, length?: number, opened?: (file: string) => Promise<FileHandle>) {
     if (this.#closed) throw new Error("This shell session is closed.");
-    const turn = this.#hashing.then(() => hashFile(path, length, { stopped: () => this.#closed }));
+    const turn = this.#hashing.then(() => hashFile(path, length, { stopped: () => this.#closed, ...opened ? { opened } : {} }));
     this.#hashing = turn.catch(() => {});
     return turn;
+  }
+
+  async [globThrough](pattern: string, cwd: string, options: GlobOptions, list: (directory: string) => Promise<Dirent[]>) {
+    if (this.#closed) throw new Error("This shell session is closed.");
+    return globFiles(pattern, cwd, options, { stopped: () => this.#closed, list });
   }
 
   /** Put a partial copy, written with writeFileAt's `part`, in place over the file beside it it is named for. */

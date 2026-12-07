@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { RpcStub } from "capnweb";
 import { errorMessage } from "./errors.js";
+import { isConfigRefusal } from "./files-grant-rules.js";
 import { MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_WRITE_BYTES, partName, partOfPath, type DirectoryEntry, type FileChunk, type FileStat } from "./files.js";
 import type { ShellApi, ShellInfo } from "./shell.js";
 import { plain } from "./terminal.js";
@@ -140,7 +141,7 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
     const message = errorMessage(error);
     const status = /^ENOENT\b/.test(message) ? 404 : /^ENOTDIR\b/.test(message) ? 409 : /^EEXIST\b/.test(message) ? 412
       : /^(ENOSPC|EDQUOT)\b/.test(message) ? 507 : /^(EINVAL|ENAMETOOLONG)\b/.test(message) ? 400
-      : /^(EACCES|EPERM|EISDIR|ENOTEMPTY|ELOOP|EROFS|EBUSY|ETXTBSY|EXDEV)\b|^Cannot replace|in the way of the partial copy/.test(message) ? 403 : 502;
+      : /^(EACCES|EPERM|EISDIR|ENOTEMPTY|ELOOP|EROFS|EBUSY|ETXTBSY|EXDEV)\b|^Cannot replace|in the way of the partial copy|^Permission denied/.test(message) ? 403 : 502;
     return new DavError(status, `${device}: ${message}`);
   };
   const call = <T>(operation: (files: MountFiles, info: Pick<ShellInfo, "features" | "version">) => PromiseLike<T>, again = false): Promise<T> =>
@@ -339,7 +340,9 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
         const shown = entries.filter((each) => (each.kind === "file" || each.kind === "directory") && !isPart(each.name) && !(finder && finderName(each.name, folds)) && partOfPath(each.name, platform));
         const found: Resource[] = [];
         for (let index = 0; index < shown.length; index += STATS_AT_ONCE) {
-          const stats = await Promise.all(shown.slice(index, index + STATS_AT_ONCE).map((each) => look([...names, each.name])));
+          // What the device does not describe, as its cns configuration folder in a home folder, is not shown.
+          const stats = await Promise.all(shown.slice(index, index + STATS_AT_ONCE).map((each) => look([...names, each.name])
+            .catch((error: unknown) => { if (error instanceof DavError && isConfigRefusal(error.message)) return undefined; throw error; })));
           stats.forEach((each, offset) => { if (each && !each.symlink && (each.kind === "file" || each.kind === "directory")) found.push(resource(shown[index + offset]!.name, each)); });
         }
         const prefix = names.length ? `${key(names)}/` : "";

@@ -495,7 +495,7 @@ test("copy_files tells a daemon from before it to restart instead of failing wit
 });
 
 test("cns mcp copies a binary file and a folder between two devices linked to the daemon, and refuses a device that does not grant files", { skip: !posix, timeout: 120000 }, async (t) => {
-  const devices = await testDevices(t, "cns-mcp-copy-");
+  const devices = await testDevices(t, "cns-mcp-copy-", { config: ".cns" });
   const studio = await devices.device("studio");
   await devices.up(studio);
   const watcher = await connectControl(studio.state);

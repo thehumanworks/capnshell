@@ -15,6 +15,9 @@ on:
       - lint/**
       - skills/**
       - scripts/install.sh
+      - scripts/verify-specs.ts
+      - specs/**
+      - mise.toml
       - package.json
       - bun.lock
       - tsconfig.json
@@ -52,3 +55,21 @@ jobs:
       - name: Install ripgrep
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
       - run: bun run test
+
+  # The formal rules in specs/: every Quint model typechecks, its scenarios pass, and TLC visits
+  # every state it can reach without finding a rule broken.
+  specs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      # The version mise.toml names; scripts/verify-specs.ts refuses any other.
+      - run: npm install --global @informalsystems/quint@0.33.0
+      # The runner image carries this JDK; quint fetches the checker it runs on it.
+      - name: Check the specs
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64" PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          bun run verify:specs

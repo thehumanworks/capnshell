@@ -3,7 +3,7 @@ import type { RpcStub } from "capnweb";
 import { formatSessions } from "./commands/one-shot.js";
 import { errorMessage } from "./errors.js";
 import {
-  MAX_TIMEOUT_MS, type ExecInput, type ExecResult, type ExecSink, type PtyOptions, type PtySessionInfo, type PtySessionOptions, type PtySink, type RunOptions, type RunResult, type ShellApi, type ShellInfo,
+  MAX_TIMEOUT_MS, type ExecInput, type ExecOptions, type ExecResult, type ExecSink, type PtyOptions, type PtySessionInfo, type PtySessionOptions, type PtySink, type RunOptions, type RunResult, type ShellApi, type ShellInfo,
 } from "./shell.js";
 import { attachSession, attachTerminal, type RemoteNamedPty, type RemotePty } from "./terminal.js";
 
@@ -51,7 +51,7 @@ export interface ConnectionController extends PeerController {
    * Like run, but stream the output to `sink` as it arrives and, with `input`, feed the
    * command's standard input from it.
    */
-  exec(id: string, sink: ExecSink, command: string, options: RunOptions, input?: ExecInput): Promise<ExecResult>;
+  exec(id: string, sink: ExecSink, command: string, options: ExecOptions, input?: ExecInput): Promise<ExecResult>;
   /** The peer's file operations on this connection. Unlike `shell`, they need only the files grant. */
   files(id: string): RemoteFiles;
 }

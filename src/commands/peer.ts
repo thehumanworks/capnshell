@@ -10,6 +10,7 @@ import type { PtyExit, SessionHost } from "../pty.js";
 import { daemonSessions, type HeldSessions } from "../held-sessions.js";
 import type { ConnectionController } from "../console.js";
 import { errorMessage, printable, strictlyPrintable } from "../errors.js";
+import { noCoreDumps } from "../no-core.js";
 import type { DaemonConfig, PeerConfig } from "../options.js";
 import { RefusingShell } from "../refusing-shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
@@ -36,6 +37,8 @@ import { afterDialFailure, dialTurn, keepsOutbound, onDialed, onInbound, redialD
 import { isRegistered, RELAY_PING_MS, startRegistration, stepRegistration, type Registration, type RegistrationEffect, type RegistrationEvent } from "../relay-registration.js";
 import { admitSandbox, adoptGuest, answerJoin, applyMeshes, droppedBy, inMesh, listMeshes, listsFor, newerLists, readJoinToken, removeMesh, savedCertFor, savedRecords, signList, staleSandboxes, tokenOf, withSandboxes, writeJoinToken, writeMesh, type MeshState, type SignedList } from "../mesh.js";
 import { secretsFor, takeSecrets, type SecretCopy } from "../secrets.js";
+import { holdSecretsHere, SecretsLock } from "../secrets-at-rest.js";
+import { keysFor, refreshKeys, sealingKeys, takeKeys } from "../secrets-trust.js";
 import { secretsHere } from "./secret-cli.js";
 import { auditLog } from "../audit.js";
 import { CommandQueue, type QueuedShell } from "../queue.js";
@@ -96,6 +99,8 @@ const FAREWELL_MS = 2000;
  */
 export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void> {
   const daemon = config.role === "daemon" ? config : undefined;
+  // The daemon opens secrets for the programs paired devices start here, and they inherit its limit: no core dumps (no-core.ts).
+  if (daemon) noCoreDumps();
   const command = config.role !== "daemon" ? config : undefined;
   const sessions = new Map<string, Session>();
   const announce = (message: string) => { if (daemon) console.log(message); };
@@ -121,6 +126,16 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
   const identity: Identity = ensureIdentity().identity;
   /** The mesh secrets this device reads, for the programs paired devices start here. */
   const localSecrets = secretsHere(identity);
+  /**
+   * The daemon's hold on this device's second key for secrets (secrets-at-rest.ts), which takes
+   * CNS_SECRETS_KEY out of this process's environment now, before anything is started.
+   */
+  const secretsLock = daemon ? new SecretsLock(identity, {
+    states: () => meshStates(),
+    say: announce,
+    // Unlocked, what could not be passed on while locked is.
+    unlocked: () => { for (const session of sessions.values()) if (session.peer?.daemon && session.info) void exchangeSecrets(session); },
+  }) : undefined;
   /** What paired devices do here, one line each in the audit log (audit.ts). */
   const audit = auditLog();
   /**
@@ -153,7 +168,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     if (!entry) throw new AuthError("not-paired", "Not paired with this device.");
     const grants: GrantHolder = { current: entry.grants.incoming };
     const owner = fingerprint(publicKey);
-    return { local: new GrantedShell(new ShellApi(ptys, { owner }), grants, entry.name, owner, advertisedToPeers, answerMeshes(publicKey), answerSecrets(publicKey), localSecrets, audit, lanFor(entry, daemon, grants), joinFrom(publicKey)), name: entry.name, grants };
+    return { local: new GrantedShell(new ShellApi(ptys, { owner }), grants, entry.name, owner, advertisedToPeers, answerMeshes(publicKey), answerSecrets(publicKey), localSecrets, audit, lanFor(entry, daemon, grants), joinFrom(publicKey), answerKeys(publicKey)), name: entry.name, grants };
   }
   /**
    * This device's network cards, for cns wake: told only over a standing link to another daemon, and
@@ -262,6 +277,9 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     stopping = true;
     process.exitCode = code;
     cancelled.abort();
+    // The key goes with the daemon.
+    secretsLock?.lock();
+    holdSecretsHere(undefined);
     queue?.stop();
     // They stay saved, and start again with the next daemon.
     const forwarding = forwards?.close();
@@ -388,7 +406,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
         if (session.peer) touchSandbox(session.peer.publicKey);
         if (session.peer?.daemon) {
           void learnFromPeer(session);
-          void exchangeMeshes(session).then(() => exchangeSecrets(session));
+          void exchangeMeshes(session).then(() => exchangeKeys(session)).then(() => exchangeSecrets(session));
           queue?.linked(session.peer.publicKey);
           dialRefusals.delete(session.peer.publicKey);
           forwards?.linked(session.peer.publicKey);
@@ -525,8 +543,10 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     for (const entry of listPeers(() => {})) if (entry.mesh !== undefined || guestOf.has(entry.publicKey)) dial(entry.name);
     if (plan.create.length) announce(`Mesh members saved: ${plan.create.map(({ name }) => name).join(", ")}.`);
     if (plan.remove.length) announce(`Mesh members removed: ${plan.remove.map(({ name }) => name).join(", ")}.`);
-    // Lists first, so a device that just joined is a member when it is offered secrets.
-    for (const session of sessions.values()) if (session.peer?.daemon && session.info) void exchangeMeshes(session).then(() => exchangeSecrets(session));
+    // Lists first, so a device that just joined is a member when it is offered secrets; then the
+    // keys members announced and the admin endorsed, so each secret is sealed to the key endorsed.
+    refreshKeysHere();
+    for (const session of sessions.values()) if (session.peer?.daemon && session.info) void exchangeMeshes(session).then(() => exchangeKeys(session)).then(() => exchangeSecrets(session));
   }
 
   /** A device's GrantedShell.meshes: what went wrong here is reported here, not to the device. */
@@ -587,7 +607,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
    */
   function takeSecretsFrom(from: PublicKey, offered: unknown): void {
     if (!daemon || stopping) return;
-    const kept = takeSecrets(from, identity, meshStates(), offered);
+    const kept = takeSecrets(from, identity, meshStates(), offered, secretsLock?.atRest());
     if (!kept.length) return;
     announce(`Mesh secrets updated: ${kept.map((record) => `${record.mesh}/${record.name}${record.value ? "" : " (removed)"}`).join(", ")}.`);
     for (const session of sessions.values()) if (session.peer?.daemon && session.info && session.peer.publicKey !== from) void exchangeSecrets(session);
@@ -598,7 +618,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     try {
       if (!daemon || stopping) return [];
       takeSecretsFrom(from, offered);
-      return secretsFor(from, identity, meshStates());
+      return secretsFor(from, identity, meshStates(), secretsLock?.atRest(), sealingKeys());
     } catch (error) {
       announce(`Mesh secrets: ${errorMessage(error)}`);
       throw new Error("The device could not take or offer its mesh secrets.");
@@ -611,12 +631,67 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     const remote = session.remote as unknown as RpcStub<{ secrets(offered: unknown): unknown[] }>;
     let answer: unknown;
     try {
-      const offered = secretsFor(peer.publicKey, identity, meshStates());
+      const offered = secretsFor(peer.publicKey, identity, meshStates(), secretsLock?.atRest(), sealingKeys());
       try { answer = await remote.secrets(offered); } catch { return; }
       if (!sessions.has(session.id) || stopping) return;
       takeSecretsFrom(peer.publicKey, answer);
     } catch (error) {
       announce(`Mesh secrets: ${errorMessage(error)}`);
+    }
+  }
+
+  /**
+   * Note here what this device knows itself of secrets keys: its own announcement and, in a mesh
+   * it runs, an endorsement of each member's first key (secrets-trust.ts). What went wrong is
+   * reported here.
+   */
+  function refreshKeysHere(): boolean {
+    try { return refreshKeys(identity, listMeshes()); }
+    catch (error) { announce(`Secrets keys: ${errorMessage(error)}`); return false; }
+  }
+
+  /**
+   * Take the secrets keys a device offered (secrets-trust.ts): announcements members signed and
+   * endorsements their mesh's admin signed that are newer than this device's. What changed goes on
+   * to every other linked device, and so do the secrets, now sealed to the keys endorsed.
+   */
+  function takeKeysFrom(from: PublicKey, offered: unknown): void {
+    if (!daemon || stopping) return;
+    if (!takeKeys(from, identity, listMeshes(), offered)) return;
+    announce("Mesh secrets keys updated.");
+    for (const session of sessions.values()) {
+      if (session.peer?.daemon && session.info && session.peer.publicKey !== from) void exchangeKeys(session).then(() => exchangeSecrets(session));
+    }
+  }
+
+  /** A device's GrantedShell.secretKeys: what went wrong here is reported here, not to the device. */
+  const answerKeys = (from: PublicKey) => (offered: unknown): unknown => {
+    if (!daemon || stopping) throw new Error("This device's daemon is stopping.");
+    try {
+      takeKeysFrom(from, offered);
+      return keysFor(from, identity, listMeshes());
+    } catch (error) {
+      announce(`Secrets keys: ${errorMessage(error)}`);
+      throw new Error("The device could not take or offer its secrets keys.");
+    }
+  };
+
+  /**
+   * Swap the secrets keys announced and endorsed with a device on a standing link. A cns older than
+   * them answers nothing, and nothing changes: it seals to identity keys, as before.
+   */
+  async function exchangeKeys(session: Session) {
+    const peer = session.peer!;
+    const remote = session.remote as unknown as RpcStub<{ secretKeys(offered: unknown): unknown }>;
+    let answer: unknown;
+    try {
+      refreshKeysHere();
+      const offered = keysFor(peer.publicKey, identity, listMeshes());
+      try { answer = await remote.secretKeys(offered); } catch { return; }
+      if (!sessions.has(session.id) || stopping) return;
+      takeKeysFrom(peer.publicKey, answer);
+    } catch (error) {
+      announce(`Secrets keys: ${errorMessage(error)}`);
     }
   }
 
@@ -831,6 +906,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
     cancelOneOff: (id) => oneOffs.cancel(id),
     queue: queue!,
     forwards: forwards!,
+    secrets: secretsLock?.control(),
   } : undefined;
 
   /** Keep a link to a paired device, redialing its saved addresses, and this daemon's relay, with backoff while this daemon runs. */
@@ -897,7 +973,7 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       const via = isRelayAddress(url) ? "relay" : "direct";
       const grants: GrantHolder = { current: current.grants.incoming };
       const owner = fingerprint(current.publicKey);
-      const local = new GrantedShell(new ShellApi(ptys, { owner }), grants, name, owner, advertisedToPeers, answerMeshes(current.publicKey), answerSecrets(current.publicKey), localSecrets, audit, lanFor(current, true, grants), joinFrom(current.publicKey));
+      const local = new GrantedShell(new ShellApi(ptys, { owner }), grants, name, owner, advertisedToPeers, answerMeshes(current.publicKey), answerSecrets(current.publicKey), localSecrets, audit, lanFor(current, true, grants), joinFrom(current.publicKey), answerKeys(current.publicKey));
       const remote = rpcSession<ShellApi>(channel, local);
       const session = register({ close: (reason) => channel.close(reason), outbound: true, via, dialed: url }, local, remote, new URL(url).host, { name, publicKey: current.publicKey, daemon: true });
       session.grants = grants;
@@ -1091,6 +1167,9 @@ export async function startPeer(config: PeerConfig | DaemonConfig): Promise<void
       // endpoint does not answer, and after a reboot its pid may belong to another process, so only
       // the endpoint decides. A state file whose daemon answers is kept, and this start then fails.
       if (daemon.service) await removeStaleState(daemon.state, { ignorePid: true });
+      // Reads in this process, a paired device's program with `secrets`, go through the daemon's key.
+      holdSecretsHere(secretsLock);
+      try { secretsLock?.start(); } catch (error) { announce(`Secrets: ${errorMessage(error)}`); }
       controlCleanup = await serveControl(controller, () => { void stop(); }, daemon.state,
         { url: daemon.url, bind: daemon.bind, port: daemon.port, remote: daemon.remote, service: daemon.service, keepsSessions: keeps, upgradesItself: true, get findsMise() { return findMise() !== undefined; }, ...relay ? { relay } : {} }, pairing);
       if (stopping) { await Promise.all([controlCleanup(), listener.stop(true)]); return; }

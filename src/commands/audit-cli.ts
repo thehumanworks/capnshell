@@ -2,7 +2,7 @@ import { auditPath, followAuditLog, readAuditLog, type AuditEntry } from "../aud
 import { strictlyPrintable } from "../errors.js";
 import { describeExit } from "../session-text.js";
 
-export interface AuditOptions { peer?: string; since?: string; limit?: string; json?: boolean; follow?: boolean }
+export interface AuditOptions { peer?: string; since?: string; limit?: string; json?: boolean; follow?: boolean; secrets?: boolean }
 
 const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
@@ -23,9 +23,11 @@ function span(ms: number): string {
 }
 
 function result(entry: AuditEntry, live: boolean): string {
-  // An upgrade's check, which says how it ended.
+  // An upgrade's check, or a secret's read, which says how it ended.
   if (typeof entry.outcome === "string" && entry.phase !== "start") return entry.outcome;
   if (entry.error !== undefined) return "failed";
+  // A read whose outcome the log did not take may have handed its value over: only its start is sure.
+  if (entry.phase === "start" && entry.action === "secret.read") return live ? "started" : "may have been released";
   // Still running, or its daemon stopped first; or, as --follow prints it, just started.
   if (entry.phase === "start") return live ? "started" : "no end recorded";
   if (entry.exitCode === undefined && entry.signal === undefined) return "ok";
@@ -34,8 +36,25 @@ function result(entry: AuditEntry, live: boolean): string {
   return Number.isNaN(took) ? exit : `${exit} after ${span(took)}`;
 }
 
+/** What each purpose of a secret's read (ReadPurpose) was, as the one who asked typed it. */
+const PURPOSES: Record<string, string> = {
+  get: "cns secret get", run: "cns secret run", "remote-run": "cns run --secret", tool: "cns daemon, for a paired device's program",
+  inject: "cns secret inject", send: "cns secret send", broker: "cns run --broker",
+};
+
+/** Who asked for a secret's value: what it was for, then the processes that started the one that read it, nearest first. */
+export function askedBy(entry: AuditEntry): string {
+  const purpose = typeof entry.purpose === "string" ? PURPOSES[entry.purpose] ?? entry.purpose : "unknown";
+  const callers = Array.isArray(entry.callers) ? entry.callers.slice(1).map((caller) => typeof caller?.name === "string" ? caller.name : "unknown") : [];
+  return [purpose, ...callers].join(" <- ");
+}
+
+/** A secret as cns names it: MESH:NAME. */
+const secretOf = (entry: AuditEntry) => typeof entry.mesh === "string" ? `${entry.mesh}:${entry.target}` : entry.target;
+
 /** The target as people read it: a command with where it ran, the secrets and variable names it got, and why it failed. */
 function target(entry: AuditEntry): string {
+  if (entry.action === "secret.read") return `${secretOf(entry)} for ${askedBy(entry)}${entry.error === undefined ? "" : `: ${entry.error}`}`;
   const program = entry.action === "session.start" ? `${entry.target}: ${entry.command ?? "(login shell)"}`
     : entry.action === "net.proxy" && typeof entry.connections === "number" ? `${entry.target}: ${entry.connections} connections, ${Number(entry.refused) || 0} refused`
     : entry.action === "file.move" && typeof entry.to === "string" ? `${entry.target} -> ${entry.to}` : entry.target;
@@ -59,6 +78,19 @@ export function formatAudit(entries: readonly AuditEntry[], { widths = [], live 
 }
 
 /**
+ * Reads of secrets on this device as a table, as cns audit --secrets prints them: when, how each
+ * ended, which secret, and who asked. `widths` and `live` as for formatAudit.
+ */
+export function formatSecretReads(entries: readonly AuditEntry[], { widths = [], live = false }: { widths?: number[]; live?: boolean } = {}): string {
+  const table = [...live ? [] : [["TIME (UTC)", "ACTION", "RESULT", "SECRET", "ASKED BY"]], ...entries.map((entry) => [
+    entry.start.slice(0, 19).replace("T", " "), entry.action, result(entry, live), secretOf(entry),
+    `${askedBy(entry)}${entry.error === undefined ? "" : ` (${entry.error})`}`,
+  ].map(strictlyPrintable))];
+  for (const row of table) row.forEach((cell, index) => { widths[index] = Math.max(cell.length, widths[index] ?? 0); });
+  return table.map((row) => row.map((cell, index) => index === row.length - 1 ? cell : cell.padEnd(widths[index]!)).join("  ")).join("\n");
+}
+
+/**
  * `value` as JSON that is safe to print: a device chose the text, and JSON leaves DEL, the C1
  * controls, format characters and line separators as they are, so they come escaped as \uXXXX.
  * The C0 controls JSON escapes itself; a newline left is one of the layout's.
@@ -76,20 +108,28 @@ function oncePerAction(entries: readonly AuditEntry[]): AuditEntry[] {
 
 /**
  * `cns audit`: the newest entries of this device's audit log, newest first: what paired devices
- * did here. `--peer` takes a device's name here or its fingerprint; `--since` keeps what ended
- * since then, or, for what has no end, started since then. `--follow` goes on, as follow() does.
+ * did here, and the reads of secrets' values here. `--peer` takes a device's name here or its
+ * fingerprint; `--since` keeps what ended since then, or, for what has no end, started since then;
+ * `--secrets` keeps the reads of secrets, in a table of their own. `--follow` goes on, as follow() does.
  */
 export function audit(options: AuditOptions): void | Promise<void> {
   const limit = options.limit === undefined ? 50 : Number(options.limit);
   if (!Number.isInteger(limit) || limit < 1) throw new Error("--limit takes a number of entries, such as 100.");
   const since = options.since === undefined ? undefined : sinceTime(options.since);
   const matches = (entry: AuditEntry) => (options.peer === undefined || entry.peer === options.peer || entry.fingerprint === options.peer)
-    && (since === undefined || Date.parse(entry.end ?? entry.start) >= since);
-  if (options.follow) return follow(options.json === true, matches, limit);
+    && (since === undefined || Date.parse(entry.end ?? entry.start) >= since)
+    && (!options.secrets || entry.action === "secret.read");
+  const format = options.secrets ? formatSecretReads : formatAudit;
+  if (options.follow) return follow(options.json === true, matches, limit, format);
   const entries = oncePerAction(readAuditLog()).filter(matches).reverse().slice(0, limit);
   if (options.json) { console.log(printableJson(entries, 2)); return; }
-  if (entries.length) { console.log(formatAudit(entries)); return; }
+  if (entries.length) { console.log(format(entries)); return; }
   const filtered = options.peer !== undefined || since !== undefined;
+  if (options.secrets) {
+    console.error(filtered ? "No reads of secrets match. Run cns audit --secrets without --peer and --since to see them all."
+      : `No read of a secret recorded yet in ${auditPath()}: cns records there each read of a secret's value on this device.`);
+    return;
+  }
   console.error(filtered ? "No entries match. Run cns audit without --peer and --since to see them all."
     : `Nothing recorded yet in ${auditPath()}: the daemon records there what paired devices do on this device.`);
 }
@@ -101,21 +141,21 @@ export function audit(options: AuditOptions): void | Promise<void> {
  * status SIGPIPE gives. A cancelled `cns run` ends it with the rest of the command: the daemon there
  * kills the command's process group, or its process tree on Windows.
  */
-async function follow(json: boolean, matches: (entry: AuditEntry) => boolean, limit: number): Promise<void> {
+async function follow(json: boolean, matches: (entry: AuditEntry) => boolean, limit: number, format = formatAudit): Promise<void> {
   const closed = new AbortController();
   const close = () => { process.exitCode = 141; closed.abort(); };
   // console.log drops what a closed pipe refuses; write says so.
   const print = (text: string) => { process.stdout.write(`${text}\n`, (error) => { if (error) close(); }); };
   process.stdout.on("error", close);
   // As wide as the widest action, session.attach, and most results, such as exited 0 after 12s,
-  // so that rows printed later line up after a backlog of short ones.
-  const widths = [0, 0, 14, 18];
+  // so that rows printed later line up after a backlog of short ones; for reads of secrets, the widest result.
+  const widths = format === formatSecretReads ? [0, 11, 22] : [0, 0, 14, 18];
   let first = true;
   try {
     await followAuditLog(auditPath(), (entries) => {
       const shown = first ? oncePerAction(entries).filter(matches).slice(-limit) : entries.filter(matches);
       if (json) for (const entry of shown) print(printableJson(entry));
-      else if (first || shown.length) print(formatAudit(shown, { widths, live: !first }));
+      else if (first || shown.length) print(format(shown, { widths, live: !first }));
       first = false;
     }, { signal: closed.signal });
   } finally { process.stdout.off("error", close); }

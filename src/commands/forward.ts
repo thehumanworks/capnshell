@@ -2,6 +2,7 @@ import type { RpcStub } from "capnweb";
 import { AuthError } from "../auth.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { columns, paint } from "../color.js";
+import { isConfigRefusal } from "../files-grant-rules.js";
 import { portSchema, type PortForward } from "../forward.js";
 import type { KeepRequest, KeepResult, KeptForward } from "../kept-forwards.js";
 import { allowHint, resolvePeer } from "../peers.js";
@@ -29,7 +30,8 @@ export function linkFailure(error: unknown, device: string, first: boolean, deni
   if (error instanceof AuthError && (error.code === "not-paired" || error.code === "identity-changed" || error.code === "invalid-proof")) {
     return new Final(`${device} ${first ? "does not accept" : "no longer accepts"} this device (${message}).`, 3);
   }
-  if (/^Permission denied/.test(message)) {
+  // A refusal of one path, the device's cns configuration folder, is not a refusal of the device: it fails that request alone.
+  if (/^Permission denied/.test(message) && !isConfigRefusal(message)) {
     return new Final(`${device} ${first ? "does not let" : "no longer lets"} this device ${denied}. ${allowHint(message, device) ?? message}`, 4);
   }
   if (feature && new RegExp(`^'${feature}' is not a function`).test(message)) return new Final(`${device} runs a cns from before cns ${feature}; update it: cns upgrade ${device}`, 1);

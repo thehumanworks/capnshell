@@ -38,7 +38,7 @@ test("a device's handshake is read with or without a version, and an odd one is 
   assert.equal(infoSchema.parse({ ...info, version: "\u001b]0;pwned\u0007" }).version, undefined);
   assert.equal(infoSchema.parse({ ...info, version: { major: 1 } }).version, undefined);
   // The calls it answers that older releases do not: only names are kept, and none from an older release.
-  assert.deepEqual(localShellInfo().features, ["hashFile", "renameFile", "moveFile"]);
+  assert.deepEqual(localShellInfo().features, ["hashFile", "renameFile", "moveFile", "broker"]);
   assert.equal(infoSchema.parse(info).features, undefined);
   assert.deepEqual(infoSchema.parse({ ...info, features: ["hashFile", 3, "\u001b]0;pwned\u0007", "renameFile"] }).features, ["hashFile", "renameFile"]);
   assert.equal(infoSchema.parse({ ...info, features: "hashFile" }).features, undefined);

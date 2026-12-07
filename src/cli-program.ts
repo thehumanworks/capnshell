@@ -45,11 +45,21 @@ export function createCli(): AnyCommand {
       process.exitCode = await queueRun(config);
       return;
     }
-    // --secret: read and open the secrets here, before anything connects. They travel as the
-    // program's environment in the command's options, never in the command's text.
-    if (config.secrets) {
-      const { secretEnv } = await import("./commands/secret-cli.js");
-      config = { ...config, env: await secretEnv(config.secrets) };
+    // --secret, --env and --env-file: read and open the secrets here, before anything connects.
+    // They travel as the program's environment in the command's options, never in the command's
+    // text. --env and --env-file come after --secret, so they win for a variable both name.
+    if (config.secrets || config.bindings) {
+      const [{ secretEnv }, { bound }] = await Promise.all([import("./commands/secret-cli.js"), import("./commands/secret-refs.js")]);
+      const secrets = config.secrets ? await secretEnv(config.secrets) : {};
+      const bindings = config.bindings ? await bound(config.bindings, "remote-run") : { env: {}, secret: [] };
+      // What this device opened is concealed in the output here; a literal of --env that replaces a --secret is not (ADR 0027).
+      const secretVariables = [...Object.keys(secrets).filter((name) => !Object.hasOwn(bindings.env, name)), ...bindings.secret];
+      config = { ...config, env: { ...secrets, ...bindings.env }, secretVariables };
+    }
+    // --broker: each route's secret is found here before anything connects, and opened only for a request that passed.
+    if (config.broker) {
+      const { prepareBroker } = await import("./commands/broker-cli.js");
+      config = { ...config, brokerKeys: await prepareBroker(config) };
     }
     if (config.role === "cp") {
       const { copyToDevices, runCopy } = await import("./commands/copy-cli.js");
@@ -333,12 +343,13 @@ export function createCli(): AnyCommand {
       describe("Delete a mesh this device runs, once every other member has been removed from it", "Only the device that runs a mesh deletes it, and only when it is the last member: take the others\nout first with cns mesh remove NAME DEVICE..., which names them when any are left. Deleting\nforgets the mesh and its secrets here. Pairings made by hand stay.")),
     Command.make("list", {
       name: optionalOperand("name"),
-      options: { json: toggle("json", "j", "Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit }] } per mesh; on the admin, allow is what the mesh's sandboxes may use there") },
+      options: { json: toggle("json", "j", "Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit, secretsKey, announced }] } per mesh; on the admin, allow is what the mesh's sandboxes may use there; secretsKey is the endorsed key members seal to, announced the keys waiting for cns secret trust") },
     }, act(async ({ name, options }) => { (await meshCommands()).listMeshesCommand(name, options); })).pipe(describe("List this device's meshes and their members")),
     helpCommand(["cns", "mesh"]),
   ]));
 
   const secretCommands = () => import("./commands/secret-cli.js");
+  const protectCommands = () => import("./commands/secret-protect.js");
   const secretOperands = { secret: operand("secret", "NAME, or MESH:NAME to say which mesh"), name: optionalOperand("name") };
   const secretDevice = (description: string) => text("device", "D", "name", description);
   const secret = Command.make("secret").pipe(describe("Keep secrets, such as API keys, that every member of a mesh can read, or one member only", [
@@ -346,7 +357,13 @@ export function createCli(): AnyCommand {
       "laptop $ op read op://dev/npm/token | cns secret set home:NPM_TOKEN --device ci",
       "studio $ cns secret get OPENAI_API_KEY                       (prints the value)",
       "studio $ cns secret run --only OPENAI_API_KEY -- 'python agent.py'",
+      "studio $ cns secret run --env GH_TOKEN=cns://home/GITHUB_PAT -- gh pr list",
+      "studio $ cns secret run --env-file .env.tpl -- ./server         (DATABASE_URL=cns://home/PROD_DB_URL)",
       "laptop $ cns run studio --secret OPENAI_API_KEY -- 'python agent.py'",
+      "studio $ cns secret inject -i config.tpl -o config.json         ({{ cns://home/API_KEY }} in config.tpl)",
+      "laptop $ cns secret import .env --only 'AWS_*'",
+      "laptop $ cns secret send NPM_TOKEN                            (a code for a machine that is not paired)",
+      "other  $ cns secret receive 42-orbit-canyon-velvet > token",
       "",
       "A secret is named NAME, or MESH:NAME to say which mesh. The mesh may be left out when it is",
       "clear: for get, rm, run and --secret, when one mesh holds the name; for set, when this device is",
@@ -360,6 +377,10 @@ export function createCli(): AnyCommand {
       "on over their encrypted links, sealed to each member that may read them. Only the device that set",
       "a secret changes or removes it. A member removed from the mesh drops its copies and gets no new",
       "versions, but keeps what it read.",
+      "",
+      "cns secret protect locks this device's copies with a second key, under a passphrase: reads then",
+      "need cns secret unlock, and the daemon. cns secret status says whether they are locked. Members",
+      "seal to the key the mesh's admin endorsed; cns secret trust DEVICE there endorses a changed one.",
     ].join("\n")), Command.withSubcommands([
     Command.make("set", {
       ...secretOperands,
@@ -374,6 +395,9 @@ export function createCli(): AnyCommand {
       options: {
         only: list("only", "o", "names", "Set only these: NAME or MESH:NAME, separated by commas or given again"),
         exclude: list("exclude", "x", "names", "Set every secret but these"),
+        env: list("env", "E", "VAR=VALUE", "Set the variable VAR, and no secret but the ones named so: to a literal, or to a mesh secret written cns://MESH/NAME; given again for more"),
+        envFile: list("env-file", "F", "file", "Set the variables a file names, VAR=VALUE a line, values literal or cns://MESH/NAME; --env wins over it"),
+        noMask: toggle("no-mask", "m", "Conceal nothing: the command gets this terminal, and prints the values as they are"),
       },
     }, act(async ({ command: words, options }, invocation) => {
       // As with cns run: the command follows the delimiter.
@@ -390,18 +414,80 @@ export function createCli(): AnyCommand {
       "quoted string reaches the shell unchanged, so quote $NAME to have it read there and not here.",
       "As the words are joined, the shell also reads a word that holds spaces or shell characters, such as",
       "a file name from a script: quote it for the shell, as over ssh.",
-      "The command gets this terminal or these pipes, and cns exits with its status.",
+      "The command gets this terminal or these pipes as its input, and cns exits with its status.",
+      "Each secret's value it was given is concealed in what it prints: cns replaces it, its URL-encoded",
+      "and its base64 forms with <concealed by cns> on stdout and stderr, however the output is cut. For",
+      "that the command's stdout and stderr are pipes, not this terminal, so programs may print without",
+      "colors or progress bars; text that could be the start of a value waits until more output or the",
+      "command's end shows what it is. A value under 4 bytes is not concealed, and cns says so on stderr.",
+      "cns secret run ends when the command's output closes, so a program it leaves running in the",
+      "background keeps it waiting: send that program's output elsewhere. --no-mask gives the command this",
+      "terminal and conceals nothing. Concealing stops accidents, such as a verbose log or a stack trace; a",
+      "command that means to show a value can, by spelling it another way.",
       "Every member of a mesh can set a secret of any name. Without --only, a variable that tells programs",
       "what to run or where to connect, such as PATH, BASH_ENV, NODE_OPTIONS or HTTPS_PROXY, stops the",
       "command when another device set it: name it with --only, or leave it out with --exclude. cns cannot",
       "know every program's variables, so use --only when a mesh has members you would not let run commands",
       "here.",
-      "Examples: cns secret run -- ./deploy.sh    cns secret run --only NPM_TOKEN -- npm publish",
+      "--env VAR=VALUE and --env-file FILE name the variables instead, and the command gets those and no",
+      "other secret: a value is a literal, or cns://MESH/NAME for a mesh secret, under any variable's name.",
+      "An env file has VAR=VALUE lines, # comments and blank lines, an optional export, and values bare or",
+      "in single or double quotes; nothing in it is expanded or run, so $(...) and ${...} stay as they are.",
+      "Files are read in order, then --env, and a later binding of a variable wins. Every reference is",
+      "resolved before the command starts: if one does not, nothing starts, the message names it, and cns",
+      "exits with status 2. They do not go with --only or --exclude. Only the references' values are",
+      "concealed: a variable whose last binding is a literal, such as LOG_LEVEL=debug, is shown as printed.",
+      "Examples: cns secret run -- ./deploy.sh   cns secret run --only NPM_TOKEN -- npm publish --verbose",
       "          cns secret run --exclude work:API_KEY -- 'terraform plan | tee plan.txt'",
+      "          cns secret run --env GH_TOKEN=cns://home/GITHUB_PAT -- gh pr list",
+      "          cns secret run --env-file .env.tpl --env LOG_LEVEL=debug -- ./server",
+      "          cns secret run --no-mask --only DB_URL -- psql",
     ].join("\n"), "[options] -- <command...>")),
+    Command.make("inject", {
+      options: {
+        input: text("input", "i", "template", "The template: a file in which each {{ cns://MESH/NAME }} becomes that secret's value"),
+        output: text("output", "o", "file", "Write the result to this file, private to you, in place of stdout"),
+        force: toggle("force", "F", "Replace the file even when inject did not write it, or it changed since"),
+      },
+    }, act(async ({ options }) => { const { injectSecrets } = await import("./commands/secret-inject.js"); await injectSecrets(options); })).pipe(
+      describe("Fill a template's {{ cns://MESH/NAME }} with mesh secrets, to stdout or to a private file", [
+        "Each {{ cns://MESH/NAME }} in the template, with or without spaces inside the braces, becomes the",
+        "value of the secret NAME in the mesh MESH, as it is: nothing is quoted or escaped. The rest of the",
+        "template is kept byte for byte. Every reference is resolved before anything is written: if one does",
+        "not, nothing is written, the message names it, and cns exits with status 2.",
+        "Without -o, the result goes to stdout. With -o FILE, it goes to a temporary file in FILE's folder,",
+        "readable by you alone (mode 0600; on Windows, an ACL for your user), flushed to the disk, and then",
+        "renamed over FILE in one step, so FILE is never seen half written. A temporary file left by a run",
+        "that was killed is removed by the next run. cns notes what it wrote; an existing FILE is replaced",
+        "only when cns secret inject wrote it and it has not changed since, else nothing is written and",
+        "the message says why. --force replaces it all the same.",
+        "Examples: cns secret inject -i config.tpl -o config.json    cns secret inject -i .npmrc.tpl > .npmrc",
+      ].join("\n"), "-i <template> [-o <file>] [options]")),
+    Command.make("import", {
+      file: operand("file", "An env file: VAR=VALUE lines"),
+      options: {
+        mesh: text("mesh", "m", "mesh", "The mesh to set them in (default: the only mesh this device is in)"),
+        only: list("only", "o", "patterns", "Import only these variables: names, or patterns with * and ?, such as 'AWS_*', separated by commas or given again"),
+        exclude: list("exclude", "x", "patterns", "Leave these variables out"),
+        device: secretDevice("Only this member, besides this device, may read them"),
+        state: stateFlag(),
+      },
+    }, act(async ({ file, options }) => { const { importSecrets } = await import("./commands/secret-import.js"); await importSecrets(file, options); })).pipe(
+      describe("Set one secret for each variable of an env file; the file is not changed", [
+        "Each VAR=VALUE of the file becomes the secret VAR, as cns secret set would set it, in the mesh",
+        "--mesh names or the only one this device is in. The file is read as --env-file reads one: nothing",
+        "in it is expanded or run. A variable given twice is set to its last value. Names and a count are",
+        "printed, never a value. A variable that cns secret set would refuse, such as a name that is not a",
+        "secret's name, an empty value or a secret another member set, is named on stderr and left out; the",
+        "others are set, and cns exits with status 1.",
+        "Examples: cns secret import .env    cns secret import .env --only 'AWS_*' --mesh home",
+      ].join("\n"), "<file> [options]")),
     Command.make("list", {
       mesh: optionalOperand("mesh"),
-      options: { json: toggle("json", "j", "Print a JSON array: { mesh, name, for, setBy, version, setAt } per secret; for is null for the whole mesh") },
+      options: {
+        json: toggle("json", "j", "Print a JSON array: { mesh, name, for, setBy, version, setAt } per secret; for is null for the whole mesh"),
+        olderThan: text("older-than", "o", "age", "Only the secrets set longer ago than this, such as 90d or 12h (s, m, h or d): the ones to rotate"),
+      },
     }, act(async ({ mesh, options }) => { await (await secretCommands()).listSecrets(mesh, options); })).pipe(
       describe("List the secrets this device can read, by name; never their values")),
     Command.make("rm", {
@@ -409,6 +495,101 @@ export function createCli(): AnyCommand {
       options: { device: secretDevice("The one set for this member alone"), state: stateFlag() },
     }, act(async ({ secret: first, name: second, options }) => { await (await secretCommands()).removeSecret(first, second, options); })).pipe(
       describe("Remove a secret this device set, from every member", undefined, "[options] [MESH:]NAME")),
+    Command.make("protect", {
+      options: {
+        keyEnv: toggle("key-env", "k", "Print the key's private half once instead, for the daemon's CNS_SECRETS_KEY, with no passphrase"),
+        reset: toggle("reset", "r", "Make a new key, for a forgotten passphrase: what was sealed to the old one is dropped"),
+        state: stateFlag(),
+      },
+    }, act(async ({ options }) => { await (await protectCommands()).protectSecrets(options); })).pipe(
+      describe("Lock this device's secrets with a second key, kept under a passphrase", [
+        "Seals every secret on this device to a second key, whose private half is kept under a passphrase,",
+        "the passphrase read from a hidden prompt (twice) or from the first line of stdin. Reading a value",
+        "then needs the device unlocked: cns secret unlock hands the opened key to the daemon, for 8 hours",
+        "by default. While locked, the daemon still stores what arrives and checks the rest at the next unlock.",
+        "With --key-env, no passphrase: the private half is printed once, for CNS_SECRETS_KEY=... cns up,",
+        "for a machine nobody types at. It protects against someone who copies the configuration folder",
+        "while locked; not against someone who controls this account while unlocked. If you forget the",
+        "passphrase, --reset makes a new key: secrets other devices also read come again from them, and",
+        "those only this device reads are lost, which it names first. A protect that stops halfway goes on",
+        "when run again.",
+        "The device announces its key to the members of its meshes. Each mesh's admin endorses the first key",
+        "by itself, and members then seal what they send it to that key, so someone holding a copy of its",
+        "identity key is sent nothing they can open. After --reset, the new key waits for a person on the",
+        "admin: cns secret trust DEVICE there; until then members seal to the old one. protect says which",
+        "members run a cns that seals to the identity key still.",
+      ].join("\n"))),
+    Command.make("unlock", {
+      options: { for: text("for", "f", "time", "How long, such as 30m, 8h or 2d (default 8h; at most 7d)"), state: stateFlag() },
+    }, act(async ({ options }) => { await (await protectCommands()).unlockSecrets(options); })).pipe(
+      describe("Let the daemon read this device's secrets for a while: asks for the passphrase", [
+        "The passphrase comes from a hidden prompt, or the first line of stdin. The daemon holds the opened",
+        "key in memory for --for, then wipes it; cns secret lock and stopping the daemon wipe it sooner.",
+        "Unlocking again starts the time again; a passphrase device restarts locked. With the key in",
+        "CNS_SECRETS_KEY, the daemon started with it is unlocked while it runs, and hands the key on, for the",
+        "rest of its unlock, to the daemon its own restarts and upgrades start; a stop or a reboot does not.",
+        "unlock reads the variable from this command's environment.",
+      ].join("\n"))),
+    Command.make("lock", { options: { state: stateFlag() } },
+      act(async ({ options }) => { await (await protectCommands()).lockSecrets(options); })).pipe(
+      describe("Wipe the key the daemon holds now, until the next cns secret unlock")),
+    Command.make("unprotect", { options: { state: stateFlag() } },
+      act(async ({ options }) => { await (await protectCommands()).unprotectSecrets(options); })).pipe(
+      describe("Seal this device's secrets to its identity key again and delete the second key; needs it unlocked", [
+        "Needs the device unlocked. Members go on sealing what they send it to the key the mesh's admin",
+        "endorsed, which this device no longer has, until a person runs cns secret trust DEVICE on the admin.",
+      ].join("\n"))),
+    Command.make("status", { options: { json: toggle("json", "j", "Print JSON: { protected, phase, key, publicKey, from, daemon, unlocked, until, waiting }"), state: stateFlag() } },
+      act(async ({ options }) => { await (await protectCommands()).secretsStatus(options); })).pipe(
+      describe("Show whether this device's secrets are protected, and locked or unlocked until when")),
+    Command.make("trust", {
+      device: operand("device", "The member, by this device's name for it or the mesh's"),
+      options: {
+        key: text("key", "k", "fingerprint", "Trust this key without asking: the fingerprint cns secret status shows on the device, its full key, or none"),
+        state: stateFlag(),
+      },
+    }, act(async ({ device, options }) => { const { trustSecretsKey } = await import("./commands/secret-trust.js"); await trustSecretsKey(device, options); })).pipe(
+      describe("On a mesh's admin device: let members seal to the new secrets key a member announced", [
+        "Other members seal what they send a protected device to its secrets key, the one the mesh's admin",
+        "device endorsed. The admin endorses the first key a device announces by itself. Any later change,",
+        "a new key after cns secret protect --reset or none after cns secret unprotect, waits for this",
+        "command, on the admin: it shows the key endorsed and the one announced, and asks. Compare the",
+        "fingerprint with the one cns secret status shows on the device in your hands, and trust only that:",
+        "whoever copied the device's identity key can announce a key of their own, and members would seal",
+        "to it. Until then members seal to the key endorsed before. Members hear of the new endorsement",
+        "from the admin or any member that has, and never take an older one back. In every mesh this",
+        "device runs that lists DEVICE. Without a terminal, or when several keys were announced, --key",
+        "names the one to trust; it also names a key trusted before and replaced, to undo a mistaken trust.",
+        "Example: cns secret trust laptop    cns secret trust laptop --key 'b803 5a1e c44d'",
+      ].join("\n"), "[options] <device>")),
+    Command.make("send", {
+      secret: operand("secret", "NAME, or MESH:NAME to say which mesh"),
+      options: { expires: text("expires", "e", "minutes", "How long the code works (default: 10, at most 60)") },
+    }, act(async ({ secret: name, options }) => { await (await import("./commands/secret-send.js")).sendSecret(name, options); })).pipe(
+      describe("Hand a secret to a machine that is not paired: show a code that works once, and wait", [
+        "On this device:        cns secret send NPM_TOKEN                     (shows a code and waits)",
+        "On the other machine:  cns secret receive 42-orbit-canyon-velvet > token",
+        "The other machine needs cns, not a pairing or a mesh. The code goes through the relay built into",
+        "cns, which cannot read the value; the first four letters of each word are enough. The value",
+        "leaves this device once, sealed for the machine that typed the code, and the code is spent as it",
+        "leaves: if that connection is cut then, run cns secret send again for a new code. Three failed",
+        "tries end the offer, whatever failed: a wrong code, or an exchange cut off or garbled. So do",
+        "--expires (10 minutes by default), Ctrl-C and cns stopping. Nothing is saved on either side: this",
+        "device holds the value in memory while it waits, and wipes it as the offer ends. It says when the",
+        "value left, when a try failed and how many are left, and why the offer ended.",
+        "Exit 0 once the value left; 3 when the offer ended unused; 130 on Ctrl-C.",
+      ].join("\n"), "[options] [MESH:]NAME")),
+    Command.make("receive", {
+      code: operands("code", "The code cns secret send shows, such as 42-orbit-canyon-velvet", 1),
+      options: { output: text("output", "o", "file", "Write the value to this new file, readable only by you, instead of stdout; an existing file is never replaced") },
+    }, act(async ({ code, options }) => { await (await import("./commands/secret-send.js")).receiveSecretByCode(code, options); })).pipe(
+      describe("Take the secret behind a code from cns secret send, on any machine with cns, paired or not", [
+        "Writes the value to stdout as it is, with a line break only at a terminal, or with -o to a new file",
+        "that only you can read. Nothing else is saved here: no pairing, no identity. The sender sees when",
+        "it arrived. A wrong code, or an exchange cut off, costs one of the code's three tries.",
+        "Exit 0 when the value arrived; 3 when the code was wrong, used, expired or ended; 1 when the relay",
+        "cannot be reached or another machine is using the code right now (try again).",
+      ].join("\n"), "[options] <code...>")),
     helpCommand(["cns", "secret"]),
   ]));
 
@@ -543,16 +724,21 @@ export function createCli(): AnyCommand {
     ].join("\n")));
 
   const devices = Command.make("peers", { json: toggle("json", "j", "Print the list as JSON"), state: stateFlag() },
-    act(async (options) => { const { peers } = await import("./commands/pairing-cli.js"); await peers(options); })).pipe(describe("List paired devices with their status"));
+    act(async (options) => { const { peers } = await import("./commands/pairing-cli.js"); await peers(options); })).pipe(describe("List paired devices with their status", [
+      "MESH shows the mesh a member is known through. SECRETS KEY, shown once a member is protected, is the",
+      "fingerprint of the secrets key its mesh's admin endorsed, which this device seals that member's",
+      "secrets to; \"-\" is its identity key.",
+    ].join("\n")));
 
   const audit = Command.make("audit", {
     peer: text("peer", "p", "name", "Only what this paired device did: its name here, or its fingerprint"),
     since: text("since", "t", "time", "Only what happened since then: a time ago such as 30m, 2h or 7d, or a date such as 2026-11-28"),
     limit: text("limit", "l", "n", "How many entries, newest first (default: 50)"),
     follow: toggle("follow", "f", "Print the entries oldest first, then each new one as the daemon writes it, until Ctrl-C"),
-    json: toggle("json", "j", "Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, cwd, command, secrets, variables, exitCode, signal, timedOut, outcome, reason, error } per entry, each field only when it applies; with --follow, one entry per line, oldest first"),
+    secrets: toggle("secrets", "s", "Only the reads of secrets' values on this device: when, which secret, and what asked for it"),
+    json: toggle("json", "j", "Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, mesh, purpose, callers, cwd, command, secrets, variables, exitCode, signal, timedOut, outcome, reason, error } per entry, each field only when it applies; with --follow, one entry per line, oldest first"),
   }, act(async (options) => { const { audit } = await import("./commands/audit-cli.js"); await audit(options); })).pipe(
-    describe("Show what paired devices did on this device: the commands, terminals, sessions, files and skills they used", [
+    describe("Show what paired devices did on this device: the commands, terminals, sessions, files and skills they used, and each read of a secret here", [
       "The daemon appends a line to audit.log in ~/.cns (or CNS_CONFIG_DIR) for each command and terminal a",
       "paired device runs here, each named session it starts, attaches to or kills and each one's end, each",
       "file it reads or writes, each skill file it reads, and refusals. A command or terminal gets a line as",
@@ -561,6 +747,11 @@ export function createCli(): AnyCommand {
       "here (secrets) and the variables the device gave it (variables), such as a --secret from cns run;",
       "never their values. File contents and typed keys never appear either. The daemon's own upgrades",
       "(cns upgrade --auto) are there too, as the action upgrade by this device, with their outcome.",
+      "Each read of a secret's value here (cns secret get, run, inject, send, cns run --secret, a paired",
+      "device's program) is there as secret.read by this device, written before the value is read: when",
+      "the log cannot take it, the read fails. It names the secret, what read it for, and the processes",
+      "that asked (callers: names and pids, as the system gives them), never the value. Its result is",
+      "released or refused; \"may have been released\" when only its start was written. --secrets shows these.",
       "Past 10 MB the log moves to audit.log.1, so the two hold at most 20 MB. Only your user can read them.",
       "With --follow, a command's line as it starts says started, and its line as it ends follows later.",
       "Piped into head or grep -m1, --follow ends only when the next entry is written, not when they exit.",

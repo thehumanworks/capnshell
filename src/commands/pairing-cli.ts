@@ -17,7 +17,7 @@ import { endpointUrl } from "../options.js";
 import { decisionSchema, decodeInvite, DEFAULT_INVITE_MS, INVITE_PREFIX, MAX_INVITE_MS, suggestedName, type Decision, type Invite, type PairingApi, type Proposal } from "../pairing.js";
 import { hostCode, inviteForCode, isPairingCode, MAX_WRONG_CODES, PairingCodeError, parseCode, type HostedCode } from "../pairing-code.js";
 import { peerFileExists, peerNamePattern, removePeerFile, validatePeerUrl } from "../peer-files.js";
-import { savedCertFor } from "../mesh.js";
+import { listMeshes, savedCertFor } from "../mesh.js";
 import { describeGrants, expandGrants, findPairedPeer, getPeer, heldGrantsSchema, isRevoked, listPeers, refuseRemoved, revokeDevice, revokedDevices, savedKey, savePairedPeer, updatePairedPeer, PERMISSIONS, type Grant, type Permission } from "../peers.js";
 import { plain } from "../terminal.js";
 import { selfCheck, type SelfFacts } from "../self-check.js";
@@ -32,6 +32,7 @@ import { holderDirectory, HOLDERS, socketsTooLong } from "../held-sessions.js";
 import { knownLatestRelease } from "../releases.js";
 import { describeService, installService, installedService, installedServiceRuns, lingering, registeredTask, runTask, startInstalledService, serviceEnvironment, serviceFailed, serviceFile, serviceKind, serviceLog, serviceName, serviceOverrides, SETTING_VARIABLES, startService, TaskGone, taskGone, taskName, uninstallService, type ServiceKind } from "../service.js";
 import { windowsUserSid } from "../config.js";
+import { handBack, handOnTo, handOverFrom, successorEnv, takeKeyVariable } from "./secrets-restart.js";
 import { builtInRelayHint, checkWorkers, usesGateway, type RelayHints } from "../worker-versions.js";
 
 /** How long the invited device waits for the inviting person to decide. */
@@ -320,6 +321,8 @@ async function startTask(state: string): Promise<ControlConnection | undefined> 
 
 /** The restart itself, in its own process: wait `delayMs`, stop the daemon, then start it again as restartPlan says, logging each step. */
 async function restartNow(statePath: string | undefined, delayMs: number, reload: boolean): Promise<void> {
+  // A secrets key in CNS_SECRETS_KEY goes to the next daemon alone, never to a program this process runs (secrets-restart.ts).
+  const inherited = takeKeyVariable();
   await new Promise((resolve) => setTimeout(resolve, delayMs));
   const state = daemonStatePath(statePath);
   const control = await connectControl(state);
@@ -330,6 +333,23 @@ async function restartNow(statePath: string | undefined, delayMs: number, reload
   console.error(`Restarting the daemon (pid ${status.pid})${reload ? " from its service's new file" : ""}.`);
   // The daemon started below would otherwise hold this log open.
   await keepHandlesHere();
+  // Just before it stops: a key kept in CNS_SECRETS_KEY, which the daemon hands on and then locks.
+  const handed = await handOverFrom(state, console.error);
+  const identity = status.identity?.publicKey;
+  let started: ControlConnection | undefined;
+  try { started = await restartDaemon(state, status, installed, plan, reload, successorEnv(handed, inherited)); }
+  catch (error) {
+    if (handed) await handBack(state, handed, identity, console.error);
+    throw error;
+  }
+  try {
+    if (handed) await handOnTo(started, handed, identity, console.error);
+    console.error(paint(process.stderr).green(`Restarted the daemon (pid ${(await started.remote.status()).pid}).`));
+  } finally { started.close(); }
+}
+
+/** Stop the daemon and start it again as `plan` says, the detached one with `env` beside this process's; resolves once it answers. */
+async function restartDaemon(state: string, status: DaemonStatus, installed: ReturnType<typeof installedService>, plan: ReturnType<typeof restartPlan>, reload: boolean, env: Record<string, string>): Promise<ControlConnection> {
   if (plan.stop) {
     // Once stopped, always try to start it again: nobody may be left to run cns up on this device.
     try {
@@ -357,7 +377,7 @@ async function restartNow(statePath: string | undefined, delayMs: number, reload
     console.error(`Starting it detached at ${endpointUrl(status.bind, status.port)}.`);
     // Nothing else starts it again, so try more than once: its port can take a moment to come free.
     for (let attempt = 1; ; attempt++) {
-      try { await startDaemon({ bind: status.bind, port: status.port, url: endpointUrl(status.bind, status.port), state }); break; }
+      try { await startDaemon({ bind: status.bind, port: status.port, url: endpointUrl(status.bind, status.port), state }, { env }); break; }
       catch (error) {
         if (attempt === 3) throw error;
         console.error(`${errorMessage(error)} Trying again.`);
@@ -365,8 +385,7 @@ async function restartNow(statePath: string | undefined, delayMs: number, reload
       }
     }
   }
-  started ??= await awaitControl(state, undefined, service && !detached ? serviceFailure(service, state) : undefined);
-  try { console.error(paint(process.stderr).green(`Restarted the daemon (pid ${(await started.remote.status()).pid}).`)); } finally { started.close(); }
+  return started ?? await awaitControl(state, undefined, service && !detached ? serviceFailure(service, state) : undefined);
 }
 
 /** What decides whether the daemon at `state` keeps its named sessions across a restart, for restartAdvice and sessionsHint. */
@@ -1066,17 +1085,22 @@ export async function peers(options: PeersOptions): Promise<void> {
     catch { /* A daemon that cannot answer: everything is offline. */ }
     finally { control.close(); }
   }
+  // The secrets key a mesh's admin endorsed for each member, which this device seals its copies to (secrets-trust.ts).
+  let endorsed = new Map<string, string>();
+  try { const { endorsedKeys } = await import("../secrets-trust.js"); endorsed = endorsedKeys(listMeshes()); } catch { /* cns mesh list says what cannot be read. */ }
   const rows = saved.map((peer) => {
     const link = online.get(peer.fingerprint);
     // Known only while linked: what a device runs can change whenever it is offline.
-    return { name: peer.name, fingerprint: peer.fingerprint, status: link ? "online" : "offline", connection: link?.via ?? null, version: link?.version ?? null, access: peer.grants.outgoing, grants: peer.grants.incoming, addresses: peer.addresses, mesh: peer.mesh ?? null, revoked: removed.has(peer.fingerprint) };
+    return { name: peer.name, fingerprint: peer.fingerprint, status: link ? "online" : "offline", connection: link?.via ?? null, version: link?.version ?? null, access: peer.grants.outgoing, grants: peer.grants.incoming, addresses: peer.addresses, mesh: peer.mesh ?? null, revoked: removed.has(peer.fingerprint), secretsKey: endorsed.get(peer.publicKey) ?? null };
   });
   if (options.json) { console.log(JSON.stringify(rows, null, 2)); return; }
   if (!rows.length) { console.error("No paired devices. Run cns pair to pair with another device."); return; }
   // Only when there is a mesh member, so the table of a device in no mesh stays as it was.
   const meshes = rows.some((row) => row.mesh !== null);
-  const table = [["NAME", "STATUS", "CONNECTION", "VERSION", "ACCESS", ...meshes ? ["MESH"] : [], "FINGERPRINT"], ...rows.map((row) => [
-    row.name, row.revoked ? "removed" : row.status, row.connection ?? "-", row.status === "online" ? row.version ?? "older" : "-", describeGrants(row.access), ...meshes ? [row.mesh ?? "-"] : [], row.fingerprint,
+  // Only when a member is protected: SECRETS KEY is what this device seals its secrets to; "-", its identity key.
+  const keys = rows.some((row) => row.secretsKey !== null);
+  const table = [["NAME", "STATUS", "CONNECTION", "VERSION", "ACCESS", ...meshes ? ["MESH"] : [], ...keys ? ["SECRETS KEY"] : [], "FINGERPRINT"], ...rows.map((row) => [
+    row.name, row.revoked ? "removed" : row.status, row.connection ?? "-", row.status === "online" ? row.version ?? "older" : "-", describeGrants(row.access), ...meshes ? [row.mesh ?? "-"] : [], ...keys ? [row.secretsKey ?? "-"] : [], row.fingerprint,
   ])];
   console.log(columns(table, paint(process.stdout), (cell, column) => column !== 1 ? undefined : cell === "online" ? "green" : cell === "removed" ? "red" : "dim"));
   // A mesh member's access is learned over its first link, and cns mesh allow, not cns peer grant, widens it.

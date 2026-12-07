@@ -1,6 +1,8 @@
 import { isIP } from "node:net";
 import { reachablePeers, resolvePeer, type Grant } from "./peers.js";
 import type { CopyRequest } from "./commands/copy.js";
+import type { BrokerRoute } from "./broker.js";
+import type { KeyOpener } from "./broker-home.js";
 import { printable } from "./errors.js";
 
 /**
@@ -64,8 +66,19 @@ export interface PeerConfig {
   startOnly?: string[];
   /** For run and shell: the mesh secrets to set in the program's environment, each NAME or MESH:NAME. */
   secrets?: string[];
-  /** The variables those secrets become, read on this device just before it connects. */
+  /** For run and shell: --env VAR=VALUE and --env-file FILE, whose references are resolved on this device (commands/secret-refs.ts). */
+  bindings?: { env?: string[]; envFile?: string[] };
+  /** The variables those secrets and bindings become, read on this device just before it connects. */
   env?: Record<string, string>;
+  /**
+   * The variables of `env` that hold secrets, not literals: concealed in the output here (ADR 0027).
+   * Only `env` is sent; the device conceals none of it.
+   */
+  secretVariables?: string[];
+  /** For run --broker: the routes, whose keys stay on this device (broker.ts). */
+  broker?: BrokerRoute[];
+  /** For run --broker: opens a route's key here for a request that passed, set once the routes' secrets were found (commands/broker-cli.ts). */
+  brokerKeys?: KeyOpener;
   /**
    * For shell at a terminal: the key that detaches from a named session, or null when every
    * key goes to the session. Ctrl-] when not set.

@@ -5,6 +5,7 @@ import path from "node:path";
 import { quote } from "../completion.js";
 import { strictlyPrintable } from "../errors.js";
 import { powershell } from "../platform.js";
+import { programEnv } from "../program-env.js";
 import { copy, localSide, type Side } from "./copy.js";
 
 /**
@@ -150,7 +151,7 @@ export async function openWithDefaultApp(file: string, at: Here = here()): Promi
   const program = path.basename(how.command);
   const child = spawn(how.command, how.args, {
     // The app the opener starts would hold on to cns's output, and so keep a pipe from it open until the app closes.
-    env: { ...process.env, ...how.env }, stdio: "ignore", windowsHide: true,
+    env: programEnv({ ...process.env, ...how.env }), stdio: "ignore", windowsHide: true,
     // xdg-open outside a desktop waits for the app. In a process group of its own, and not keeping
     // cns running, the app stays open when Ctrl-C ends cns.
     detached: at.platform !== "win32",

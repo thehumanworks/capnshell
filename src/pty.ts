@@ -11,6 +11,7 @@ import { encodeKeys, MAX_KEYS } from "./keys.js";
 import { KeyboardModes } from "./kitty-keyboard.js";
 import { redraw } from "./redraw.js";
 import { bash, commandSchema, MAX_TIMEOUT_MS, optionsSchema, powershell, powershellArgs } from "./platform.js";
+import { programEnv } from "./program-env.js";
 
 export const MAX_PTY_INPUT_BYTES = 64 * 1024;
 // Bun cannot pause PTY reads. A caller that stops acknowledging output ends its
@@ -281,7 +282,8 @@ class Pty {
     try {
       this.#process = Bun.spawn(ptyProgram(command), {
         cwd,
-        env: { ...process.env, ...env, TERM: term },
+        // Never CNS_SECRETS_KEY, whether this process has it or the caller sent it (program-env.ts).
+        env: programEnv({ ...process.env, ...env, TERM: term }),
         terminal: {
           cols, rows, name: term,
           data: (_terminal, data) => this.#push(data.slice()),

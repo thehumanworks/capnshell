@@ -4,15 +4,14 @@ import { createServer, type Socket } from "node:net";
 import path from "node:path";
 import test from "node:test";
 import { stopDaemon } from "./commands/daemon.js";
-import { makePrivateDirectory } from "./config.js";
 import { testDevices } from "./test-support.js";
 
 test("cns find lists the files named like PATTERN on each device that grants files, newest first, and one that refuses or does not answer holds up none of the others", { skip: process.platform === "win32", timeout: 180000 }, async (t) => {
-  const devices = await testDevices(t, "cns-find-");
+  // Each device keeps its configuration in ~/.cns, which the files grant does not reach, and its files beside it.
+  const devices = await testDevices(t, "cns-find-", { config: ".cns" });
   const device = async (name: string) => {
     const made = await devices.device(name);
-    // The daemon at the default state path, whose links cns find borrows, as on a real device.
-    makePrivateDirectory(path.join(made.dir, ".cns"));
+    // The daemon at the default state path, in ~/.cns, whose links cns find borrows, as on a real device.
     made.state = path.join(made.dir, ".cns", "daemon.json");
     return made;
   };

@@ -7,12 +7,19 @@ import { errorMessage } from "./errors.js";
 /*
  * The audit log: one JSON line for each thing a paired device did on this device, which the
  * daemon appends to audit.log in the configuration directory (granted-shell.ts writes them), and
- * for each check of cns upgrade --auto, which the daemon makes on its own (auto-upgrade.ts).
- * It keeps command lines, paths, session names and secret names, never file contents, typed
- * input, environment variables or secret values.
+ * for each check of cns upgrade --auto, which the daemon makes on its own (auto-upgrade.ts), and
+ * for each read of a secret's value on this device, which the process that reads it writes
+ * before it opens the value (secret-reads.ts). It keeps command lines, paths, session names,
+ * secret names and process names, never file contents, typed input, environment variables or
+ * secret values.
  */
 
-export type AuditAction = "run" | "terminal" | "session.start" | "session.attach" | "session.end" | "session.kill" | "file.read" | "file.write" | "file.mkdir" | "file.hash" | "file.rename" | "file.move" | "skill.read" | "port.forward" | "net.proxy" | "mesh.join" | "upgrade";
+/**
+ * What an entry records. file.stat and file.list appear only for a refusal by the configuration
+ * folder's rules (files-grant.ts); secret.read is a read of a secret's value on this device itself
+ * (secret-reads.ts), whoever asked.
+ */
+export type AuditAction = "run" | "terminal" | "session.start" | "session.attach" | "session.end" | "session.kill" | "file.read" | "file.write" | "file.mkdir" | "file.hash" | "file.rename" | "file.move" | "file.stat" | "file.list" | "skill.read" | "port.forward" | "net.proxy" | "mesh.join" | "upgrade" | "secret.read";
 
 export interface AuditEntry {
   /** When it started, as an ISO time. */
@@ -55,7 +62,13 @@ export interface AuditEntry {
   destinations?: string[];
   /** Why it failed, such as a grant the device lacks. */
   error?: string;
-  /** How an upgrade's check ended: upgraded, current, skipped, left alone or failed. */
+  /** For secret.read: the secret's mesh; `target` is its name. */
+  mesh?: string;
+  /** For secret.read: what the value was read for: get, run, remote-run (cns run --secret), tool (a program a paired device started here), inject, send or broker (a request cns run --broker passed on). */
+  purpose?: string;
+  /** For secret.read: the process that read it, then the one that started that one, and so on up; "unknown" where the system tells nothing. */
+  callers?: { pid: number; name: string }[];
+  /** How an upgrade's check ended: upgraded, current, skipped, left alone or failed; for secret.read, released or refused. */
   outcome?: string;
   /** Why an upgrade's check skipped it or left it alone. */
   reason?: string;
@@ -92,27 +105,39 @@ function cutShort(fd: number, size: number): boolean {
 }
 
 /**
- * Append entries to the audit log at `file`, first moving it to FILE.1 when an entry would take it
- * past `maxBytes`. It never throws, so that no peer's action fails because its entry could not be
- * written: a failure is reported once, until a write works again.
+ * Append `entry` to the audit log at `file`, first moving the log whole to FILE.1 when the entry
+ * would take it past `maxBytes`, and throw when it cannot be written, all of it: a secret's value
+ * is read here only once its entry is written (secret-reads.ts). One line, appended with O_APPEND,
+ * so that several processes may write the log at once.
+ */
+export function appendAudit(entry: AuditEntry, { file = auditPath(), maxBytes = AUDIT_MAX_BYTES }: { file?: string; maxBytes?: number } = {}): void {
+  const clipped = JSON.stringify(entry, (_key, value: unknown) => typeof value === "string" ? clip(value) : value);
+  const line = Buffer.from(`${clipped}\n`);
+  let { fd, size } = openLog(file);
+  try {
+    if (size > 0 && size + line.length > maxBytes) {
+      closeSync(fd);
+      fd = -1;
+      renameSync(file, `${file}.1`);
+      ({ fd, size } = openLog(file));
+    }
+    // A line cut short ends here, so that it does not take this entry with it.
+    const data = cutShort(fd, size) ? Buffer.concat([Buffer.from("\n"), line]) : line;
+    const written = writeSync(fd, data);
+    if (written !== data.length) throw new Error(`${written} of the entry's ${data.length} bytes were written.`);
+  } finally { if (fd !== -1) closeSync(fd); }
+}
+
+/**
+ * Append entries to the audit log at `file`, as appendAudit does. It never throws, so that no
+ * peer's action fails because its entry could not be written: a failure is reported once, until a
+ * write works again.
  */
 export function auditLog({ file = auditPath(), maxBytes = AUDIT_MAX_BYTES, report = (message: string) => console.error(message) } = {}): AuditLog {
   let reported = false;
   return (entry) => {
     try {
-      const clipped = JSON.stringify(entry, (_key, value: unknown) => typeof value === "string" ? clip(value) : value);
-      const line = Buffer.from(`${clipped}\n`);
-      let { fd, size } = openLog(file);
-      try {
-        if (size > 0 && size + line.length > maxBytes) {
-          closeSync(fd);
-          fd = -1;
-          renameSync(file, `${file}.1`);
-          ({ fd, size } = openLog(file));
-        }
-        // A line cut short ends here, so that it does not take this entry with it.
-        writeSync(fd, cutShort(fd, size) ? Buffer.concat([Buffer.from("\n"), line]) : line);
-      } finally { if (fd !== -1) closeSync(fd); }
+      appendAudit(entry, { file, maxBytes });
       reported = false;
     } catch (error) {
       if (reported) return;

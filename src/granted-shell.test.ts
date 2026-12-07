@@ -224,7 +224,9 @@ test("a granted shell records what the peer does, by name and fingerprint, with 
   const running = shell.run('printf %s "$API_KEY$CALLER"; exit 3', { cwd: dir, secrets: ["home:API_KEY"], env: { CALLER: "caller-secret" } });
   assert.deepEqual([started(), recorded("run")], [[["run", 'printf %s "$API_KEY$CALLER"; exit 3', undefined, undefined]], []]);
   const result = await running;
-  assert.deepEqual([result.stdout, result.exitCode], ["sk-secret-valuecaller-secret", 3]);
+  // The secret this device opened is concealed in what the command prints. The caller's variable is the caller's to
+  // conceal, as only it knows whether that is a secret or a literal, so this device shows it as printed.
+  assert.deepEqual([result.stdout, result.exitCode], ["<concealed by cns>caller-secret", 3]);
   const [run] = recorded("run");
   // The start line is the end line without how it ended, with the same id, so cns audit can pair them.
   assert.deepEqual({ ...entries[0], phase: undefined, end: undefined, exitCode: undefined }, { ...run, phase: undefined, end: undefined, exitCode: undefined });
@@ -240,6 +242,7 @@ test("a granted shell records what the peer does, by name and fingerprint, with 
   assert.notEqual(recorded("run")[1]!.id, run!.id, "each command has an id of its own");
 
   // A secret the caller opened with cns run --secret travels as a variable: its name is recorded, never its value.
+  // The caller conceals it in the output it shows (commands/one-shot.ts); here it is printed as it is.
   assert.equal((await shell.run('printf %s "$OPENAI_API_KEY"', { env: { OPENAI_API_KEY: "sk-opened-by-caller" } })).stdout, "sk-opened-by-caller");
   const opened = recorded("run").at(-1)!;
   assert.deepEqual([opened.variables, opened.secrets], [["OPENAI_API_KEY"], undefined]);

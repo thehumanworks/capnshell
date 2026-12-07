@@ -10,6 +10,8 @@ import type { KeptForwards } from "../kept-forwards.js";
 import type { CommandQueue } from "../queue.js";
 import type { AccessOptions, GlobOptions, PtyOptions, PtySessionOptions, PtySink, ReadFileOptions, RenameOptions, RunOptions, ShellApi, WriteAtOptions } from "../shell.js";
 import { selfPath } from "../runtime.js";
+import type { SecretsControl } from "../secrets-at-rest.js";
+import { MAX_UNLOCK_MS } from "../secrets-key.js";
 import { CNS_VERSION } from "../version.js";
 
 /** What the daemon offers local clients for pairing and links. */
@@ -48,6 +50,8 @@ export interface PairingController {
   queue: Pick<CommandQueue, "add" | "list" | "cancel">;
   /** The forwards cns forward --keep hands the daemon, which it keeps (kept-forwards.ts). */
   forwards: Pick<KeptForwards, "keep" | "list" | "stop">;
+  /** This device's second key for secrets, which the daemon holds while unlocked (secrets-at-rest.ts). */
+  secrets?: SecretsControl;
 }
 import { daemonStatePath, removeOwnedState, stateSchema, type DaemonStatus, type ListenerInfo } from "./daemon.js";
 
@@ -153,6 +157,43 @@ export class ControlApi extends RpcTarget {
   forwardList() { return this.#paired().forwards.list(); }
   /** End a kept forward (cns forward --stop DEVICE PORT). */
   forwardStop(device: unknown, port: unknown) { return this.#paired().forwards.stop(device, port); }
+  #secrets(): SecretsControl {
+    const secrets = this.#paired().secrets;
+    if (!secrets) throw new Error("This daemon does not hold a secrets key.");
+    return secrets;
+  }
+  /** Whether secrets here are protected, and whether the daemon holds the key, until when (cns secret status). */
+  secretsStatus() { return this.#secrets().status(); }
+  /**
+   * cns secret unlock: hold the private half the command opened, for `ms`, or while the daemon
+   * runs when null. The passphrase never comes here.
+   */
+  secretsUnlock(privateKey: unknown, ms: unknown) {
+    if (typeof privateKey !== "string" || !/^[0-9a-f]{64}$/.test(privateKey)) throw new TypeError("secretsUnlock takes a secrets key's private half.");
+    if (ms !== null && (typeof ms !== "number" || !Number.isInteger(ms) || ms < 1000 || ms > MAX_UNLOCK_MS)) throw new TypeError(`An unlock lasts 1 second to ${MAX_UNLOCK_MS / 86_400_000} days, or while the daemon runs.`);
+    return this.#secrets().unlock(privateKey, ms);
+  }
+  /** cns secret lock: wipe the private half. */
+  secretsLock() { return this.#secrets().lock(); }
+  /**
+   * The daemon's "open this value" call: the value of the secret this device holds under `id`,
+   * for `purpose` (get, run, remote-run, tool, inject, send, broker), refused while locked.
+   */
+  secretOpen(id: unknown, purpose: unknown) {
+    if (typeof id !== "string" || !/^[0-9a-f]{40}$/.test(id)) throw new TypeError("secretOpen takes a secret's id.");
+    if (typeof purpose !== "string" || !/^[a-z-]{1,32}$/.test(purpose)) throw new TypeError("secretOpen takes what the value is read for.");
+    return this.#secrets().open(id, purpose);
+  }
+  /** cns secret protect, once its command has saved the key file: seal every copy again, to the secrets key. */
+  secretsProtect() { return this.#secrets().protect(); }
+  /** cns secret unprotect: seal every copy to the identity again and delete the key, which needs the device unlocked. */
+  secretsUnprotect() { return this.#secrets().unprotect(); }
+  /**
+   * The restart worker's call, just before it stops this daemon: a key kept in CNS_SECRETS_KEY,
+   * for the next daemon, after which this one is locked; null for a passphrase device, a locked
+   * one or one that is not protected (secrets-restart.ts).
+   */
+  secretsHandOver() { return this.#secrets().handOver() ?? null; }
   peers() { return this.#controller.peers(); }
   info(id: string) { return this.#controller.info(id); }
   /** Pending commands keep running when an attached console detaches. */
