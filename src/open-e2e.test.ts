@@ -22,10 +22,12 @@ test("cns open copies a file from a paired device through its files grant and ha
   await writeFile(path.join(bin, "xdg-open"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${record}'\nsleep 20 &\necho $! > '${app}'\n`);
   await chmod(path.join(bin, "xdg-open"), 0o755);
   cleanups.push(async () => { try { process.kill(Number(await readFile(app, "utf8")), "SIGKILL"); } catch { /* Not started, or ended. */ } });
+  // The files grant does not reach the configuration folder, so each device's files are in a home beside it, as ~ and ~/.cns are.
   const device = async (name: string) => {
     const dir = path.join(root, name);
-    await mkdir(dir, { mode: 0o700 });
-    return { env: { CNS_CONFIG_DIR: dir, HOME: dir, TMPDIR: tmp, PATH: `${bin}:${process.env.PATH}` }, state: path.join(dir, "daemon.json"), dir };
+    const config = path.join(dir, ".cns");
+    await mkdir(config, { recursive: true, mode: 0o700 });
+    return { env: { CNS_CONFIG_DIR: config, HOME: dir, TMPDIR: tmp, PATH: `${bin}:${process.env.PATH}` }, state: path.join(config, "daemon.json"), dir };
   };
   const cli = async (dev: { env: Record<string, string> }, args: string[]) => {
     const child = launchCli(t, args, { env: dev.env });
