@@ -6,8 +6,9 @@ import type { CopyRequest } from "./commands/copy.js";
 import { MAX_KEYS } from "./keys.js";
 import {
   deviceAndRest, endpointUrl, isLoopback, oneDevice, parseAt, severalDevices, splitRemote,
-  type DaemonConfig, type ExpectedPeer, type McpConfig, type PeerConfig, type PeerRole, type SessionsEverywhereConfig,
+  type DaemonConfig, type ExpectedPeer, type McpConfig, type PeerConfig, type PeerRole, type SessionCommand, type SessionsEverywhereConfig,
 } from "./options.js";
+import { peerFileExists } from "./peer-files.js";
 import { getPeer, resolvePeer } from "./peers.js";
 import { quote } from "./completion.js";
 import { looksLikeOneOffCode } from "./one-off.js";
@@ -91,7 +92,10 @@ export const missingValue: MissingValue = (option) => ({
   broker: "error: --broker needs a route: --broker 'NAME=https://HOST/BASE,bearer=cns://MESH/SECRET'.",
 } as Record<string, string>)[option];
 
-function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerConfig {
+/** A command's options, for `device`; without one, for the device that runs the session named, once it is found. */
+function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerConfig;
+function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined): PeerConfig | Omit<SessionCommand, "argv">;
+function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined): PeerConfig | Omit<SessionCommand, "argv"> {
   // CNS_CWD stands in for --cwd, for the commands that take it.
   const fromEnvironment = (role === "run" || role === "shell") && flags.cwd === undefined && process.env.CNS_CWD !== undefined ? { cwd: process.env.CNS_CWD } : {};
   const { cwd, timeout, cols, rows, term, screen, history, name, attach, detached, session, secret, env, envFile, broker, key, kittyKeys, literal, until, json, noStdin, whenOnline, at, noWake } = peerOptionsSchema.parse({ ...flags, ...fromEnvironment });
@@ -104,7 +108,7 @@ function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerC
   if (queued && valued) {
     throw new Error(`${valued} does not go with --when-online or --at: a queued command is kept on this device's disk until it runs, and cns never writes a secret's value there. Run it with ${valued} once ${device} is online (cns peers shows it).`);
   }
-  const expect = resolvePeer(device);
+  const expect = device === undefined ? undefined : resolvePeer(device);
   // The options typed on the command line, as each is written: not what CNS_CWD stands in for.
   const given = (options: Array<keyof PeerFlags>) => options.filter((option) => flags[option] !== undefined).map((option) => option === "envFile" ? "env-file" : option);
   // The key cns ui switches with is the key cns shell detaches with; only cns shell can do without one.
@@ -117,7 +121,7 @@ function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerC
     // The program and its settings were chosen when the session started.
     const fixed = given(["cwd", "timeout", "term", "secret", "env", "envFile"]);
     if (attach !== undefined && fixed.length) throw new Error(`--attach cannot change --${fixed[0]}; it was set when the session started.`);
-    if (session !== undefined && !detached) throw new Error(`--session names the session -d runs a command in: cns shell ${device} -d --session ${session} -- command. To join a session, use --attach ${session}.`);
+    if (session !== undefined && !detached) throw new Error(`--session names the session -d runs a command in: cns shell ${device ?? "DEVICE"} -d --session ${session} -- command. To join a session, use --attach ${session}.`);
     // -d returns at once: nothing is shown here, so nothing that starts, joins or shows a session another way goes with it.
     const other = detached ? given(["name", "attach", "key", "kittyKeys"])[0] : undefined;
     if (other !== undefined) throw new Error(`-d runs a command in a session and returns; it does not go with --${other === "kittyKeys" ? "kitty-keys" : other}.${other === "name" ? " Name its session with --session." : ""}`);
@@ -141,12 +145,13 @@ function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerC
 
 const NAMED_SESSIONS = "Named sessions run on the device in processes of their own: they survive this command, reconnects\nand restarts of its daemon, and end when they are killed, their program exits, --timeout passes or\nthe device reboots (on Windows, also when its daemon stops). A session whose program has ended\nkeeps its final screen for an hour, or until a new session needs its place. Start one with\ncns shell DEVICE --name NAME.";
 const RUN_HELP = "Everything after -- is the command, in the remote shell's syntax. Several words are joined\nwith spaces, as ssh does; quote what your local shell would otherwise expand, such as $HOME,\nglobs, pipes and ;. One quoted string reaches the remote shell unchanged.\n--secret NAME sets a mesh secret this device reads as the command's variable NAME; MESH:NAME says\nwhich mesh when two hold the name. The value crosses the encrypted link beside the command, never\nin it, and the device needs cns 2.0.0 or later. See cns secret --help.\n--env VAR=VALUE and --env-file FILE (VAR=VALUE lines, read here) set the command's variables: a\nliteral, or cns://MESH/NAME for a mesh secret this device reads, under any name. Each reference is\nresolved here before anything connects; one that does not stops the run with exit status 2. --env\nwins over --env-file, and both over --secret. See cns secret run --help.\nThis device conceals the secrets it sends in what the command prints: a value of 4 bytes or more,\nor its URL-encoded or base64 forms, shows as <concealed by cns>. A variable whose last binding is a\nliteral, such as --env LOG_LEVEL=debug, is shown as printed.\n--broker NAME=https://HOST/BASE,bearer=cns://MESH/SECRET lets the command call that API with a key\nthat never leaves this device. The command gets SECRET=cns_ph_..., a placeholder for this run, and\nNAME_BASE_URL=http://127.0.0.1:PORT/NAME, a listener on the device that lets in only the command's\nown processes. This device checks each request: the placeholder in Authorization: Bearer, a method\nmethod= allows (default GET, HEAD, POST, PUT, PATCH, DELETE) and a path under a prefix= (default\nall below BASE), without .., . or //. It then sends it to HOST with the key in place of the\nplaceholder, and masks the key in the reply. Redirects and compressed replies are refused; the URL\nand the placeholder end with the command. Give --broker again for more routes. The device needs cns\n2.40.0 or later, on macOS or Linux. See the README, Brokering a key.\nWith several devices, studio,nas or --all for every paired device, the command runs on each at\nonce, 8 at a time, each within what it grants this one. Each line of output starts with its device's\nname, on the stream it came from; then a line per device on stderr says how it ended: exited N,\nrefused, unreachable or failed. Exit 0 when the command exited 0 on every device, else 1. Input is\nnot forwarded: each command's stdin is closed, as with -n.\n--when-online and --at hand the command to this device's daemon (cns up) and return at once with\nits ID: the daemon runs it once its link to the device is up, and not before --at, as the device's\ngrants are then. --at takes HH:MM, the next time this clock shows it, or YYYY-MM-DDTHH:MM, local\ntime. cns queue lists queued commands and how each ended, with the last 64 KiB of its output;\ncns queue cancel ID cancels one. --secret, --env, --env-file and piped input do not go with them:\nnothing secret is kept on disk.\nExamples: cns run studio -- git status    cns run studio -- ls -la /tmp\n          cns run studio -- 'cd /srv && make'    cns run studio -- 'printf \"hello\\n\"'\n          cns run studio --secret home:DEPLOY_KEY -- './deploy.sh'\n          cns run studio --env GH_TOKEN=cns://home/GITHUB_PAT -- 'gh pr list'\n          cns run box --broker 'openai=https://api.openai.com/v1,bearer=cns://home/OPENAI_API_KEY,prefix=/chat' -- 'python agent.py'\n          cns run studio,nas -- uptime    cns run --all -- 'cns --version'\n          cns run studio -n --when-online -- 'make test'    cns run nas -n --at 02:00 -- './backup.sh'";
-const SHELL_HELP = "Without a command, starts the remote user's login shell (PowerShell on Windows). At a terminal it\nruns in a session of its own, shell-1, shell-2 and so on, which survives disconnects and ends with the\nshell or when this terminal closes; Ctrl-] detaches and leaves it running for --attach NAME.\nIt is shown as ssh shows a shell: its lines scroll into this terminal's own scrollback, and\nevery key but the detach key goes to the session; --key none sends that one too. CNS_KEY sets\nthe key for cns shell and cns ui alike. As over ssh, clear on the device also clears this\nterminal's scrollback. If cns is killed outright (kill -9) while a full-screen program has the\nterminal, run reset to get the terminal back.\n--kitty-keys passes the kitty keyboard protocol on, for programs that ask for it, such as\nClaude Code and Neovim: they then see Shift+Enter, Ctrl+Enter and the like as their own keys.\nIt needs a terminal that speaks the protocol (kitty, Ghostty, foot, Alacritty, iTerm2, Warp,\nWindows Terminal, Rex; not Apple Terminal) and cns 1.10.0 or later on the device; without\neither it changes nothing and says so. The detach key keeps working. A terminal attached to the\nsame session without it, or cns ui, types plain keys there: Shift+Enter is Enter from that one.\nAfter kill -9 the terminal may type codes such as 9;5u: run reset.\nOtherwise everything after -- is the command, in the remote shell's syntax; several words are\njoined with spaces, as ssh does. A local terminal is switched to raw mode, so keys such as\nCtrl-C go to the remote program. Piped input is forwarded verbatim; send \\x04 yourself for Ctrl-D.\n--screen prints what the terminal shows, like tmux capture-pane; combine it with --timeout to\nsnapshot a program that keeps running.\n--name starts a session that outlives this command; --timeout then limits its lifetime.\n-d --session NAME types the command into the session NAME and returns. The session is a login\nshell that keeps running on the device: the first -d starts it, and each later one types another\ncommand into the same shell, so its directory and variables carry over. A program still running\nthere receives what is typed. Read the result with cns screen, join with --attach, end it with\ncns kill. --cwd, --timeout, --term and --secret apply when the session starts.\n-d --screen waits for the command to end, prints what the session shows from the line it was typed\non, and exits 0 with the session still running, whatever the command's status; when the shell\nexits, with the shell's status. The device's\ncns 2.1.0 or later says when the command ends; with an older one, or on Windows, it is once nothing\nnew shows for two seconds. A command that waits for input keeps it waiting: Ctrl-C stops waiting.\n--secret NAME sets a mesh secret this device reads as the variable NAME of the program or session\nstarted; MESH:NAME says which mesh when two hold the name. Values cross the encrypted link beside\nthe command, never in it. A terminal, a session and --screen are not concealed: what the program\nprints of a value shows as it is, where cns run would conceal it. See cns secret --help. --env VAR=VALUE and --env-file FILE set variables\nby the name given, to a literal or to cns://MESH/NAME, resolved here first, as with cns run.\nExamples: cns shell studio    cns shell studio --cwd /srv/app -- 'claude'    printf 'ls\\nexit\\n' | cns shell studio\n          cns shell studio --screen --timeout 5000 -- 'htop'\n          cns shell studio --name build -- 'make watch'    cns shell studio --attach build\n          cns shell studio -d --session work -- 'cd /srv/app && make'    cns screen studio work\n          cns shell -d -D studio -s work -p -- 'make test'\n          cns shell studio --secret NPM_TOKEN -- 'npm publish'";
+const SHELL_HELP = "Without a command, starts the remote user's login shell (PowerShell on Windows). At a terminal it\nruns in a session of its own, shell-1, shell-2 and so on, which survives disconnects and ends with the\nshell or when this terminal closes; Ctrl-] detaches and leaves it running for --attach NAME.\nIt is shown as ssh shows a shell: its lines scroll into this terminal's own scrollback, and\nevery key but the detach key goes to the session; --key none sends that one too. CNS_KEY sets\nthe key for cns shell and cns ui alike. As over ssh, clear on the device also clears this\nterminal's scrollback. If cns is killed outright (kill -9) while a full-screen program has the\nterminal, run reset to get the terminal back.\n--kitty-keys passes the kitty keyboard protocol on, for programs that ask for it, such as\nClaude Code and Neovim: they then see Shift+Enter, Ctrl+Enter and the like as their own keys.\nIt needs a terminal that speaks the protocol (kitty, Ghostty, foot, Alacritty, iTerm2, Warp,\nWindows Terminal, Rex; not Apple Terminal) and cns 1.10.0 or later on the device; without\neither it changes nothing and says so. The detach key keeps working. A terminal attached to the\nsame session without it, or cns ui, types plain keys there: Shift+Enter is Enter from that one.\nAfter kill -9 the terminal may type codes such as 9;5u: run reset.\nOtherwise everything after -- is the command, in the remote shell's syntax; several words are\njoined with spaces, as ssh does. A local terminal is switched to raw mode, so keys such as\nCtrl-C go to the remote program. Piped input is forwarded verbatim; send \\x04 yourself for Ctrl-D.\n--screen prints what the terminal shows, like tmux capture-pane; combine it with --timeout to\nsnapshot a program that keeps running.\n--name starts a session that outlives this command; --timeout then limits its lifetime.\n--attach NAME without a device joins NAME on the paired device that runs it, found as cns sessions\nlists them; when two devices run one, it lists the command for each and joins neither.\n-d --session NAME types the command into the session NAME and returns. The session is a login\nshell that keeps running on the device: the first -d starts it, and each later one types another\ncommand into the same shell, so its directory and variables carry over. A program still running\nthere receives what is typed. Read the result with cns screen, join with --attach, end it with\ncns kill. --cwd, --timeout, --term and --secret apply when the session starts.\n-d --screen waits for the command to end, prints what the session shows from the line it was typed\non, and exits 0 with the session still running, whatever the command's status; when the shell\nexits, with the shell's status. The device's\ncns 2.1.0 or later says when the command ends; with an older one, or on Windows, it is once nothing\nnew shows for two seconds. A command that waits for input keeps it waiting: Ctrl-C stops waiting.\n--secret NAME sets a mesh secret this device reads as the variable NAME of the program or session\nstarted; MESH:NAME says which mesh when two hold the name. Values cross the encrypted link beside\nthe command, never in it. A terminal, a session and --screen are not concealed: what the program\nprints of a value shows as it is, where cns run would conceal it. See cns secret --help. --env VAR=VALUE and --env-file FILE set variables\nby the name given, to a literal or to cns://MESH/NAME, resolved here first, as with cns run.\nExamples: cns shell studio    cns shell studio --cwd /srv/app -- 'claude'    printf 'ls\\nexit\\n' | cns shell studio\n          cns shell studio --screen --timeout 5000 -- 'htop'\n          cns shell studio --name build -- 'make watch'    cns shell studio --attach build    cns shell --attach build\n          cns shell studio -d --session work -- 'cd /srv/app && make'    cns screen studio work\n          cns shell -d -D studio -s work -p -- 'make test'\n          cns shell studio --secret NPM_TOKEN -- 'npm publish'";
 const CP_HELP = "Either path, or both, is on a paired device, written DEVICE:PATH. A relative or ~/ remote path\nstarts at the remote user's home. A destination that is a directory, or ends with /, receives\nthe source under its own name; with -T it is the copy itself, so cns cp -r -T ./site\nstudio:/srv/www fills an existing www. New files keep the source's permission bits. -r copies\na directory; links to files are copied as files, links to directories and special files are\nskipped, and the command then exits 1. Between two paired devices the data passes through\nthis one. Needs the files grant on each paired device.\nTo copy from here to several devices, name them before the colon, studio,nas:PATH, or give --all\nfor every paired device and write :PATH. Each gets the copy cns cp makes to one, 8 at a time.\nThen a line for each says what it got, or why not and what to run, and a last line gives the\ncns cp for those that did not get it. Exit 0 when every device got all of it, else 1.\nEach file is written as .NAME.cns-part beside NAME until it is whole, then replaces NAME,\nkeeping its permission bits. When a link drops, cp tries to reach the device again for up to\n2 minutes, then continues each file from the last part the other side confirmed. If it stops,\nrunning the same cns cp again continues from the .NAME.cns-part, here or on a device whose cns\nhashes and renames files. Two cns cp runs to one file at once are not supported: the file can\nend up holding zeros. Ctrl-C exits 130. Progress shows on a terminal.\nExamples: cns cp ./build.tar.gz studio:/tmp/    cns cp studio:~/notes.txt .\n          cns cp -r ./site studio:/srv/    cns cp -r studio:~/photos nas:~/backup/\n          cns cp ./setup.sh studio,nas,pi:~/bin/    cns cp -r --all ./dotfiles :";
 const OPEN_HELP = "A relative or ~/ PATH starts at the remote user's home. The file is copied, with the files grant\ncns cp uses, into a new private folder in this device's temporary directory, and opened with the\napp this device opens such files with: open on macOS, xdg-open (or gio) on Linux, wslview or\nWindows PowerShell's Invoke-Item in WSL and on Windows. The copy's path is printed, and the first\ncns open a day later removes it. Only these types open, as their apps show them rather than run\nthem; for any other file, copy it with cns cp and open it yourself:\n  .pdf .txt .md .log .json .png .jpg .jpeg .gif .webp .bmp .tif .tiff .heic .heif .avif\n  .mp3 .m4a .aac .wav .flac .ogg .opus .mp4 .m4v .mov .mkv .webm .avi\nExamples: cns open studio:~/report.pdf    cns open nas:/srv/photos/cat.jpg";
 const SESSIONS_HELP = "Without a device, each paired device that lets this one list its sessions is asked at once, through\nthe local daemon's link when it has one. Devices that do not, or do not answer within 10 seconds,\nare named on stderr. Exit 0 when every device asked answered, 1 when one did not.\n--json then prints one entry per device: { device, state, sessions | reason }, where state is\nlisted, not-granted, refused or unreachable.";
-const KEYS_HELP = `Each argument is a tmux-style key name or literal text, up to ${MAX_KEYS} arguments:\n  Enter Tab BTab Escape Space BSpace Up Down Left Right Home End PageUp PageDown\n  Insert Delete F1-F12, and C-, M- or S- prefixes, such as C-c, M-x, C-Left or S-Tab.\nArguments that are not key names are typed as they are. Put -- before text starting with -.\nExamples: cns keys studio build 'make test' Enter    cns keys studio build C-c\n          cns keys studio build -- -n Enter`;
-const SCREEN_HELP = "--until exits 0 once the text appears, 1 if the program ends first and 124 on timeout,\nprinting the screen in each case. It checks the screen after every chunk of output.";
+const KEYS_HELP = `Each argument is a tmux-style key name or literal text, up to ${MAX_KEYS} arguments:\n  Enter Tab BTab Escape Space BSpace Up Down Left Right Home End PageUp PageDown\n  Insert Delete F1-F12, and C-, M- or S- prefixes, such as C-c, M-x, C-Left or S-Tab.\nArguments that are not key names are typed as they are. Put -- before text starting with -.\n--to NAME takes the place of DEVICE and NAME, so every argument is typed.\nExamples: cns keys studio build 'make test' Enter    cns keys studio build C-c\n          cns keys studio build -- -n Enter          cns keys --to build C-c`;
+const SCREEN_HELP = "--until exits 0 once the text appears, 1 if the program ends first and 124 on timeout,\nprinting the screen in each case. It checks the screen after every chunk of output.\nExamples: cns screen studio build    cns screen build --until PASS";
+const FOUND_HELP = "Without a device, cns screen NAME, cns keys --to NAME KEYS... and cns shell --attach NAME ask\nevery paired device for its sessions, as cns sessions does, each within 10 seconds, and use the\none device that runs NAME. One where NAME has ended counts only when none runs it, and cns says\nwhich it used. A device that may not be listed but lets this one view (or for keys, type into)\nits sessions may have NAME too: keys, and --attach with its input piped, then do nothing, and\nscreen, and --attach from a terminal, say so. When two devices have NAME, nothing is done and\nthe command for each, as typed with the device, is listed; when none has it, the devices that\ncould not be asked are named; both exit 1. One argument to cns screen or cns kill is the\nsession's name, two are DEVICE NAME. cns kill NAME ends nothing: it prints the command with the\ndevice.";
 
 /**
  * `cns daemon`, with the start, stop and restart subcommands cli-program gives it. Given --bind,
@@ -168,6 +173,11 @@ export function daemonCommand(run: (config: DaemonConfig) => unknown, subcommand
     return run({ role: "daemon", bind, port, url: endpointUrl(bind, port), remote: !isLoopback(bind), service, ...supervise ? { supervise: true as const } : {}, state });
   })).pipe(describe("Start, stop or restart this device's peer daemon"));
   return subcommands.length ? Command.withSubcommands(command, subcommands) : command;
+}
+
+/** Whether a file is saved for a paired device named `name`, which a name no device can have is not. */
+function savedAs(name: string): boolean {
+  try { return peerFileExists(name); } catch { return false; }
 }
 
 /**
@@ -198,9 +208,12 @@ function oneOffRun(code: string, flags: PeerFlags, command: string): CodeRunConf
   return { code, command, ...cwd === undefined ? {} : { cwd }, ...timeout === undefined ? {} : { timeoutMs: timeout }, stdin: !noStdin };
 }
 
-/** The commands that reach one paired device: run, shell, cp, open, sessions, keys, screen and kill. */
+/**
+ * The commands that reach one paired device: run, shell, cp, open, sessions, keys, screen and kill.
+ * `run` gets a SessionCommand for a session named without its device.
+ */
 export function peerCommands(
-  run: (config: PeerConfig) => unknown,
+  run: (config: PeerConfig | SessionCommand) => unknown,
   everywhere: (config: SessionsEverywhereConfig) => unknown = () => { throw new Error("sessions requires a paired device's name."); },
   act: Act = handler,
   byCode: (config: CodeRunConfig) => unknown = () => { throw new Error("cns run takes a one-off code here only from the command line."); },
@@ -237,7 +250,9 @@ export function peerCommands(
     if (options.device !== undefined && before.length) throw new Error(`With --device, give no DEVICE argument: cns ${role} --device ${options.device} -- command.`);
     const all = options.all === true;
     if (all && (before.length || options.device !== undefined)) throw new Error("Name the devices or give --all, not both: cns run studio,nas -- command, or cns run --all -- command.");
-    const { device: name, rest: extra } = all ? { device: undefined, rest: [] } : deviceAndRest(role, before, options.device, "DEVICE -- command");
+    // cns shell --attach NAME without a device: the device that runs the session is found.
+    const found = role === "shell" && options.attach !== undefined && options.device === undefined && !before.length;
+    const { device: name, rest: extra } = all || found ? { device: undefined, rest: [] } : deviceAndRest(role, before, options.device, "DEVICE -- command");
     if (options.broker !== undefined && (all || name?.includes(","))) throw new Error("--broker runs one command on one device: name one, as in cns run studio --broker 'openai=https://api.openai.com/v1,bearer=cns://home/OPENAI_API_KEY' -- command.");
     if (extra.length || (!delimited && role === "run")) {
       throw new Error(`${role} requires -- before its command: cns ${role} DEVICE -- command.`);
@@ -250,28 +265,46 @@ export function peerCommands(
     if (shellCommand !== undefined && (!shellCommand.trim() || shellCommand.length > 8192)) throw new Error("Command must contain 1-8192 characters.");
     const valued = options.secret !== undefined ? "--secret" : options.env !== undefined ? "--env" : options.envFile !== undefined ? "--env-file" : undefined;
     const fleet = role === "run" ? runFleet(name, valued) : undefined;
-    const config = resolveOptions(role, options, fleet ? fleet[0]!.name : name!);
+    const config = resolveOptions(role, options, fleet ? fleet[0]!.name : name);
     if (config.attach && shellCommand !== undefined) throw new Error("--attach joins a running session; it does not take a command.");
     if (config.detached && config.screen && shellCommand === undefined) throw new Error("-d --screen prints what a command shows: give the command after --, or with --command.");
     if (config.queue && fleet) throw new Error(`--when-online and --at queue a command for one device: run it once for each, as in cns run ${fleet[0]!.name} -n --when-online -- command.`);
+    if (!config.expect) return run({ ...config, command: shellCommand, argv: invocation.argv });
     return run({ ...config, command: shellCommand, ...fleet ? { fleet } : {} });
   };
-  /** keys, screen and kill: the device, then the session's name, then for keys what to type. */
-  const inSession = (role: "keys" | "screen" | "kill", first: string | undefined, values: string[], options: PeerFlags) => {
+  /**
+   * keys, screen and kill: the device, then the session's name, then for keys what to type. Without
+   * the device, the one that runs the session is found: screen and kill then take the name as their
+   * one argument or with --session, and keys with --to, as its arguments are what it types.
+   */
+  const inSession = (role: "keys" | "screen" | "kill", first: string | undefined, values: string[], { to, ...options }: PeerFlags & { to?: string }, invocation: Invocation) => {
     const usage = role === "keys" ? "DEVICE NAME KEYS..." : "DEVICE NAME";
-    const { device: target, rest: args } = deviceAndRest(role, first === undefined ? [] : [first, ...values], options.device, usage);
-    const given = options.session ?? args.shift();
+    const operands = first === undefined ? [] : [first, ...values];
+    if (to !== undefined && (options.device !== undefined || options.session !== undefined)) {
+      throw new Error(`--to finds the device that runs the session, so it goes without --device and --session. With the device: cns keys ${usage}`);
+    }
+    if (role === "screen" && !operands.length && options.device === undefined && options.session === undefined) {
+      throw new Error("screen requires a session's name: cns screen NAME, on the device that runs it, or cns screen DEVICE NAME.");
+    }
+    const found = role === "keys" ? to !== undefined : options.device === undefined && operands.length === (options.session === undefined ? 1 : 0);
+    const { device: target, rest: args } = found ? { device: undefined, rest: operands } : deviceAndRest(role, operands, options.device, usage);
+    const given = options.session ?? to ?? args.shift();
     if (given === undefined) throw new Error(`${role} requires a session's name: cns ${role} ${usage}, or --session NAME.`);
     const name = sessionNameSchema.parse(given);
+    // cns keys studio --to NAME would type studio into NAME wherever it runs: the device meant goes first, without --to.
+    if (to !== undefined && args[0] !== undefined && savedAs(args[0])) {
+      throw new Error(`--to types every argument, and ${args[0]} is a paired device's name. Give the device first instead: cns keys ${args[0]} ${name} KEYS...`);
+    }
     if (role === "keys") {
-      if (!args.length) throw new Error("keys requires at least one key or text after the session name.");
+      if (!args.length) throw new Error(found ? "keys requires at least one key or text: cns keys --to NAME KEYS..." : "keys requires at least one key or text after the session name: cns keys DEVICE NAME KEYS..., or cns keys --to NAME KEYS... to find the device.");
       if (args.length > MAX_KEYS) throw new Error(`keys accepts at most ${MAX_KEYS} keys.`);
     } else if (args.length) {
       throw new Error(options.session !== undefined || options.device !== undefined
         ? `${role} takes one session name: with --device or --session, leave that argument out: cns ${role} --device DEVICE --session NAME.`
         : `${role} takes one session name.`);
     }
-    return run({ ...resolveOptions(role, options, target), name, keys: role === "keys" ? args : undefined });
+    const config = { ...resolveOptions(role, options, target), name, keys: role === "keys" ? args : undefined };
+    return run(config.expect ? config : { ...config, argv: invocation.argv });
   };
   const operandsOfSession = { device: optionalOperand("device", `${device}, or --device`), arguments: operands("arguments") };
   const optionsOfSession = { device: deviceFlag(), session: session("The session, in place of the NAME argument") };
@@ -298,7 +331,7 @@ export function peerCommands(
         screen: toggle("screen", "p", "Print the rendered screen when the program ends instead of its raw output; with -d, once the command ends"),
         history: text("history", "H", "lines", `With --screen, include up to ${MAX_SCREEN_HISTORY} scrollback lines`),
         name: text("name", "N", "name", "Start a named session in the background and return; see cns keys, screen and kill"),
-        attach: text("attach", "a", "name", "Attach to a named session; Ctrl-] detaches and leaves it running"),
+        attach: text("attach", "a", "name", "Attach to a named session, without a device on the one that runs it; Ctrl-] detaches and leaves it running"),
         detached: toggle("detached", "d", "Type the command into a session that keeps running on the device, starting it if needed, and return"),
         session: session("With -d, the session to run the command in (default: the next free shell-N, whose name is printed)"),
         command: text("command", "c", "command", "The command, in place of -- command"),
@@ -357,22 +390,26 @@ export function peerCommands(
     })).pipe(describe("List a paired device's named PTY sessions, or without a device, every paired device's", `${NAMED_SESSIONS}\n\n${SESSIONS_HELP}`, "[device] [options]")),
     Command.make("keys", {
       ...operandsOfSession,
-      options: { ...optionsOfSession, literal: toggle("literal", "l", "Send every argument as literal text, without key names") },
-    }, act(({ device: first, arguments: values, options }) => inSession("keys", first, values, options))).pipe(
-      describe("Send keys to a named PTY session", `${NAMED_SESSIONS}\n\n${KEYS_HELP}`, "<device> [options] <name> <keys...>")),
+      options: {
+        ...optionsOfSession,
+        to: text("to", "t", "name", "The session, on whichever paired device runs it, in place of the DEVICE and NAME arguments"),
+        literal: toggle("literal", "l", "Send every argument as literal text, without key names"),
+      },
+    }, act(({ device: first, arguments: values, options }, invocation) => inSession("keys", first, values, options, invocation))).pipe(
+      describe("Send keys to a named PTY session", `${NAMED_SESSIONS}\n\n${KEYS_HELP}\n\n${FOUND_HELP}`, "<device> [options] <name> <keys...>")),
     Command.make("screen", {
-      ...operandsOfSession,
+      device: optionalOperand("device", `${device}, or --device; without it, the device that runs the session`), arguments: operands("arguments"),
       options: {
         ...optionsOfSession,
         history: text("history", "H", "lines", `Include up to ${MAX_SCREEN_HISTORY} scrollback lines`),
         until: text("until", "u", "text", "Wait until the screen shows this text, then print it"),
         timeout: text("timeout", "t", "ms", "With --until, stop waiting after this long (default: 30000; 0 waits indefinitely)"),
       },
-    }, act(({ device: first, arguments: values, options }) => inSession("screen", first, values, options))).pipe(
-      describe("Print a named PTY session's screen, optionally once it shows some text", `${NAMED_SESSIONS}\n\n${SCREEN_HELP}`, "<device> [options] <name>")),
+    }, act(({ device: first, arguments: values, options }, invocation) => inSession("screen", first, values, options, invocation))).pipe(
+      describe("Print a named PTY session's screen, optionally once it shows some text", `${NAMED_SESSIONS}\n\n${SCREEN_HELP}\n\n${FOUND_HELP}`, "[device] [options] <name>")),
     Command.make("kill", { ...operandsOfSession, options: optionsOfSession },
-      act(({ device: first, arguments: values, options }) => inSession("kill", first, values, options))).pipe(
-      describe("End a named PTY session and remove it", NAMED_SESSIONS, "<device> [options] <name>")),
+      act(({ device: first, arguments: values, options }, invocation) => inSession("kill", first, values, options, invocation))).pipe(
+      describe("End a named PTY session and remove it", `${NAMED_SESSIONS}\n\n${FOUND_HELP}`, "<device> [options] <name>")),
   ];
 }
 
@@ -416,8 +453,8 @@ function fleetOf(names: string | undefined, example: string, reach: string): Exp
 }
 
 // The same command definitions are used by the CLI and option unit tests.
-export function parseOptions(argv: string[]): PeerConfig | DaemonConfig | SessionsEverywhereConfig {
-  let config: PeerConfig | DaemonConfig | SessionsEverywhereConfig | undefined;
+export function parseOptions(argv: string[]): PeerConfig | SessionCommand | DaemonConfig | SessionsEverywhereConfig {
+  let config: PeerConfig | SessionCommand | DaemonConfig | SessionsEverywhereConfig | undefined;
   const root = Command.make("cns").pipe(Command.withSubcommands([
     ...peerCommands((parsed) => { config = parsed; }, (parsed) => { config = parsed; }),
     daemonCommand((parsed) => { config = parsed; }),

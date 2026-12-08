@@ -306,6 +306,7 @@ export class Keys {
     if (flags.tokenFile !== undefined) { result.push("--token-file", String(flags.tokenFile)); }
     if (flags.device !== undefined) { result.push("--device", String(flags.device)); }
     if (flags.session !== undefined) { result.push("--session", String(flags.session)); }
+    if (flags.to !== undefined) { result.push("--to", String(flags.to)); }
     if (flags.literal) { result.push("--literal"); }
     return result;
   }

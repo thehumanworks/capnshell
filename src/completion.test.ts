@@ -85,7 +85,7 @@ test("commands and options come from the program, without hidden ones", async ()
 });
 
 test("paired devices complete wherever a command names one", async () => {
-  for (const words of [["run", ""], ["shell", ""], ["sessions", ""], ["screen", ""], ["kill", ""], ["doctor", ""], ["upgrade", ""], ["wake", ""], ["mcp", ""], ["ui", ""], ["peer", "remove", ""], ["peer", "grant", ""], ["run", "--device", ""], ["wake", "studio", "--via", ""], ["audit", "--peer", ""], ["mesh", "join", "--via", ""], ["forward", ""], ["forward", "-D", ""], ["forward", "--stop", ""], ["forward", "--keep", ""], ["proxy", ""], ["proxy", "-D", ""]]) {
+  for (const words of [["run", ""], ["shell", ""], ["sessions", ""], ["kill", ""], ["doctor", ""], ["upgrade", ""], ["wake", ""], ["mcp", ""], ["ui", ""], ["peer", "remove", ""], ["peer", "grant", ""], ["run", "--device", ""], ["wake", "studio", "--via", ""], ["audit", "--peer", ""], ["mesh", "join", "--via", ""], ["forward", ""], ["forward", "-D", ""], ["forward", "--stop", ""], ["forward", "--keep", ""], ["proxy", ""], ["proxy", "-D", ""]]) {
     assert.deepEqual(await at(words), ["nas", "stash", "studio"], words.join(" "));
   }
   assert.deepEqual(await at(["run", "st"]), ["stash", "studio"]);
@@ -116,6 +116,19 @@ test("a device's named sessions complete through its link, when it lets this dev
   assert.deepEqual(await at(["ui", "-D", "studio", "-s", ""]), ["build", "work"]);
   // The keys after the session are not looked up.
   assert.deepEqual(await at(["keys", "studio", "build", ""]), []);
+  // Without a device, the session's device is found from its name: every device's sessions are offered,
+  // and cns screen's argument is a device or a session.
+  const both = { studio, nas: { sessions: ["claude"] }, stash: { outgoing: ["shell"] as Grant[], sessions: ["secret"] } };
+  assert.deepEqual(await at(["screen", ""], both), ["claude", "build", "nas", "stash", "studio", "work"].sort());
+  assert.deepEqual(await at(["screen", "c"], both), ["claude"]);
+  assert.deepEqual(await at(["screen", "claude", ""], both), []);
+  assert.deepEqual(await at(["shell", "--attach", ""], both), ["build", "claude", "work"]);
+  assert.deepEqual(await at(["keys", "--to", ""], both), ["build", "claude", "work"]);
+  // After --to, every argument is typed: nothing is offered.
+  assert.deepEqual(await at(["keys", "--to", "build", ""], both), []);
+  assert.deepEqual(await at(["keys", "--to", "build", "Enter", ""], both), []);
+  assert.deepEqual(await at(["screen", "-s", ""], both), ["build", "claude", "work"]);
+  assert.deepEqual(await at(["kill", ""], both), ["nas", "stash", "studio"]);
   // The link is closed once the lookup is done, for sessions and for paths.
   const done = lookups({ studio });
   await complete(program, ["screen", "studio", ""], done.fake);

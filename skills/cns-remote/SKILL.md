@@ -288,6 +288,11 @@ cns kill studio repl
 - `keys` takes tmux key names (`Enter`, `Tab`, `Escape`, `Up`, `C-c`, `M-x`, `F1`) and types
   other arguments as text. Put `--` before text that starts with `-`.
 - `cns screen DEVICE NAME --history 200` adds scrollback.
+- Without the device, `cns screen NAME`, `cns keys --to NAME KEYS...` and `cns shell --attach NAME`
+  use the one paired device that runs the session NAME. When two may (for keys and a piped
+  `--attach`, also a device that hides its list),
+  they do nothing, print the command for each and exit 1: pick one, and ask the user if unsure. `cns kill` always needs the device. Name the
+  device when you know it.
 - `cns sessions [DEVICE]` lists sessions; `--json` shows each one's `owner` fingerprint.
   Kill only sessions you started. Others may belong to the user's open terminals.
 - A device holds 16 sessions. They end when killed, when their program exits or the device

@@ -80,7 +80,7 @@ export interface ShellFlags extends GlobalFlags {
   history?: string;
   /** Start a named session in the background and return; see cns keys, screen and kill */
   name?: string;
-  /** Attach to a named session; Ctrl-] detaches and leaves it running */
+  /** Attach to a named session, without a device on the one that runs it; Ctrl-] detaches and leaves it running */
   attach?: string;
   /** Type the command into a session that keeps running on the device, starting it if needed, and return */
   detached?: boolean;
@@ -138,12 +138,14 @@ export interface KeysFlags extends GlobalFlags {
   device?: string;
   /** The session, in place of the NAME argument */
   session?: string;
+  /** The session, on whichever paired device runs it, in place of the DEVICE and NAME arguments */
+  to?: string;
   /** Send every argument as literal text, without key names */
   literal?: boolean;
 }
 
 export interface ScreenArgs {
-  /** The paired device's name, as cns pair saved it, or --device */
+  /** The paired device's name, as cns pair saved it, or --device; without it, the device that runs the session */
   device?: string;
   arguments?: string[];
 }

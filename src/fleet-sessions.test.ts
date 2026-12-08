@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { AuthError } from "./auth.js";
-import { everywhereExitCode, formatEverywhere, listEverywhere, notesEverywhere, type DeviceSessions, type FleetDevice } from "./fleet-sessions.js";
+import { everywhereExitCode, formatEverywhere, listEverywhere, notesEverywhere, pickDevice, type DeviceSessions, type FleetDevice } from "./fleet-sessions.js";
 import type { PtySessionInfo } from "./shell.js";
+import { pasteWord, withDevice } from "./commands/sessions-everywhere.js";
 
 const LISTING = ["sessions:list"] as const;
 const device = (name: string, outgoing: FleetDevice["outgoing"] = LISTING): FleetDevice => ({ name, outgoing });
@@ -97,4 +99,82 @@ test("with nothing to show, the notes say why", () => {
   ];
   assert.equal(formatEverywhere(empty), "");
   assert.deepEqual(notesEverywhere(empty), ["nas: unreachable: no answer within 10 seconds", "No named sessions on lf, thestudio."]);
+});
+
+test("a session named without its device is on the one device that runs it, and two or none are errors that say what to run", () => {
+  const again = (device: string) => `cns screen ${device} claude`;
+  const ended = { exitCode: 0, signal: null, signalNumber: null, timedOut: false, elapsedMs: 1, error: null };
+  const listed = (name: string, ...sessions: PtySessionInfo[]): DeviceSessions => ({ device: name, state: "listed", via: "direct", sessions });
+  const nas: DeviceSessions = { device: "nas", state: "unreachable", reason: "no answer within 10 seconds" };
+  const phone: DeviceSessions = { device: "phone", state: "not-granted", reason: "phone does not let this device list its sessions (sessions:list); cns doctor phone checks what it grants now" };
+  const studio = listed("studio", session("shell-1"), session("claude"));
+
+  // One device runs it: that one, and nothing to say.
+  assert.deepEqual(pickDevice([listed("lf", session("build")), studio, phone], "claude", again), { device: "studio" });
+  // A device that was asked and did not answer may run one too, so the choice is said.
+  assert.deepEqual(pickDevice([studio, nas, phone], "claude", again), { device: "studio", note: "Using claude on studio; nas could not be listed (cns sessions says why)." });
+
+  // Two run it: never one of them, but the command for each.
+  assert.throws(() => pickDevice([studio, listed("lf", session("claude")), nas], "claude", again),
+    { message: "2 devices have a session named claude. Name the one you mean:\n  cns screen studio claude\n  cns screen lf claude" });
+
+  // One that has ended counts only when none runs, and the choice is said either way.
+  const finished = listed("lf", session("claude", { running: false, exit: { ...ended, exitCode: 2 } }));
+  assert.deepEqual(pickDevice([finished, studio], "claude", again), { device: "studio", note: "Using claude on studio; the one on lf has ended." });
+  assert.deepEqual(pickDevice([finished, listed("studio")], "claude", again), { device: "lf", note: "Using claude on lf, which has ended (exited 2): no device runs one by that name." });
+  assert.throws(() => pickDevice([finished, listed("studio", session("claude", { running: false, exit: ended }))], "claude", again), /^Error: 2 devices have a session named claude\./);
+
+  // None: the devices that could not be listed, with what to run.
+  assert.throws(() => pickDevice([listed("lf", session("build")), nas, phone], "claude", again), { message: [
+    "No paired device has a session named claude. cns sessions lists every device's sessions.",
+    "nas: unreachable: no answer within 10 seconds. Run cns doctor nas to see why.",
+    "phone: not listed: phone does not let this device list its sessions (sessions:list); cns doctor phone checks what it grants now",
+  ].join("\n") });
+  // A device's name is not a session's.
+  assert.throws(() => pickDevice([studio], "studio", again), { message: "No paired device has a session named studio. cns sessions lists every device's sessions.\nstudio is a paired device: cns sessions studio lists its sessions." });
+  assert.throws(() => pickDevice([], "claude", again), { message: "No paired devices. Run cns pair to pair with another device." });
+
+  // A device not asked that lets this one do what the command does may have one too: a command
+  // that writes lists each device, and another uses the one listed and says so.
+  const keys = (device: string) => `cns keys ${device} claude C-c`;
+  assert.throws(() => pickDevice([studio, phone], "claude", keys, { hidden: ["phone"], writes: true }), { message: [
+    "studio has a session named claude; phone may have one too, as it does not let this device list its sessions. Name the one you mean:",
+    "  cns keys studio claude C-c", "  cns keys phone claude C-c",
+  ].join("\n") });
+  assert.deepEqual(pickDevice([studio, phone], "claude", again, { hidden: ["phone"] }),
+    { device: "studio", note: "Using claude on studio; phone may have one too, as it does not let this device list its sessions." });
+  assert.throws(() => pickDevice([studio, listed("lf", session("claude")), phone], "claude", again, { hidden: ["phone"] }), { message: [
+    "2 devices have a session named claude; phone may have one too, as it does not let this device list its sessions. Name the one you mean:",
+    "  cns screen studio claude", "  cns screen lf claude", "  cns screen phone claude",
+  ].join("\n") });
+});
+
+test("the command listed for each device is the one typed, with the device", () => {
+  const as = (role: "shell" | "screen" | "keys" | "kill", argv: string[], shell: "bash" | "pwsh" = "bash") => withDevice({ role, name: "claude", argv }, "studio", shell);
+  assert.equal(as("screen", ["screen", "claude", "--until", "two words", "-H", "5"]), "cns screen studio claude --until 'two words' -H 5");
+  assert.equal(as("screen", ["-f", "screen", "screen", "-s", "claude"]), "cns -f screen screen studio -s claude");
+  assert.equal(as("shell", ["shell", "--attach", "claude", "--kitty-keys", "--key", "C-b"]), "cns shell studio --attach claude --kitty-keys --key C-b");
+  assert.equal(as("kill", ["kill", "claude"]), "cns kill studio claude");
+  // keys: DEVICE NAME takes the place of --to NAME in each of its forms, before what it types; after --, every word is typed.
+  assert.equal(as("keys", ["keys", "make test", "--to", "claude", "Enter"]), "cns keys studio claude 'make test' Enter");
+  assert.equal(as("keys", ["keys", "-t", "claude", "-l", "--", "--to", ""]), "cns keys studio claude -l -- --to ''");
+  assert.equal(as("keys", ["keys", "-t=claude", "~/bin/tool", "Enter"]), "cns keys studio claude '~/bin/tool' Enter");
+  assert.equal(as("keys", ["keys", "--to=claude", "a\nb", "-l", "--", "-t=x"]), "cns keys studio claude $'a\\nb' -l -- -t=x");
+  assert.equal(as("keys", ["keys", "--to=claude", "it's"], "pwsh"), "cns keys studio claude 'it''s'");
+});
+
+test("a word to paste reads back as typed: a leading ~ is quoted, and control characters are escaped", () => {
+  const words = ["plain-word_1.txt", "", "~/bin/tool", "~", "two words", "it's", "a\nb", "tab\there", "\r\u001b[1m\u007f\u0085", "back\\slash'\n", "$HOME `x` \"q\" !h *", "café\n", "--"];
+  assert.deepEqual(words.map((word) => pasteWord(word, "bash")), [
+    "plain-word_1.txt", "''", "'~/bin/tool'", "'~'", "'two words'", "'it'\\''s'", "$'a\\nb'", "$'tab\\there'", "$'\\r\\x1b[1m\\x7f\\xc2\\x85'", "$'back\\\\slash\\'\\n'",
+    "'$HOME `x` \"q\" !h *'", "$'café\\n'", "--",
+  ]);
+  assert.deepEqual(words.map((word) => pasteWord(word, "pwsh")), [
+    "plain-word_1.txt", "''", "'~/bin/tool'", "'~'", "'two words'", "'it''s'", "\"a`nb\"", "\"tab`there\"", "\"`r$([char]0x1b)[1m$([char]0x7f)$([char]0x85)\"", "\"back\\slash'`n\"",
+    "'$HOME `x` \"q\" !h *'", "\"café`n\"", "'--'",
+  ]);
+  assert.equal(pasteWord("$x`\"“\n", "pwsh"), "\"`$x```\"`“`n\"");
+  // bash reads each word back as it was.
+  const bash = spawnSync("bash", ["--noprofile", "--norc", "-c", `printf '%s\\0' ${words.map((word) => pasteWord(word, "bash")).join(" ")}`], { encoding: "utf8", env: { HOME: "/home/someone", PATH: process.env.PATH } });
+  assert.deepEqual(bash.stdout.split("\0").slice(0, -1), words);
 });
