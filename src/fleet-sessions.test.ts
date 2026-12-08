@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { AuthError } from "./auth.js";
-import { everywhereExitCode, formatEverywhere, listEverywhere, notesEverywhere, type DeviceSessions, type FleetDevice } from "./fleet-sessions.js";
+import { everywhereExitCode, formatEverywhere, listEverywhere, notesEverywhere, pickDevice, type DeviceSessions, type FleetDevice } from "./fleet-sessions.js";
 import type { PtySessionInfo } from "./shell.js";
 
 const LISTING = ["sessions:list"] as const;
@@ -97,4 +97,38 @@ test("with nothing to show, the notes say why", () => {
   ];
   assert.equal(formatEverywhere(empty), "");
   assert.deepEqual(notesEverywhere(empty), ["nas: unreachable: no answer within 10 seconds", "No named sessions on lf, thestudio."]);
+});
+
+test("a session named without its device is on the one device that runs it, and two or none are errors that say what to run", () => {
+  const again = (device: string) => `cns screen ${device} claude`;
+  const ended = { exitCode: 0, signal: null, signalNumber: null, timedOut: false, elapsedMs: 1, error: null };
+  const listed = (name: string, ...sessions: PtySessionInfo[]): DeviceSessions => ({ device: name, state: "listed", via: "direct", sessions });
+  const nas: DeviceSessions = { device: "nas", state: "unreachable", reason: "no answer within 10 seconds" };
+  const phone: DeviceSessions = { device: "phone", state: "not-granted", reason: "phone does not let this device list its sessions (sessions:list); cns doctor phone checks what it grants now" };
+  const studio = listed("studio", session("shell-1"), session("claude"));
+
+  // One device runs it: that one, and nothing to say.
+  assert.deepEqual(pickDevice([listed("lf", session("build")), studio, phone], "claude", again), { device: "studio" });
+  // A device that was asked and did not answer may run one too, so the choice is said.
+  assert.deepEqual(pickDevice([studio, nas, phone], "claude", again), { device: "studio", note: "Using claude on studio; nas could not be listed (cns sessions says why)." });
+
+  // Two run it: never one of them, but the command for each.
+  assert.throws(() => pickDevice([studio, listed("lf", session("claude")), nas], "claude", again),
+    { message: "2 devices have a session named claude. Name the one you mean:\n  cns screen studio claude\n  cns screen lf claude" });
+
+  // One that has ended counts only when none runs, and the choice is said either way.
+  const finished = listed("lf", session("claude", { running: false, exit: { ...ended, exitCode: 2 } }));
+  assert.deepEqual(pickDevice([finished, studio], "claude", again), { device: "studio", note: "Using claude on studio; the one on lf has ended." });
+  assert.deepEqual(pickDevice([finished, listed("studio")], "claude", again), { device: "lf", note: "Using claude on lf, which has ended (exited 2): no device runs one by that name." });
+  assert.throws(() => pickDevice([finished, listed("studio", session("claude", { running: false, exit: ended }))], "claude", again), /^Error: 2 devices have a session named claude\./);
+
+  // None: the devices that could not be listed, with what to run.
+  assert.throws(() => pickDevice([listed("lf", session("build")), nas, phone], "claude", again), { message: [
+    "No paired device has a session named claude. cns sessions lists every device's sessions.",
+    "nas: unreachable: no answer within 10 seconds. Run cns doctor nas to see why.",
+    "phone: not listed: phone does not let this device list its sessions (sessions:list); cns doctor phone checks what it grants now",
+  ].join("\n") });
+  // A device's name is not a session's.
+  assert.throws(() => pickDevice([studio], "studio", again), { message: "No paired device has a session named studio. cns sessions lists every device's sessions.\nstudio is a paired device: cns sessions studio lists its sessions." });
+  assert.throws(() => pickDevice([], "claude", again), { message: "No paired devices. Run cns pair to pair with another device." });
 });
