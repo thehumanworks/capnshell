@@ -58,7 +58,7 @@ export async function onDeviceOfSession(command: SessionCommand): Promise<PeerCo
   return { ...command, expect: resolvePeer(device) };
 }
 
-/** The command with its device, as typed here: for keys, with what it types. */
+/** The command with its device, quoted for this device's shell: for keys, with what it types. */
 function withDevice({ role, name, keys = [], literal }: SessionCommand, device: string): string {
   if (role === "shell") return `cns shell ${device} --attach ${name}`;
   const shell = process.platform === "win32" ? "pwsh" : "bash";

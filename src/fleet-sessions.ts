@@ -116,10 +116,10 @@ export function pickDevice(results: readonly DeviceSessions[], name: string, aga
   }
   if (!chosen.length) {
     if (!results.length) throw new Error("No paired devices. Run cns pair to pair with another device.");
-    const notes = results.flatMap((result) => result.state === "listed" ? [] : [unlisted(result) + (result.state === "unreachable" ? `. Run cns doctor ${result.device} to see why.` : "")]);
-    // cns screen studio, which names the device studio and no session.
-    const device = results.some((result) => result.device === name) ? [`${name} is a paired device: cns sessions ${name} lists its sessions.`] : [];
-    throw new Error([`No paired device has a session named ${name}. cns sessions lists every device's sessions.`, ...device, ...notes].join("\n"));
+    const notes = results.flatMap((result) => result.state === "listed" ? [] : [result.state === "unreachable" ? `${unlisted(result).replace(/[.\s]*$/, "")}. Run cns doctor ${result.device} to see why.` : unlisted(result)]);
+    // cns screen studio names the session studio, not the device.
+    const paired = results.some((result) => result.device === name) ? [`${name} is a paired device: cns sessions ${name} lists its sessions.`] : [];
+    throw new Error([`No paired device has a session named ${name}. cns sessions lists every device's sessions.`, ...paired, ...notes].join("\n"));
   }
   const [{ device, session }] = chosen as [typeof found[number]];
   const ended = found.filter((match) => match.device !== device).map((match) => match.device);
