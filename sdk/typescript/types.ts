@@ -29,10 +29,16 @@ export interface RunFlags extends GlobalFlags {
   timeout?: string;
   /** Set mesh secrets this device reads as the program's environment variables: NAME or MESH:NAME, separated by commas or given again */
   secret?: string[];
+  /** Set the program's variable VAR: to a literal, or to a mesh secret this device reads, written cns://MESH/NAME; given again for more */
+  env?: string[];
+  /** Set the variables a file here names, VAR=VALUE a line, values literal or cns://MESH/NAME; --env wins over it */
+  envFile?: string[];
   /** When the device does not answer, do not wake it as cns wake would and wait up to 30 s for it */
   noWake?: boolean;
   /** Do not forward this process's stdin to the command */
   noStdin?: boolean;
+  /** Let the command call an API with a key that stays here: NAME=https://HOST/BASE,bearer=cns://MESH/SECRET[,prefix=/PATH][,method=GET|POST]; given again for more */
+  broker?: string[];
   /** Run on every paired device at once, in place of DEVICE */
   all?: boolean;
   /** Queue the command on this device's daemon, print its ID and return; it runs once the device is online (see cns queue) */
@@ -56,6 +62,10 @@ export interface ShellFlags extends GlobalFlags {
   timeout?: string;
   /** Set mesh secrets this device reads as the program's environment variables: NAME or MESH:NAME, separated by commas or given again */
   secret?: string[];
+  /** Set the program's variable VAR: to a literal, or to a mesh secret this device reads, written cns://MESH/NAME; given again for more */
+  env?: string[];
+  /** Set the variables a file here names, VAR=VALUE a line, values literal or cns://MESH/NAME; --env wins over it */
+  envFile?: string[];
   /** When the device does not answer, do not wake it as cns wake would and wait up to 30 s for it */
   noWake?: boolean;
   /** Terminal width (default: this terminal's, else 80) */
@@ -417,7 +427,7 @@ export interface MeshListArgs {
 }
 
 export interface MeshListFlags extends GlobalFlags {
-  /** Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit }] } per mesh; on the admin, allow is what the mesh's sandboxes may use there */
+  /** Print a JSON array: { name, admin, version, issuedAt, allow, members: [{ name, fingerprint, admin, limit, secretsKey, announced }] } per mesh; on the admin, allow is what the mesh's sandboxes may use there; secretsKey is the endorsed key members seal to, announced the keys waiting for cns secret trust */
   json?: boolean;
 }
 
@@ -454,6 +464,39 @@ export interface SecretRunFlags extends GlobalFlags {
   only?: string[];
   /** Set every secret but these */
   exclude?: string[];
+  /** Set the variable VAR, and no secret but the ones named so: to a literal, or to a mesh secret written cns://MESH/NAME; given again for more */
+  env?: string[];
+  /** Set the variables a file names, VAR=VALUE a line, values literal or cns://MESH/NAME; --env wins over it */
+  envFile?: string[];
+  /** Conceal nothing: the command gets this terminal, and prints the values as they are */
+  noMask?: boolean;
+}
+
+export interface SecretInjectFlags extends GlobalFlags {
+  /** The template: a file in which each {{ cns://MESH/NAME }} becomes that secret's value */
+  input?: string;
+  /** Write the result to this file, private to you, in place of stdout */
+  output?: string;
+  /** Replace the file even when inject did not write it, or it changed since */
+  force?: boolean;
+}
+
+export interface SecretImportArgs {
+  /** An env file: VAR=VALUE lines */
+  file: string;
+}
+
+export interface SecretImportFlags extends GlobalFlags {
+  /** The mesh to set them in (default: the only mesh this device is in) */
+  mesh?: string;
+  /** Import only these variables: names, or patterns with * and ?, such as 'AWS_*', separated by commas or given again */
+  only?: string[];
+  /** Leave these variables out */
+  exclude?: string[];
+  /** Only this member, besides this device, may read them */
+  device?: string;
+  /** Local daemon state file */
+  state?: string;
 }
 
 export interface SecretListArgs {
@@ -463,6 +506,8 @@ export interface SecretListArgs {
 export interface SecretListFlags extends GlobalFlags {
   /** Print a JSON array: { mesh, name, for, setBy, version, setAt } per secret; for is null for the whole mesh */
   json?: boolean;
+  /** Only the secrets set longer ago than this, such as 90d or 12h (s, m, h or d): the ones to rotate */
+  olderThan?: string;
 }
 
 export interface SecretRmArgs {
@@ -476,6 +521,71 @@ export interface SecretRmFlags extends GlobalFlags {
   device?: string;
   /** Local daemon state file */
   state?: string;
+}
+
+export interface SecretProtectFlags extends GlobalFlags {
+  /** Print the key's private half once instead, for the daemon's CNS_SECRETS_KEY, with no passphrase */
+  keyEnv?: boolean;
+  /** Make a new key, for a forgotten passphrase: what was sealed to the old one is dropped */
+  reset?: boolean;
+  /** Local daemon state file */
+  state?: string;
+}
+
+export interface SecretUnlockFlags extends GlobalFlags {
+  /** How long, such as 30m, 8h or 2d (default 8h; at most 7d) */
+  for?: string;
+  /** Local daemon state file */
+  state?: string;
+}
+
+export interface SecretLockFlags extends GlobalFlags {
+  /** Local daemon state file */
+  state?: string;
+}
+
+export interface SecretUnprotectFlags extends GlobalFlags {
+  /** Local daemon state file */
+  state?: string;
+}
+
+export interface SecretStatusFlags extends GlobalFlags {
+  /** Print JSON: { protected, phase, key, publicKey, from, daemon, unlocked, until, waiting } */
+  json?: boolean;
+  /** Local daemon state file */
+  state?: string;
+}
+
+export interface SecretTrustArgs {
+  /** The member, by this device's name for it or the mesh's */
+  device: string;
+}
+
+export interface SecretTrustFlags extends GlobalFlags {
+  /** Trust this key without asking: the fingerprint cns secret status shows on the device, its full key, or none */
+  key?: string;
+  /** Local daemon state file */
+  state?: string;
+}
+
+export interface SecretSendArgs {
+  /** NAME, or MESH:NAME to say which mesh */
+  secret: string;
+}
+
+export interface SecretSendFlags extends GlobalFlags {
+  /** How long the code works (default: 10, at most 60) */
+  expires?: string;
+}
+
+export interface SecretReceiveArgs {
+  /** The code cns secret send shows, such as 42-orbit-canyon-velvet. Min count: 1 */
+  code: string[];
+}
+
+export interface SecretReceiveFlags extends GlobalFlags {
+  /** Write the value to this new file, readable only by you, instead of stdout; an existing file is never replaced */
+  output?: string;
 }
 
 export interface SkillsListFlags extends GlobalFlags {
@@ -678,7 +788,9 @@ export interface AuditFlags extends GlobalFlags {
   limit?: string;
   /** Print the entries oldest first, then each new one as the daemon writes it, until Ctrl-C */
   follow?: boolean;
-  /** Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, cwd, command, secrets, variables, exitCode, signal, timedOut, outcome, reason, error } per entry, each field only when it applies; with --follow, one entry per line, oldest first */
+  /** Only the reads of secrets' values on this device: when, which secret, and what asked for it */
+  secrets?: boolean;
+  /** Print a JSON array, newest first: { start, end, phase, id, peer, fingerprint, action, target, mesh, purpose, callers, cwd, command, secrets, variables, exitCode, signal, timedOut, outcome, reason, error } per entry, each field only when it applies; with --follow, one entry per line, oldest first */
   json?: boolean;
 }
 
