@@ -105,14 +105,19 @@ export const everywhereExitCode = (results: readonly DeviceSessions[]) => result
  * The device to use for a session named without its device: the one device whose session `name`
  * runs, or else whose session by that name has ended. Several are an error that gives `again`, the
  * command with each device, and none an error that names each device that could not be listed.
- * The note says which was chosen when it or another has ended, or a device could not be listed.
+ * `hidden` are the devices not asked, as they do not let this one list sessions, that let it do what
+ * the command does: each may have one too. A command that `writes` (keys, kill) is then an error as
+ * for several; another uses the one listed. The note says which was chosen when it or another has
+ * ended, or a device could not be listed or asked.
  */
-export function pickDevice(results: readonly DeviceSessions[], name: string, again: (device: string) => string): { device: string; note?: string } {
+export function pickDevice(results: readonly DeviceSessions[], name: string, again: (device: string) => string, { hidden = [], writes = false }: { hidden?: readonly string[]; writes?: boolean } = {}): { device: string; note?: string } {
   const found = results.flatMap((result) => result.state !== "listed" ? [] : result.sessions.filter((session) => session.name === name).map((session) => ({ device: result.device, session })));
   const running = found.filter(({ session }) => session.running);
   const chosen = running.length ? running : found;
-  if (chosen.length > 1) {
-    throw new Error([`${chosen.length} devices have a session named ${name}. Name the one you mean:`, ...chosen.map(({ device }) => `  ${again(device)}`)].join("\n"));
+  const maybe = hidden.map((device) => `${device} may have one too, as it does not let this device list its sessions`);
+  if (chosen.length > 1 || (chosen.length === 1 && writes && hidden.length)) {
+    const head = chosen.length > 1 ? `${chosen.length} devices have a session named ${name}` : `${chosen[0]!.device} has a session named ${name}`;
+    throw new Error([[head, ...maybe].join("; ") + ". Name the one you mean:", ...[...chosen.map(({ device }) => device), ...hidden].map((device) => `  ${again(device)}`)].join("\n"));
   }
   if (!chosen.length) {
     if (!results.length) throw new Error("No paired devices. Run cns pair to pair with another device.");
@@ -128,6 +133,7 @@ export function pickDevice(results: readonly DeviceSessions[], name: string, aga
     session.running ? `Using ${name} on ${device}` : `Using ${name} on ${device}, which has ended (${session.exit ? describeExit(session.exit) : "ended"}): no device runs one by that name`,
     ...ended.length ? [`the one on ${ended.join(", ")} has ended`] : [],
     ...silent.length ? [`${silent.join(", ")} could not be listed (cns sessions says why)`] : [],
+    ...maybe,
   ];
   return { device, ...!session.running || said.length > 1 ? { note: `${said.join("; ")}.` } : {} };
 }

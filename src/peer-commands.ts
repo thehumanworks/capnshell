@@ -94,8 +94,8 @@ export const missingValue: MissingValue = (option) => ({
 
 /** A command's options, for `device`; without one, for the device that runs the session named, once it is found. */
 function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerConfig;
-function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined): PeerConfig | SessionCommand;
-function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined): PeerConfig | SessionCommand {
+function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined): PeerConfig | Omit<SessionCommand, "argv">;
+function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined): PeerConfig | Omit<SessionCommand, "argv"> {
   // CNS_CWD stands in for --cwd, for the commands that take it.
   const fromEnvironment = (role === "run" || role === "shell") && flags.cwd === undefined && process.env.CNS_CWD !== undefined ? { cwd: process.env.CNS_CWD } : {};
   const { cwd, timeout, cols, rows, term, screen, history, name, attach, detached, session, secret, env, envFile, broker, key, kittyKeys, literal, until, json, noStdin, whenOnline, at, noWake } = peerOptionsSchema.parse({ ...flags, ...fromEnvironment });
@@ -151,7 +151,7 @@ const OPEN_HELP = "A relative or ~/ PATH starts at the remote user's home. The f
 const SESSIONS_HELP = "Without a device, each paired device that lets this one list its sessions is asked at once, through\nthe local daemon's link when it has one. Devices that do not, or do not answer within 10 seconds,\nare named on stderr. Exit 0 when every device asked answered, 1 when one did not.\n--json then prints one entry per device: { device, state, sessions | reason }, where state is\nlisted, not-granted, refused or unreachable.";
 const KEYS_HELP = `Each argument is a tmux-style key name or literal text, up to ${MAX_KEYS} arguments:\n  Enter Tab BTab Escape Space BSpace Up Down Left Right Home End PageUp PageDown\n  Insert Delete F1-F12, and C-, M- or S- prefixes, such as C-c, M-x, C-Left or S-Tab.\nArguments that are not key names are typed as they are. Put -- before text starting with -.\n--to NAME takes the place of DEVICE and NAME, so every argument is typed.\nExamples: cns keys studio build 'make test' Enter    cns keys studio build C-c\n          cns keys studio build -- -n Enter          cns keys --to build C-c`;
 const SCREEN_HELP = "--until exits 0 once the text appears, 1 if the program ends first and 124 on timeout,\nprinting the screen in each case. It checks the screen after every chunk of output.\nExamples: cns screen studio build    cns screen build --until PASS";
-const FOUND_HELP = "Without a device, cns screen NAME, cns keys --to NAME KEYS... and cns shell --attach NAME ask\nevery paired device for its sessions, as cns sessions does, each within 10 seconds, and use the\none device that runs NAME. One where NAME has ended counts only when none runs it, and cns says\nwhich it used. When two devices have NAME, nothing is done and the command for each is listed;\nwhen none has it, the devices that could not be asked are named; both exit 1. One argument to\ncns screen or cns kill is the session's name, two are DEVICE NAME. cns kill NAME ends nothing:\nit prints the command with the device.";
+const FOUND_HELP = "Without a device, cns screen NAME, cns keys --to NAME KEYS... and cns shell --attach NAME ask\nevery paired device for its sessions, as cns sessions does, each within 10 seconds, and use the\none device that runs NAME. One where NAME has ended counts only when none runs it, and cns says\nwhich it used. A device that may not be listed but lets this one view (or for keys, type into)\nits sessions may have NAME too: keys then does nothing, and screen and --attach say so. When two\ndevices have NAME, nothing is done and the command for each, as typed with the device, is listed;\nwhen none has it, the devices that could not be asked are named; both exit 1. One argument to\ncns screen or cns kill is the session's name, two are DEVICE NAME. cns kill NAME ends nothing:\nit prints the command with the device.";
 
 /**
  * `cns daemon`, with the start, stop and restart subcommands cli-program gives it. Given --bind,
@@ -269,6 +269,7 @@ export function peerCommands(
     if (config.attach && shellCommand !== undefined) throw new Error("--attach joins a running session; it does not take a command.");
     if (config.detached && config.screen && shellCommand === undefined) throw new Error("-d --screen prints what a command shows: give the command after --, or with --command.");
     if (config.queue && fleet) throw new Error(`--when-online and --at queue a command for one device: run it once for each, as in cns run ${fleet[0]!.name} -n --when-online -- command.`);
+    if (!config.expect) return run({ ...config, command: shellCommand, argv: invocation.argv });
     return run({ ...config, command: shellCommand, ...fleet ? { fleet } : {} });
   };
   /**
@@ -276,11 +277,14 @@ export function peerCommands(
    * the device, the one that runs the session is found: screen and kill then take the name as their
    * one argument or with --session, and keys with --to, as its arguments are what it types.
    */
-  const inSession = (role: "keys" | "screen" | "kill", first: string | undefined, values: string[], { to, ...options }: PeerFlags & { to?: string }) => {
+  const inSession = (role: "keys" | "screen" | "kill", first: string | undefined, values: string[], { to, ...options }: PeerFlags & { to?: string }, invocation: Invocation) => {
     const usage = role === "keys" ? "DEVICE NAME KEYS..." : "DEVICE NAME";
     const operands = first === undefined ? [] : [first, ...values];
     if (to !== undefined && (options.device !== undefined || options.session !== undefined)) {
       throw new Error(`--to finds the device that runs the session, so it goes without --device and --session. With the device: cns keys ${usage}`);
+    }
+    if (role === "screen" && !operands.length && options.device === undefined && options.session === undefined) {
+      throw new Error("screen requires a session's name: cns screen NAME, on the device that runs it, or cns screen DEVICE NAME.");
     }
     const found = role === "keys" ? to !== undefined : options.device === undefined && operands.length === (options.session === undefined ? 1 : 0);
     const { device: target, rest: args } = found ? { device: undefined, rest: operands } : deviceAndRest(role, operands, options.device, usage);
@@ -299,7 +303,8 @@ export function peerCommands(
         ? `${role} takes one session name: with --device or --session, leave that argument out: cns ${role} --device DEVICE --session NAME.`
         : `${role} takes one session name.`);
     }
-    return run({ ...resolveOptions(role, options, target), name, keys: role === "keys" ? args : undefined });
+    const config = { ...resolveOptions(role, options, target), name, keys: role === "keys" ? args : undefined };
+    return run(config.expect ? config : { ...config, argv: invocation.argv });
   };
   const operandsOfSession = { device: optionalOperand("device", `${device}, or --device`), arguments: operands("arguments") };
   const optionsOfSession = { device: deviceFlag(), session: session("The session, in place of the NAME argument") };
@@ -390,7 +395,7 @@ export function peerCommands(
         to: text("to", "t", "name", "The session, on whichever paired device runs it, in place of the DEVICE and NAME arguments"),
         literal: toggle("literal", "l", "Send every argument as literal text, without key names"),
       },
-    }, act(({ device: first, arguments: values, options }) => inSession("keys", first, values, options))).pipe(
+    }, act(({ device: first, arguments: values, options }, invocation) => inSession("keys", first, values, options, invocation))).pipe(
       describe("Send keys to a named PTY session", `${NAMED_SESSIONS}\n\n${KEYS_HELP}\n\n${FOUND_HELP}`, "<device> [options] <name> <keys...>")),
     Command.make("screen", {
       device: optionalOperand("device", `${device}, or --device; without it, the device that runs the session`), arguments: operands("arguments"),
@@ -400,10 +405,10 @@ export function peerCommands(
         until: text("until", "u", "text", "Wait until the screen shows this text, then print it"),
         timeout: text("timeout", "t", "ms", "With --until, stop waiting after this long (default: 30000; 0 waits indefinitely)"),
       },
-    }, act(({ device: first, arguments: values, options }) => inSession("screen", first, values, options))).pipe(
+    }, act(({ device: first, arguments: values, options }, invocation) => inSession("screen", first, values, options, invocation))).pipe(
       describe("Print a named PTY session's screen, optionally once it shows some text", `${NAMED_SESSIONS}\n\n${SCREEN_HELP}\n\n${FOUND_HELP}`, "[device] [options] <name>")),
     Command.make("kill", { ...operandsOfSession, options: optionsOfSession },
-      act(({ device: first, arguments: values, options }) => inSession("kill", first, values, options))).pipe(
+      act(({ device: first, arguments: values, options }, invocation) => inSession("kill", first, values, options, invocation))).pipe(
       describe("End a named PTY session and remove it", `${NAMED_SESSIONS}\n\n${FOUND_HELP}`, "<device> [options] <name>")),
   ];
 }

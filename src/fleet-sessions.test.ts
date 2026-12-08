@@ -3,6 +3,7 @@ import test from "node:test";
 import { AuthError } from "./auth.js";
 import { everywhereExitCode, formatEverywhere, listEverywhere, notesEverywhere, pickDevice, type DeviceSessions, type FleetDevice } from "./fleet-sessions.js";
 import type { PtySessionInfo } from "./shell.js";
+import { withDevice } from "./commands/sessions-everywhere.js";
 
 const LISTING = ["sessions:list"] as const;
 const device = (name: string, outgoing: FleetDevice["outgoing"] = LISTING): FleetDevice => ({ name, outgoing });
@@ -131,4 +132,30 @@ test("a session named without its device is on the one device that runs it, and 
   // A device's name is not a session's.
   assert.throws(() => pickDevice([studio], "studio", again), { message: "No paired device has a session named studio. cns sessions lists every device's sessions.\nstudio is a paired device: cns sessions studio lists its sessions." });
   assert.throws(() => pickDevice([], "claude", again), { message: "No paired devices. Run cns pair to pair with another device." });
+
+  // A device not asked that lets this one do what the command does may have one too: a command
+  // that writes lists each device, and another uses the one listed and says so.
+  const keys = (device: string) => `cns keys ${device} claude C-c`;
+  assert.throws(() => pickDevice([studio, phone], "claude", keys, { hidden: ["phone"], writes: true }), { message: [
+    "studio has a session named claude; phone may have one too, as it does not let this device list its sessions. Name the one you mean:",
+    "  cns keys studio claude C-c", "  cns keys phone claude C-c",
+  ].join("\n") });
+  assert.deepEqual(pickDevice([studio, phone], "claude", again, { hidden: ["phone"] }),
+    { device: "studio", note: "Using claude on studio; phone may have one too, as it does not let this device list its sessions." });
+  assert.throws(() => pickDevice([studio, listed("lf", session("claude")), phone], "claude", again, { hidden: ["phone"] }), { message: [
+    "2 devices have a session named claude; phone may have one too, as it does not let this device list its sessions. Name the one you mean:",
+    "  cns screen studio claude", "  cns screen lf claude", "  cns screen phone claude",
+  ].join("\n") });
+});
+
+test("the command listed for each device is the one typed, with the device", () => {
+  const as = (role: "shell" | "screen" | "keys" | "kill", argv: string[], shell: "bash" | "pwsh" = "bash") => withDevice({ role, name: "claude", argv }, "studio", shell);
+  assert.equal(as("screen", ["screen", "claude", "--until", "two words", "-H", "5"]), "cns screen studio claude --until two\\ words -H 5");
+  assert.equal(as("screen", ["-f", "screen", "screen", "-s", "claude"]), "cns -f screen screen studio -s claude");
+  assert.equal(as("shell", ["shell", "--attach", "claude", "--kitty-keys", "--key", "C-b"]), "cns shell studio --attach claude --kitty-keys --key C-b");
+  assert.equal(as("kill", ["kill", "claude"]), "cns kill studio claude");
+  // keys: DEVICE NAME takes the place of --to NAME, before what it types; after --, every word is typed.
+  assert.equal(as("keys", ["keys", "make test", "--to", "claude", "Enter"]), "cns keys studio claude make\\ test Enter");
+  assert.equal(as("keys", ["keys", "-t", "claude", "-l", "--", "--to", ""]), "cns keys studio claude -l -- --to ''");
+  assert.equal(as("keys", ["keys", "--to=claude", "it's"], "pwsh"), "cns keys studio claude 'it''s'");
 });

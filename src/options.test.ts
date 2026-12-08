@@ -310,7 +310,7 @@ test("a session named without its device is left for the device that runs it, an
     [["kill", "--session", "build"], "kill"], [["keys", "--to", "build", "Enter"], "keys"], [["keys", "-t", "build", "-l", "--", "-n"], "keys"],
   ] as const) {
     const config = parseOptions([...args]);
-    assert.deepEqual([config.role, config.expect, config.name], [role, undefined, "build"], args.join(" "));
+    assert.deepEqual([config.role, config.expect, config.name, (config as unknown as { argv: string[] }).argv], [role, undefined, "build", args], args.join(" "));
   }
   assert.deepEqual(parseOptions(["keys", "--to", "build", "make test", "Enter"]).keys, ["make test", "Enter"]);
   // A name that is also a device's is a session's name when it stands alone.
@@ -338,6 +338,7 @@ test("a session named without its device is left for the device that runs it, an
   assert.deepEqual(parseOptions(["keys", "--to", "build", "C-c", "studio"]).keys, ["C-c", "studio"]);
   assert.throws(() => parseOptions(["screen", "-s", "build", "studio", "x"]), /screen takes one session name/);
   assert.throws(() => parseOptions(["shell", "--name", "build"]), /shell requires a paired device's name/);
+  assert.throws(() => parseOptions(["screen"]), /^Error: screen requires a session's name: cns screen NAME, on the device that runs it, or cns screen DEVICE NAME\.$/);
 });
 
 test("--device and --session stand in for the DEVICE and NAME arguments, once each", { skip: !posix }, () => {

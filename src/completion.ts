@@ -202,8 +202,8 @@ export async function complete(program: AnyCommand, words: readonly string[], lo
   else if (current.startsWith("-")) found = flagsOf(command).map(long);
   else if (!operands.length && command.subcommands.length) found = command.subcommands.filter(listed).map((sub) => sub.name);
   else {
-    // With --device, the DEVICE operand is left out.
-    const shifted = values.has("device") && deviceFirst ? kinds.slice(1) : kinds;
+    // With --device, the DEVICE operand is left out; with cns keys --to, every operand is typed.
+    const shifted = values.has("to") ? [] : values.has("device") && deviceFirst ? kinds.slice(1) : kinds;
     const kind = shifted[operands.length] ?? (shifted.at(-1)?.endsWith("...") ? shifted.at(-1) : undefined);
     const argument = command.arguments[operands.length];
     found = await offer(kind?.replace(/\.\.\.$/, ""), argument && choices(argument));

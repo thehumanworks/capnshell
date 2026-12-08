@@ -14,10 +14,10 @@ import { plain } from "../terminal.js";
  * reached as any command reaches it, through the local daemon's standing link when it has one; a
  * device that may not be listed is reported without being dialed.
  */
-async function listAll(): Promise<DeviceSessions[]> {
+async function listAll(peers = reachablePeers()): Promise<DeviceSessions[]> {
   const { identity } = ensureIdentity();
   await secureReady();
-  const devices = reachablePeers().map((peer) => ({ name: peer.name, publicKey: peer.publicKey, addresses: peer.addresses, outgoing: peer.grants.outgoing }));
+  const devices = peers.map((peer) => ({ name: peer.name, publicKey: peer.publicKey, addresses: peer.addresses, outgoing: peer.grants.outgoing }));
   return await listEverywhere(devices, async (device, signal) => {
     const link = await openDeviceLink(device, identity, signal);
     // A device that answers too late must not keep this command waiting on its link.
@@ -47,21 +47,32 @@ export async function sessionsEverywhere({ json = false }: { json?: boolean } = 
 
 /**
  * shell --attach, screen and keys given a session's name without its device: the command for the
- * device that `cns sessions` finds runs it (fleet-sessions.ts pickDevice). kill is not run, as it
- * ends work: it says the command with the device instead.
+ * device that `cns sessions` finds runs it (fleet-sessions.ts pickDevice). A device that may not be
+ * listed but lets this one do what the command does may run one too. kill is not run, as it ends
+ * work: it says the command with the device instead.
  */
 export async function onDeviceOfSession(command: SessionCommand): Promise<PeerConfig> {
-  const name = command.name!;
-  const { device, note } = pickDevice(await listAll(), name, (device) => withDevice(command, device));
+  const peers = reachablePeers();
+  const results = await listAll(peers);
+  const needs = command.role === "keys" ? "sessions:control" : command.role === "kill" ? "sessions:kill" : "sessions:view";
+  const hidden = results.flatMap((result) => result.state === "not-granted" && peers.find((peer) => peer.name === result.device)?.grants.outgoing.includes(needs) ? [result.device] : []);
+  const writes = command.role === "keys" || command.role === "kill";
+  const { device, note } = pickDevice(results, command.name!, (device) => withDevice(command, device), { hidden, writes });
   if (command.role === "kill") throw new Error(`kill ends the session, so it takes the device: ${withDevice(command, device)}`);
   if (note) process.stderr.write(`cns: ${note}\n`);
   return { ...command, expect: resolvePeer(device) };
 }
 
-/** The command with its device, quoted for this device's shell: for keys, with what it types. */
-function withDevice({ role, name, keys = [], literal }: SessionCommand, device: string): string {
-  if (role === "shell") return `cns shell ${device} --attach ${name}`;
-  const shell = process.platform === "win32" ? "pwsh" : "bash";
-  const typed = keys.map((key) => quote(shell, key));
-  return [`cns ${role} ${device} ${name}`, ...literal ? ["--literal"] : [], ...keys.some((key) => key.startsWith("-")) ? ["--"] : [], ...typed].join(" ");
+/**
+ * The command as typed, with the device after the command's name, quoted for this device's shell.
+ * For keys, DEVICE NAME takes the place of --to NAME, before what it types.
+ */
+export function withDevice({ role, name, argv }: Pick<SessionCommand, "role" | "name" | "argv">, device: string, shell: "bash" | "pwsh" = process.platform === "win32" ? "pwsh" : "bash"): string {
+  // The command's name, which no option before it takes as its value: only -f, --token-file does.
+  const at = argv.findIndex((word, index) => word === role && argv[index - 1] !== "-f" && argv[index - 1] !== "--token-file");
+  const end = argv.includes("--") ? argv.indexOf("--") : argv.length;
+  const rest = argv.slice(at + 1).filter((word, index, words) => role !== "keys" || at + 1 + index >= end
+    || !(word === "--to" || word === "-t" || word.startsWith("--to=") || words[index - 1] === "--to" || words[index - 1] === "-t"));
+  const words = [...argv.slice(0, at + 1), device, ...role === "keys" ? [name!] : [], ...rest];
+  return `cns ${words.map((word) => word === "" ? "''" : quote(shell, word)).join(" ")}`;
 }

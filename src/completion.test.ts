@@ -124,6 +124,9 @@ test("a device's named sessions complete through its link, when it lets this dev
   assert.deepEqual(await at(["screen", "claude", ""], both), []);
   assert.deepEqual(await at(["shell", "--attach", ""], both), ["build", "claude", "work"]);
   assert.deepEqual(await at(["keys", "--to", ""], both), ["build", "claude", "work"]);
+  // After --to, every argument is typed: nothing is offered.
+  assert.deepEqual(await at(["keys", "--to", "build", ""], both), []);
+  assert.deepEqual(await at(["keys", "--to", "build", "Enter", ""], both), []);
   assert.deepEqual(await at(["screen", "-s", ""], both), ["build", "claude", "work"]);
   assert.deepEqual(await at(["kill", ""], both), ["nas", "stash", "studio"]);
   // The link is closed once the lookup is done, for sessions and for paths.

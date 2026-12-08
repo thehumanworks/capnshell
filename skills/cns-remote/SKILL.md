@@ -289,8 +289,8 @@ cns kill studio repl
   other arguments as text. Put `--` before text that starts with `-`.
 - `cns screen DEVICE NAME --history 200` adds scrollback.
 - Without the device, `cns screen NAME` and `cns keys --to NAME KEYS...` use the one paired
-  device that runs the session NAME. When two do, they do nothing, print the command for each
-  and exit 1: pick one, and ask the user if unsure. `cns kill` always needs the device. Name the
+  device that runs the session NAME. When two may (for keys, also a device that hides its list),
+  they do nothing, print the command for each and exit 1: pick one, and ask the user if unsure. `cns kill` always needs the device. Name the
   device when you know it.
 - `cns sessions [DEVICE]` lists sessions; `--json` shows each one's `owner` fingerprint.
   Kill only sessions you started. Others may belong to the user's open terminals.

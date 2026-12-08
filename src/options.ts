@@ -113,9 +113,10 @@ export interface PeerConfig {
 
 /**
  * screen, keys or kill given a session's name without its device, or shell --attach NAME without
- * one: the command before the device that runs the session is found (commands/sessions-everywhere.ts).
+ * one: the command before the device that runs the session is found (commands/sessions-everywhere.ts),
+ * and its words after cns as typed, for the command with each device when several may run it.
  */
-export type SessionCommand = Omit<PeerConfig, "expect"> & { expect?: undefined };
+export type SessionCommand = Omit<PeerConfig, "expect"> & { expect?: undefined; argv: readonly string[] };
 
 export function isLoopback(host: string): boolean {
   const unwrapped = host.replace(/^\[|\]$/g, "");

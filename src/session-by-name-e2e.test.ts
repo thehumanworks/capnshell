@@ -46,13 +46,14 @@ test("a session named without its device is used on the device that runs it, two
   await fails(["kill", "claude"], "kill ends the session, so it takes the device: cns kill studio claude\n");
   await ok("screen", "studio", "claude", "--until", "got:two");
 
-  // Two devices run one: nothing is done anywhere, and each device's command is listed.
+  // Two devices run one: nothing is done anywhere, and each device's command is listed, as typed with the device.
   await ok("shell", "nas", "--name", "claude", "--", program);
   const two = (...commands: string[]) => `2 devices have a session named claude. Name the one you mean:\n${commands.map((command) => `  ${command}\n`).join("")}`;
-  await fails(["screen", "claude"], two("cns screen nas claude", "cns screen studio claude"));
+  await fails(["screen", "claude", "--until", "READY", "--history", "5"], two("cns screen nas claude --until READY --history 5", "cns screen studio claude --until READY --history 5"));
   await fails(["keys", "--to", "claude", "make test", "Enter"], two("cns keys nas claude make\\ test Enter", "cns keys studio claude make\\ test Enter"));
-  await fails(["shell", "--attach", "claude"], two("cns shell nas --attach claude", "cns shell studio --attach claude"));
-  await fails(["kill", "claude"], two("cns kill nas claude", "cns kill studio claude"));
+  await fails(["keys", "-l", "--to", "claude", "--", "-n"], two("cns keys nas claude -l -- -n", "cns keys studio claude -l -- -n"));
+  await fails(["shell", "--attach", "claude", "--kitty-keys"], two("cns shell nas --attach claude --kitty-keys", "cns shell studio --attach claude --kitty-keys"));
+  await fails(["kill", "-s", "claude"], two("cns kill nas -s claude", "cns kill studio -s claude"));
   assert.doesNotMatch((await ok("screen", "studio", "claude")).stdout, /make test/);
 
   // A session that has ended counts only when none runs, and cns says which it used.
@@ -75,4 +76,18 @@ test("a session named without its device is used on the device that runs it, two
   await fails(["screen", "build"], /^No paired device has a session named build\. cns sessions lists every device's sessions\.\nnas: unreachable: .+\. Run cns doctor nas to see why\.\n$/);
   // A device's name alone names no session.
   await fails(["screen", "studio"], /^No paired device has a session named studio\. cns sessions lists every device's sessions\.\nstudio is a paired device: cns sessions studio lists its sessions\.\nnas: unreachable: /);
+
+  // phone does not let laptop list its sessions, but lets it view and type into them: it may run claude too.
+  // keys, which types, does nothing then; screen uses the one listed and says which may have one too.
+  const phone = await devices.device("phone", { SHELL: "/bin/bash" });
+  await devices.up(phone);
+  await devices.pair(phone, laptop!, { hostGrants: "sessions:create,sessions:view,sessions:control" });
+  await ok("shell", "phone", "--name", "claude", "--", program);
+  await fails(["keys", "--to", "claude", "hello", "Enter"], [
+    "studio has a session named claude; phone may have one too, as it does not let this device list its sessions. Name the one you mean:",
+    "  cns keys studio claude hello Enter", "  cns keys phone claude hello Enter", "",
+  ].join("\n"));
+  const hidden = await ok("screen", "claude");
+  assert.doesNotMatch(hidden.stdout, /got:hello/);
+  assert.equal(hidden.stderr, "cns: Using claude on studio; nas could not be listed (cns sessions says why); phone may have one too, as it does not let this device list its sessions.\n");
 });
