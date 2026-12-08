@@ -185,7 +185,7 @@ describe("cns secret inject (specs/inject.qnt)", () => {
 
   test("firstInjectCreates, then secondInjectReplacesItsOwn", () => {
     const first = inject();
-    expect([first.code, first.stdout]).toEqual([0, "Wrote config.json (2 secrets, mode 0600).\n"]);
+    expect([first.code, first.stdout]).toEqual([0, `Wrote config.json (2 secrets, ${posix ? "mode 0600" : "readable by your user alone"}).\n`]);
     expect(readFileSync(target(), "utf8")).toBe(FILLED);
     if (posix) expect(modeOf(target())).toBe(0o600);
     expect(existsSync(temporaryFile(target()))).toBe(false);

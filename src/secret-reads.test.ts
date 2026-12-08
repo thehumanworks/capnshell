@@ -113,7 +113,8 @@ test("openFound: each read of a value here is in this device's audit log, by pur
   assert.equal(readFileSync(log, "utf8").includes("fake-secret-value-123"), false);
 });
 
-test("openFound: with the audit log unusable the read fails, names the log, and gives no value", async (t) => {
+// Windows has no mode bits to open the log to others with; there an ACL keeps it private.
+test("openFound: with the audit log unusable the read fails, names the log, and gives no value", { skip: process.platform === "win32" ? "chmod cannot open a file to others on Windows" : false }, async (t) => {
   const { self, set, log } = await device(t);
   const found = set("API_KEY", "fake-secret-value-456");
   await openFound(self, found, { purpose: "get" });
