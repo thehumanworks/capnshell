@@ -6,8 +6,9 @@ import type { CopyRequest } from "./commands/copy.js";
 import { MAX_KEYS } from "./keys.js";
 import {
   deviceAndRest, endpointUrl, isLoopback, oneDevice, parseAt, severalDevices, splitRemote,
-  type DaemonConfig, type ExpectedPeer, type McpConfig, type PeerConfig, type PeerRole, type SessionsEverywhereConfig,
+  type DaemonConfig, type ExpectedPeer, type McpConfig, type PeerConfig, type PeerRole, type SessionCommand, type SessionsEverywhereConfig,
 } from "./options.js";
+import { peerFileExists } from "./peer-files.js";
 import { getPeer, resolvePeer } from "./peers.js";
 import { quote } from "./completion.js";
 import { looksLikeOneOffCode } from "./one-off.js";
@@ -91,7 +92,10 @@ export const missingValue: MissingValue = (option) => ({
   broker: "error: --broker needs a route: --broker 'NAME=https://HOST/BASE,bearer=cns://MESH/SECRET'.",
 } as Record<string, string>)[option];
 
-function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerConfig {
+/** A command's options, for `device`; without one, for the device that runs the session named, once it is found. */
+function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerConfig;
+function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined): PeerConfig | SessionCommand;
+function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined): PeerConfig | SessionCommand {
   // CNS_CWD stands in for --cwd, for the commands that take it.
   const fromEnvironment = (role === "run" || role === "shell") && flags.cwd === undefined && process.env.CNS_CWD !== undefined ? { cwd: process.env.CNS_CWD } : {};
   const { cwd, timeout, cols, rows, term, screen, history, name, attach, detached, session, secret, env, envFile, broker, key, kittyKeys, literal, until, json, noStdin, whenOnline, at, noWake } = peerOptionsSchema.parse({ ...flags, ...fromEnvironment });
@@ -104,7 +108,7 @@ function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerC
   if (queued && valued) {
     throw new Error(`${valued} does not go with --when-online or --at: a queued command is kept on this device's disk until it runs, and cns never writes a secret's value there. Run it with ${valued} once ${device} is online (cns peers shows it).`);
   }
-  const expect = resolvePeer(device);
+  const expect = device === undefined ? undefined : resolvePeer(device);
   // The options typed on the command line, as each is written: not what CNS_CWD stands in for.
   const given = (options: Array<keyof PeerFlags>) => options.filter((option) => flags[option] !== undefined).map((option) => option === "envFile" ? "env-file" : option);
   // The key cns ui switches with is the key cns shell detaches with; only cns shell can do without one.
@@ -117,7 +121,7 @@ function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerC
     // The program and its settings were chosen when the session started.
     const fixed = given(["cwd", "timeout", "term", "secret", "env", "envFile"]);
     if (attach !== undefined && fixed.length) throw new Error(`--attach cannot change --${fixed[0]}; it was set when the session started.`);
-    if (session !== undefined && !detached) throw new Error(`--session names the session -d runs a command in: cns shell ${device} -d --session ${session} -- command. To join a session, use --attach ${session}.`);
+    if (session !== undefined && !detached) throw new Error(`--session names the session -d runs a command in: cns shell ${device ?? "DEVICE"} -d --session ${session} -- command. To join a session, use --attach ${session}.`);
     // -d returns at once: nothing is shown here, so nothing that starts, joins or shows a session another way goes with it.
     const other = detached ? given(["name", "attach", "key", "kittyKeys"])[0] : undefined;
     if (other !== undefined) throw new Error(`-d runs a command in a session and returns; it does not go with --${other === "kittyKeys" ? "kitty-keys" : other}.${other === "name" ? " Name its session with --session." : ""}`);
@@ -170,6 +174,11 @@ export function daemonCommand(run: (config: DaemonConfig) => unknown, subcommand
   return subcommands.length ? Command.withSubcommands(command, subcommands) : command;
 }
 
+/** Whether a file is saved for a paired device named `name`, which a name no device can have is not. */
+function savedAs(name: string): boolean {
+  try { return peerFileExists(name); } catch { return false; }
+}
+
 /**
  * Whether cns run takes `name` as a one-off code (one-off.ts): it is shaped as one and no paired
  * device is saved under it. A record that cannot be read counts as saved, so its error shows.
@@ -198,9 +207,12 @@ function oneOffRun(code: string, flags: PeerFlags, command: string): CodeRunConf
   return { code, command, ...cwd === undefined ? {} : { cwd }, ...timeout === undefined ? {} : { timeoutMs: timeout }, stdin: !noStdin };
 }
 
-/** The commands that reach one paired device: run, shell, cp, open, sessions, keys, screen and kill. */
+/**
+ * The commands that reach one paired device: run, shell, cp, open, sessions, keys, screen and kill.
+ * `run` gets a SessionCommand for a session named without its device.
+ */
 export function peerCommands(
-  run: (config: PeerConfig) => unknown,
+  run: (config: PeerConfig | SessionCommand) => unknown,
   everywhere: (config: SessionsEverywhereConfig) => unknown = () => { throw new Error("sessions requires a paired device's name."); },
   act: Act = handler,
   byCode: (config: CodeRunConfig) => unknown = () => { throw new Error("cns run takes a one-off code here only from the command line."); },
@@ -237,7 +249,9 @@ export function peerCommands(
     if (options.device !== undefined && before.length) throw new Error(`With --device, give no DEVICE argument: cns ${role} --device ${options.device} -- command.`);
     const all = options.all === true;
     if (all && (before.length || options.device !== undefined)) throw new Error("Name the devices or give --all, not both: cns run studio,nas -- command, or cns run --all -- command.");
-    const { device: name, rest: extra } = all ? { device: undefined, rest: [] } : deviceAndRest(role, before, options.device, "DEVICE -- command");
+    // cns shell --attach NAME without a device: the device that runs the session is found.
+    const found = role === "shell" && options.attach !== undefined && options.device === undefined && !before.length;
+    const { device: name, rest: extra } = all || found ? { device: undefined, rest: [] } : deviceAndRest(role, before, options.device, "DEVICE -- command");
     if (options.broker !== undefined && (all || name?.includes(","))) throw new Error("--broker runs one command on one device: name one, as in cns run studio --broker 'openai=https://api.openai.com/v1,bearer=cns://home/OPENAI_API_KEY' -- command.");
     if (extra.length || (!delimited && role === "run")) {
       throw new Error(`${role} requires -- before its command: cns ${role} DEVICE -- command.`);
@@ -250,21 +264,34 @@ export function peerCommands(
     if (shellCommand !== undefined && (!shellCommand.trim() || shellCommand.length > 8192)) throw new Error("Command must contain 1-8192 characters.");
     const valued = options.secret !== undefined ? "--secret" : options.env !== undefined ? "--env" : options.envFile !== undefined ? "--env-file" : undefined;
     const fleet = role === "run" ? runFleet(name, valued) : undefined;
-    const config = resolveOptions(role, options, fleet ? fleet[0]!.name : name!);
+    const config = resolveOptions(role, options, fleet ? fleet[0]!.name : name);
     if (config.attach && shellCommand !== undefined) throw new Error("--attach joins a running session; it does not take a command.");
     if (config.detached && config.screen && shellCommand === undefined) throw new Error("-d --screen prints what a command shows: give the command after --, or with --command.");
     if (config.queue && fleet) throw new Error(`--when-online and --at queue a command for one device: run it once for each, as in cns run ${fleet[0]!.name} -n --when-online -- command.`);
     return run({ ...config, command: shellCommand, ...fleet ? { fleet } : {} });
   };
-  /** keys, screen and kill: the device, then the session's name, then for keys what to type. */
-  const inSession = (role: "keys" | "screen" | "kill", first: string | undefined, values: string[], options: PeerFlags) => {
+  /**
+   * keys, screen and kill: the device, then the session's name, then for keys what to type. Without
+   * the device, the one that runs the session is found: screen and kill then take the name as their
+   * one argument or with --session, and keys with --to, as its arguments are what it types.
+   */
+  const inSession = (role: "keys" | "screen" | "kill", first: string | undefined, values: string[], { to, ...options }: PeerFlags & { to?: string }) => {
     const usage = role === "keys" ? "DEVICE NAME KEYS..." : "DEVICE NAME";
-    const { device: target, rest: args } = deviceAndRest(role, first === undefined ? [] : [first, ...values], options.device, usage);
-    const given = options.session ?? args.shift();
+    const operands = first === undefined ? [] : [first, ...values];
+    if (to !== undefined && (options.device !== undefined || options.session !== undefined)) {
+      throw new Error(`--to finds the device that runs the session, so it goes without --device and --session. With the device: cns keys ${usage}`);
+    }
+    const found = role === "keys" ? to !== undefined : options.device === undefined && operands.length === (options.session === undefined ? 1 : 0);
+    const { device: target, rest: args } = found ? { device: undefined, rest: operands } : deviceAndRest(role, operands, options.device, usage);
+    const given = options.session ?? to ?? args.shift();
     if (given === undefined) throw new Error(`${role} requires a session's name: cns ${role} ${usage}, or --session NAME.`);
     const name = sessionNameSchema.parse(given);
+    // cns keys studio --to NAME would type studio into NAME wherever it runs: the device meant goes first, without --to.
+    if (to !== undefined && args[0] !== undefined && savedAs(args[0])) {
+      throw new Error(`--to types every argument, and ${args[0]} is a paired device's name. Give the device first instead: cns keys ${args[0]} ${name} KEYS...`);
+    }
     if (role === "keys") {
-      if (!args.length) throw new Error("keys requires at least one key or text after the session name.");
+      if (!args.length) throw new Error(found ? "keys requires at least one key or text: cns keys --to NAME KEYS..." : "keys requires at least one key or text after the session name: cns keys DEVICE NAME KEYS..., or cns keys --to NAME KEYS... to find the device.");
       if (args.length > MAX_KEYS) throw new Error(`keys accepts at most ${MAX_KEYS} keys.`);
     } else if (args.length) {
       throw new Error(options.session !== undefined || options.device !== undefined
@@ -357,11 +384,15 @@ export function peerCommands(
     })).pipe(describe("List a paired device's named PTY sessions, or without a device, every paired device's", `${NAMED_SESSIONS}\n\n${SESSIONS_HELP}`, "[device] [options]")),
     Command.make("keys", {
       ...operandsOfSession,
-      options: { ...optionsOfSession, literal: toggle("literal", "l", "Send every argument as literal text, without key names") },
+      options: {
+        ...optionsOfSession,
+        to: text("to", "t", "name", "The session, on whichever paired device runs it, in place of the DEVICE and NAME arguments"),
+        literal: toggle("literal", "l", "Send every argument as literal text, without key names"),
+      },
     }, act(({ device: first, arguments: values, options }) => inSession("keys", first, values, options))).pipe(
       describe("Send keys to a named PTY session", `${NAMED_SESSIONS}\n\n${KEYS_HELP}`, "<device> [options] <name> <keys...>")),
     Command.make("screen", {
-      ...operandsOfSession,
+      device: optionalOperand("device", `${device}, or --device; without it, the device that runs the session`), arguments: operands("arguments"),
       options: {
         ...optionsOfSession,
         history: text("history", "H", "lines", `Include up to ${MAX_SCREEN_HISTORY} scrollback lines`),
@@ -369,7 +400,7 @@ export function peerCommands(
         timeout: text("timeout", "t", "ms", "With --until, stop waiting after this long (default: 30000; 0 waits indefinitely)"),
       },
     }, act(({ device: first, arguments: values, options }) => inSession("screen", first, values, options))).pipe(
-      describe("Print a named PTY session's screen, optionally once it shows some text", `${NAMED_SESSIONS}\n\n${SCREEN_HELP}`, "<device> [options] <name>")),
+      describe("Print a named PTY session's screen, optionally once it shows some text", `${NAMED_SESSIONS}\n\n${SCREEN_HELP}`, "[device] [options] <name>")),
     Command.make("kill", { ...operandsOfSession, options: optionsOfSession },
       act(({ device: first, arguments: values, options }) => inSession("kill", first, values, options))).pipe(
       describe("End a named PTY session and remove it", NAMED_SESSIONS, "<device> [options] <name>")),
@@ -416,8 +447,8 @@ function fleetOf(names: string | undefined, example: string, reach: string): Exp
 }
 
 // The same command definitions are used by the CLI and option unit tests.
-export function parseOptions(argv: string[]): PeerConfig | DaemonConfig | SessionsEverywhereConfig {
-  let config: PeerConfig | DaemonConfig | SessionsEverywhereConfig | undefined;
+export function parseOptions(argv: string[]): PeerConfig | SessionCommand | DaemonConfig | SessionsEverywhereConfig {
+  let config: PeerConfig | SessionCommand | DaemonConfig | SessionsEverywhereConfig | undefined;
   const root = Command.make("cns").pipe(Command.withSubcommands([
     ...peerCommands((parsed) => { config = parsed; }, (parsed) => { config = parsed; }),
     daemonCommand((parsed) => { config = parsed; }),

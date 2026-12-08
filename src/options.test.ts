@@ -73,7 +73,7 @@ test("every command names a paired device, which it must reach as that device", 
   ]) assert.deepEqual(parseOptions(args).expect, expected, args.join(" "));
   for (const args of [
     ["run", "missing", "--", "pwd"], ["shell", "ws://localhost:47381"], ["shell"], ["run", "--", "pwd"],
-    ["keys", "build", "Enter"], ["screen", "build"], ["kill", "build"], ["cp", "a", ":/b"], ["cp", "a", "missing:/b"],
+    ["keys", "build", "Enter"], ["cp", "a", ":/b"], ["cp", "a", "missing:/b"],
     ["open", "missing:report.pdf"], ["open", ":report.pdf"], ["open"],
   ]) assert.throws(() => parseOptions(args), `Expected rejection: ${args.join(" ")}`);
   assert.throws(() => parseOptions(["run", "missing", "--", "pwd"]), /No paired device is saved as missing/);
@@ -297,10 +297,47 @@ test("named session commands take the device, a session name and their own optio
     ["shell", "studio", "--name", "bad name"], ["shell", "studio", "--attach", ".hidden"], ["shell", "studio", "--name", "x".repeat(65)],
     ["keys", "studio"], ["keys", "studio", "build"], ["keys", "studio", "bad:name", "Enter"],
     ["keys", "studio", "build", ...Array.from({ length: 1001 }, () => "x")],
-    ["screen", "studio"], ["screen", "studio", "a", "b"], ["screen", "studio", "a", "--timeout", "5"], ["screen", "studio", "a", "--until", ""],
+    ["screen", "studio", "a", "b"], ["screen", "studio", "a", "--timeout", "5"], ["screen", "studio", "a", "--until", ""],
     ["screen", "studio", "a", "--history", "1001"],
-    ["kill", "studio"], ["kill", "studio", "a", "b"], ["sessions", "studio", "a"], ["sessions", "studio", "--literal"],
+    ["kill", "studio", "a", "b"], ["sessions", "studio", "a"], ["sessions", "studio", "--literal"],
   ]) assert.throws(() => parseOptions(args), `Expected rejection: ${args.join(" ")}`);
+});
+
+test("a session named without its device is left for the device that runs it, and keys takes it with --to", { skip: !posix }, () => {
+  // One argument for screen and kill is the session's name; two are the device and the name, as before.
+  for (const [args, role] of [
+    [["shell", "--attach", "build"], "shell"], [["screen", "build"], "screen"], [["screen", "-s", "build"], "screen"], [["kill", "build"], "kill"],
+    [["kill", "--session", "build"], "kill"], [["keys", "--to", "build", "Enter"], "keys"], [["keys", "-t", "build", "-l", "--", "-n"], "keys"],
+  ] as const) {
+    const config = parseOptions([...args]);
+    assert.deepEqual([config.role, config.expect, config.name], [role, undefined, "build"], args.join(" "));
+  }
+  assert.deepEqual(parseOptions(["keys", "--to", "build", "make test", "Enter"]).keys, ["make test", "Enter"]);
+  // A name that is also a device's is a session's name when it stands alone.
+  assert.deepEqual([parseOptions(["screen", "studio"]).expect, parseOptions(["screen", "studio"]).name], [undefined, "studio"]);
+  const screen = parseOptions(["screen", "build", "--history", "20", "--until", "PASS"]);
+  assert.deepEqual([screen.screen, screen.until], [{ history: 20 }, "PASS"]);
+  assert.equal(parseOptions(["shell", "--attach", "build", "--kitty-keys"]).kittyKeys, true);
+  // The forms with a device are as they were: keys's first argument is always its device.
+  assert.deepEqual(parseOptions(["keys", "studio", "-s", "build", "Enter"]).expect, expected);
+  assert.deepEqual(parseOptions(["screen", "studio", "build"]).expect, expected);
+  assert.deepEqual(parseOptions(["shell", "studio", "--attach", "build"]).expect, expected);
+
+  // Options are read before any device is asked.
+  assert.throws(() => parseOptions(["screen", "build", "--timeout", "5"]), /--timeout requires --until/);
+  assert.throws(() => parseOptions(["shell", "--attach", "build", "--cwd", "/srv"]), /--attach cannot change --cwd/);
+  assert.throws(() => parseOptions(["shell", "--attach", "build", "--", "ls"]), /--attach joins a running session; it does not take a command/);
+  assert.throws(() => parseOptions(["keys", "--to", "bad name", "Enter"]), /Session names have/);
+  assert.throws(() => parseOptions(["keys", "--to", "build"]), /^Error: keys requires at least one key or text: cns keys --to NAME KEYS\.\.\.$/);
+  assert.throws(() => parseOptions(["keys", "build", "Enter"]), /after the session name: cns keys DEVICE NAME KEYS\.\.\., or cns keys --to NAME KEYS\.\.\. to find the device\.$/);
+  for (const args of [["keys", "-D", "studio", "--to", "build", "Enter"], ["keys", "--to", "build", "-s", "build", "Enter"]]) {
+    assert.throws(() => parseOptions(args), /--to finds the device that runs the session, so it goes without --device and --session\. With the device: cns keys DEVICE NAME KEYS\.\.\.$/);
+  }
+  // --to types every argument: a device's name first is refused rather than typed into the session wherever it runs.
+  assert.throws(() => parseOptions(["keys", "studio", "--to", "build", "C-c"]), /^Error: --to types every argument, and studio is a paired device's name\. Give the device first instead: cns keys studio build KEYS\.\.\.$/);
+  assert.deepEqual(parseOptions(["keys", "--to", "build", "C-c", "studio"]).keys, ["C-c", "studio"]);
+  assert.throws(() => parseOptions(["screen", "-s", "build", "studio", "x"]), /screen takes one session name/);
+  assert.throws(() => parseOptions(["shell", "--name", "build"]), /shell requires a paired device's name/);
 });
 
 test("--device and --session stand in for the DEVICE and NAME arguments, once each", { skip: !posix }, () => {
@@ -326,7 +363,6 @@ test("--device and --session stand in for the DEVICE and NAME arguments, once ea
   assert.throws(() => parseOptions(["sessions", "studio", "-D", "studio"]), /Name the device once/);
   assert.throws(() => parseOptions(["screen", "-D", "studio"]), /screen requires a session's name: cns screen DEVICE NAME, or --session NAME/);
   assert.throws(() => parseOptions(["screen", "-D", "studio", "-s", "a", "b"]), /screen takes one session name: with --device or --session/);
-  assert.throws(() => parseOptions(["kill", "-s", "build"]), /kill requires a paired device's name: cns kill DEVICE NAME, or --device DEVICE/);
   assert.throws(() => parseOptions(["keys", "-D", "studio", "-s", "a"]), /keys requires at least one key/);
   assert.throws(() => parseOptions(["shell", "-D", "--", "ls"]), /--device needs a paired device's name/);
   assert.throws(() => parseOptions(["screen", "studio", "-s", "--"]), /--session needs a session's name/);

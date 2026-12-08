@@ -39,6 +39,11 @@ const once = (name: string, usage: string, after: string[]) => {
  */
 export function createCli(): AnyCommand {
   const peer = peerCommands(async (config) => {
+    // A session named without its device: find the device that runs it, as cns sessions lists them.
+    if (config.expect === undefined) {
+      const { onDeviceOfSession } = await import("./commands/sessions-everywhere.js");
+      config = await onDeviceOfSession(config);
+    }
     // --when-online and --at: the local daemon keeps the command and runs it later; nothing connects now.
     if (config.queue) {
       const { queueRun } = await import("./commands/queue-cli.js");

@@ -84,9 +84,12 @@ export function formatEverywhere(results: readonly DeviceSessions[], p: Paint = 
   return columns([["DEVICE", "NAME", "STATUS", "SIZE", "ATTACHED", "TITLE OR COMMAND"], ...rows], p, (cell, column) => column === 2 && cell === "running" ? "green" : undefined);
 }
 
+/** What a device that could not be listed says, as `device: state: reason`. */
+const unlisted = (result: Exclude<DeviceSessions, { state: "listed" }>) => `${result.device}: ${result.state === "not-granted" ? "not listed" : result.state}: ${result.reason}`;
+
 /** A line for each device that could not be listed, and a summary when nothing was listed at all. */
 export function notesEverywhere(results: readonly DeviceSessions[]): string[] {
-  const notes = results.flatMap((result) => result.state === "listed" ? [] : [`${result.device}: ${result.state === "not-granted" ? "not listed" : result.state}: ${result.reason}`]);
+  const notes = results.flatMap((result) => result.state === "listed" ? [] : [unlisted(result)]);
   const listed = results.filter((result) => result.state === "listed");
   if (!results.length) notes.push("No paired devices. Run cns pair to pair with another device.");
   else if (listed.length && listed.every((result) => !result.sessions.length)) {
@@ -97,3 +100,34 @@ export function notesEverywhere(results: readonly DeviceSessions[]): string[] {
 
 /** The exit status: 1 when a device that was asked did not answer, else 0. */
 export const everywhereExitCode = (results: readonly DeviceSessions[]) => results.some((result) => result.state === "refused" || result.state === "unreachable") ? 1 : 0;
+
+/**
+ * The device to use for a session named without its device: the one device whose session `name`
+ * runs, or else whose session by that name has ended. Several are an error that gives `again`, the
+ * command with each device, and none an error that names each device that could not be listed.
+ * The note says which was chosen when it or another has ended, or a device could not be listed.
+ */
+export function pickDevice(results: readonly DeviceSessions[], name: string, again: (device: string) => string): { device: string; note?: string } {
+  const found = results.flatMap((result) => result.state !== "listed" ? [] : result.sessions.filter((session) => session.name === name).map((session) => ({ device: result.device, session })));
+  const running = found.filter(({ session }) => session.running);
+  const chosen = running.length ? running : found;
+  if (chosen.length > 1) {
+    throw new Error([`${chosen.length} devices have a session named ${name}. Name the one you mean:`, ...chosen.map(({ device }) => `  ${again(device)}`)].join("\n"));
+  }
+  if (!chosen.length) {
+    if (!results.length) throw new Error("No paired devices. Run cns pair to pair with another device.");
+    const notes = results.flatMap((result) => result.state === "listed" ? [] : [unlisted(result) + (result.state === "unreachable" ? `. Run cns doctor ${result.device} to see why.` : "")]);
+    // cns screen studio, which names the device studio and no session.
+    const device = results.some((result) => result.device === name) ? [`${name} is a paired device: cns sessions ${name} lists its sessions.`] : [];
+    throw new Error([`No paired device has a session named ${name}. cns sessions lists every device's sessions.`, ...device, ...notes].join("\n"));
+  }
+  const [{ device, session }] = chosen as [typeof found[number]];
+  const ended = found.filter((match) => match.device !== device).map((match) => match.device);
+  const silent = results.filter((result) => result.state === "refused" || result.state === "unreachable").map((result) => result.device);
+  const said = [
+    session.running ? `Using ${name} on ${device}` : `Using ${name} on ${device}, which has ended (${session.exit ? describeExit(session.exit) : "ended"}): no device runs one by that name`,
+    ...ended.length ? [`the one on ${ended.join(", ")} has ended`] : [],
+    ...silent.length ? [`${silent.join(", ")} could not be listed (cns sessions says why)`] : [],
+  ];
+  return { device, ...!session.running || said.length > 1 ? { note: `${said.join("; ")}.` } : {} };
+}
