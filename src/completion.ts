@@ -28,14 +28,17 @@ export const MAX_CANDIDATES = 200;
 /** The longest file name offered, in UTF-16 units: no file system allows a longer one. */
 export const MAX_NAME = 255;
 
-/** What each operand of a command is, by the command's words after cns. A kind ending in ... is every operand from there on. */
+/**
+ * What each operand of a command is, by the command's words after cns. A kind ending in ... is every
+ * operand from there on. cns screen's first is a device, or a session on whichever device runs it.
+ */
 const OPERANDS: Record<string, readonly string[]> = {
-  run: ["device"], shell: ["device"], sessions: ["device"], keys: ["device", "session"], screen: ["device", "session"], kill: ["device", "session"],
+  run: ["device"], shell: ["device"], sessions: ["device"], keys: ["device", "session"], screen: ["device|session", "session"], kill: ["device", "session"],
   cp: ["copy", "copies"], open: ["copy"], find: ["pattern", "device..."], ui: ["target"], mcp: ["device"], doctor: ["device"], upgrade: ["device"], wake: ["device"], forward: ["device"], proxy: ["device"], mount: ["folder..."],
   "peer remove": ["device"], "peer grant": ["device"], "peer revoke": ["device"], "peer address": ["device"],
 };
 /** What an option's value is, by the option's name. */
-const VALUES: Record<string, string> = { device: "device", via: "device", peer: "device", session: "session", attach: "session" };
+const VALUES: Record<string, string> = { device: "device", via: "device", peer: "device", session: "session", attach: "session", to: "session" };
 /** Commands whose --device names what is not a device paired here: a device at the gateway, or a mesh member. */
 const OTHER_DEVICES = new Set(["gateway remove", "secret set", "secret get", "secret rm"]);
 
@@ -102,8 +105,9 @@ async function through<T>(lookups: Lookups, device: string, use: (remote: Borrow
   try { return await Promise.race([work, deadline]); } catch { return undefined; }
 }
 
-/** The named sessions on `name`, when it lets this device list them. */
-async function sessionNames(lookups: Lookups, name: string): Promise<string[]> {
+/** The named sessions on `name`, when it lets this device list them; without a name, on every device that does. */
+async function sessionNames(lookups: Lookups, name: string | undefined): Promise<string[]> {
+  if (name === undefined) return (await Promise.all(lookups.devices().map((each) => sessionNames(lookups, each.name)))).flat();
   const device = lookups.devices().find((entry) => entry.name === name);
   if (!device || shouldAsk(device)) return [];
   const sessions = await through(lookups, name, (remote) => remote.sessions());
@@ -160,12 +164,15 @@ export async function complete(program: AnyCommand, words: readonly string[], lo
     }
   }
   const kinds = OPERANDS[commandPath(command)] ?? [];
-  const device = values.get("device") ?? (kinds[0] === "device" || kinds[0] === "target" ? operands[0]?.split("/")[0] : undefined);
+  const deviceFirst = kinds[0] === "device" || kinds[0] === "device|session";
+  const device = values.get("device") ?? (deviceFirst || kinds[0] === "target" ? operands[0]?.split("/")[0] : undefined);
   const devices = () => lookups.devices().map((entry) => entry.name);
-  const sessions = () => device === undefined ? [] : sessionNames(lookups, device);
+  // Without a device, a session's device is found from its name (commands/sessions-everywhere.ts): every device's are offered.
+  const sessions = () => sessionNames(lookups, device);
   const offer = async (kind: string | undefined, choices: readonly string[] = []): Promise<readonly string[]> => {
     if (kind === "device") return devices();
     if (kind === "session") return await sessions();
+    if (kind === "device|session") return [...devices(), ...await sessions()];
     if (kind === "target") {
       // cns ui DEVICE or DEVICE/SESSION.
       const slash = current.indexOf("/");
@@ -196,7 +203,7 @@ export async function complete(program: AnyCommand, words: readonly string[], lo
   else if (!operands.length && command.subcommands.length) found = command.subcommands.filter(listed).map((sub) => sub.name);
   else {
     // With --device, the DEVICE operand is left out.
-    const shifted = values.has("device") && kinds[0] === "device" ? kinds.slice(1) : kinds;
+    const shifted = values.has("device") && deviceFirst ? kinds.slice(1) : kinds;
     const kind = shifted[operands.length] ?? (shifted.at(-1)?.endsWith("...") ? shifted.at(-1) : undefined);
     const argument = command.arguments[operands.length];
     found = await offer(kind?.replace(/\.\.\.$/, ""), argument && choices(argument));
