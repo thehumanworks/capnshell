@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { AuthError } from "./auth.js";
 import { everywhereExitCode, formatEverywhere, listEverywhere, notesEverywhere, pickDevice, type DeviceSessions, type FleetDevice } from "./fleet-sessions.js";
 import type { PtySessionInfo } from "./shell.js";
-import { withDevice } from "./commands/sessions-everywhere.js";
+import { pasteWord, withDevice } from "./commands/sessions-everywhere.js";
 
 const LISTING = ["sessions:list"] as const;
 const device = (name: string, outgoing: FleetDevice["outgoing"] = LISTING): FleetDevice => ({ name, outgoing });
@@ -150,12 +151,30 @@ test("a session named without its device is on the one device that runs it, and 
 
 test("the command listed for each device is the one typed, with the device", () => {
   const as = (role: "shell" | "screen" | "keys" | "kill", argv: string[], shell: "bash" | "pwsh" = "bash") => withDevice({ role, name: "claude", argv }, "studio", shell);
-  assert.equal(as("screen", ["screen", "claude", "--until", "two words", "-H", "5"]), "cns screen studio claude --until two\\ words -H 5");
+  assert.equal(as("screen", ["screen", "claude", "--until", "two words", "-H", "5"]), "cns screen studio claude --until 'two words' -H 5");
   assert.equal(as("screen", ["-f", "screen", "screen", "-s", "claude"]), "cns -f screen screen studio -s claude");
   assert.equal(as("shell", ["shell", "--attach", "claude", "--kitty-keys", "--key", "C-b"]), "cns shell studio --attach claude --kitty-keys --key C-b");
   assert.equal(as("kill", ["kill", "claude"]), "cns kill studio claude");
-  // keys: DEVICE NAME takes the place of --to NAME, before what it types; after --, every word is typed.
-  assert.equal(as("keys", ["keys", "make test", "--to", "claude", "Enter"]), "cns keys studio claude make\\ test Enter");
+  // keys: DEVICE NAME takes the place of --to NAME in each of its forms, before what it types; after --, every word is typed.
+  assert.equal(as("keys", ["keys", "make test", "--to", "claude", "Enter"]), "cns keys studio claude 'make test' Enter");
   assert.equal(as("keys", ["keys", "-t", "claude", "-l", "--", "--to", ""]), "cns keys studio claude -l -- --to ''");
+  assert.equal(as("keys", ["keys", "-t=claude", "~/bin/tool", "Enter"]), "cns keys studio claude '~/bin/tool' Enter");
+  assert.equal(as("keys", ["keys", "--to=claude", "a\nb", "-l", "--", "-t=x"]), "cns keys studio claude $'a\\nb' -l -- -t=x");
   assert.equal(as("keys", ["keys", "--to=claude", "it's"], "pwsh"), "cns keys studio claude 'it''s'");
+});
+
+test("a word to paste reads back as typed: a leading ~ is quoted, and control characters are escaped", () => {
+  const words = ["plain-word_1.txt", "", "~/bin/tool", "~", "two words", "it's", "a\nb", "tab\there", "\r\u001b[1m\u007f\u0085", "back\\slash'\n", "$HOME `x` \"q\" !h *", "café\n", "--"];
+  assert.deepEqual(words.map((word) => pasteWord(word, "bash")), [
+    "plain-word_1.txt", "''", "'~/bin/tool'", "'~'", "'two words'", "'it'\\''s'", "$'a\\nb'", "$'tab\\there'", "$'\\r\\x1b[1m\\x7f\\xc2\\x85'", "$'back\\\\slash\\'\\n'",
+    "'$HOME `x` \"q\" !h *'", "$'café\\n'", "--",
+  ]);
+  assert.deepEqual(words.map((word) => pasteWord(word, "pwsh")), [
+    "plain-word_1.txt", "''", "'~/bin/tool'", "'~'", "'two words'", "'it''s'", "\"a`nb\"", "\"tab`there\"", "\"`r$([char]0x1b)[1m$([char]0x7f)$([char]0x85)\"", "\"back\\slash'`n\"",
+    "'$HOME `x` \"q\" !h *'", "\"café`n\"", "'--'",
+  ]);
+  assert.equal(pasteWord("$x`\"“\n", "pwsh"), "\"`$x```\"`“`n\"");
+  // bash reads each word back as it was.
+  const bash = spawnSync("bash", ["--noprofile", "--norc", "-c", `printf '%s\\0' ${words.map((word) => pasteWord(word, "bash")).join(" ")}`], { encoding: "utf8", env: { HOME: "/home/someone", PATH: process.env.PATH } });
+  assert.deepEqual(bash.stdout.split("\0").slice(0, -1), words);
 });

@@ -308,6 +308,7 @@ test("a session named without its device is left for the device that runs it, an
   for (const [args, role] of [
     [["shell", "--attach", "build"], "shell"], [["screen", "build"], "screen"], [["screen", "-s", "build"], "screen"], [["kill", "build"], "kill"],
     [["kill", "--session", "build"], "kill"], [["keys", "--to", "build", "Enter"], "keys"], [["keys", "-t", "build", "-l", "--", "-n"], "keys"],
+    [["keys", "--to=build", "Enter"], "keys"], [["keys", "-t=build", "Enter"], "keys"],
   ] as const) {
     const config = parseOptions([...args]);
     assert.deepEqual([config.role, config.expect, config.name, (config as unknown as { argv: string[] }).argv], [role, undefined, "build", args], args.join(" "));

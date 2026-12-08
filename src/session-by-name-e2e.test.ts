@@ -50,7 +50,7 @@ test("a session named without its device is used on the device that runs it, two
   await ok("shell", "nas", "--name", "claude", "--", program);
   const two = (...commands: string[]) => `2 devices have a session named claude. Name the one you mean:\n${commands.map((command) => `  ${command}\n`).join("")}`;
   await fails(["screen", "claude", "--until", "READY", "--history", "5"], two("cns screen nas claude --until READY --history 5", "cns screen studio claude --until READY --history 5"));
-  await fails(["keys", "--to", "claude", "make test", "Enter"], two("cns keys nas claude make\\ test Enter", "cns keys studio claude make\\ test Enter"));
+  await fails(["keys", "-t=claude", "make test", "~/bin/tool", "Enter"], two("cns keys nas claude 'make test' '~/bin/tool' Enter", "cns keys studio claude 'make test' '~/bin/tool' Enter"));
   await fails(["keys", "-l", "--to", "claude", "--", "-n"], two("cns keys nas claude -l -- -n", "cns keys studio claude -l -- -n"));
   await fails(["shell", "--attach", "claude", "--kitty-keys"], two("cns shell nas --attach claude --kitty-keys", "cns shell studio --attach claude --kitty-keys"));
   await fails(["kill", "-s", "claude"], two("cns kill nas -s claude", "cns kill studio -s claude"));
@@ -78,16 +78,17 @@ test("a session named without its device is used on the device that runs it, two
   await fails(["screen", "studio"], /^No paired device has a session named studio\. cns sessions lists every device's sessions\.\nstudio is a paired device: cns sessions studio lists its sessions\.\nnas: unreachable: /);
 
   // phone does not let laptop list its sessions, but lets it view and type into them: it may run claude too.
-  // keys, which types, does nothing then; screen uses the one listed and says which may have one too.
+  // keys, and shell --attach with its input piped, type, so they do nothing then; screen uses the one listed and says which may have one too.
   const phone = await devices.device("phone", { SHELL: "/bin/bash" });
   await devices.up(phone);
   await devices.pair(phone, laptop!, { hostGrants: "sessions:create,sessions:view,sessions:control" });
   await ok("shell", "phone", "--name", "claude", "--", program);
-  await fails(["keys", "--to", "claude", "hello", "Enter"], [
-    "studio has a session named claude; phone may have one too, as it does not let this device list its sessions. Name the one you mean:",
-    "  cns keys studio claude hello Enter", "  cns keys phone claude hello Enter", "",
-  ].join("\n"));
+  const maybe = "studio has a session named claude; phone may have one too, as it does not let this device list its sessions. Name the one you mean:";
+  await fails(["keys", "--to", "claude", "hello", "Enter"], [maybe, "  cns keys studio claude hello Enter", "  cns keys phone claude hello Enter", ""].join("\n"));
+  const piped = await devices.cli(laptop!, ["shell", "--attach", "claude"], "piped\r");
+  assert.deepEqual([piped.code, piped.stdout, piped.stderr], [1, "", [maybe, "  cns shell studio --attach claude", "  cns shell phone --attach claude", ""].join("\n")], piped.output);
+  assert.doesNotMatch((await ok("screen", "phone", "claude")).stdout, /got:/);
   const hidden = await ok("screen", "claude");
-  assert.doesNotMatch(hidden.stdout, /got:hello/);
+  assert.doesNotMatch(hidden.stdout, /got:hello|got:piped/);
   assert.equal(hidden.stderr, "cns: Using claude on studio; nas could not be listed (cns sessions says why); phone may have one too, as it does not let this device list its sessions.\n");
 });

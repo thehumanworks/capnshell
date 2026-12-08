@@ -1,5 +1,4 @@
 import { paint } from "../color.js";
-import { quote } from "../completion.js";
 import { openDeviceLink } from "../device-link.js";
 import { everywhereExitCode, formatEverywhere, listEverywhere, notesEverywhere, pickDevice, type DeviceSessions } from "../fleet-sessions.js";
 import { ensureIdentity } from "../identity.js";
@@ -8,6 +7,7 @@ import { reachablePeers, resolvePeer } from "../peers.js";
 import { secureReady } from "../secure.js";
 import type { PtySessionInfo } from "../shell.js";
 import { plain } from "../terminal.js";
+import { shellWord } from "./upgrade.js";
 
 /**
  * Every paired device's named sessions, for `cns sessions` without a device. Each device is
@@ -48,15 +48,16 @@ export async function sessionsEverywhere({ json = false }: { json?: boolean } = 
 /**
  * shell --attach, screen and keys given a session's name without its device: the command for the
  * device that `cns sessions` finds runs it (fleet-sessions.ts pickDevice). A device that may not be
- * listed but lets this one do what the command does may run one too. kill is not run, as it ends
- * work: it says the command with the device instead.
+ * listed but lets this one do what the command does may run one too. keys, kill and shell --attach
+ * with its input piped write to the session, so they use no device when a hidden one may run it.
+ * kill is not run, as it ends work: it says the command with the device instead.
  */
 export async function onDeviceOfSession(command: SessionCommand): Promise<PeerConfig> {
   const peers = reachablePeers();
   const results = await listAll(peers);
   const needs = command.role === "keys" ? "sessions:control" : command.role === "kill" ? "sessions:kill" : "sessions:view";
   const hidden = results.flatMap((result) => result.state === "not-granted" && peers.find((peer) => peer.name === result.device)?.grants.outgoing.includes(needs) ? [result.device] : []);
-  const writes = command.role === "keys" || command.role === "kill";
+  const writes = command.role === "keys" || command.role === "kill" || (command.role === "shell" && !process.stdin.isTTY);
   const { device, note } = pickDevice(results, command.name!, (device) => withDevice(command, device), { hidden, writes });
   if (command.role === "kill") throw new Error(`kill ends the session, so it takes the device: ${withDevice(command, device)}`);
   if (note) process.stderr.write(`cns: ${note}\n`);
@@ -64,15 +65,39 @@ export async function onDeviceOfSession(command: SessionCommand): Promise<PeerCo
 }
 
 /**
- * The command as typed, with the device after the command's name, quoted for this device's shell.
- * For keys, DEVICE NAME takes the place of --to NAME, before what it types.
+ * The command as typed, with the device after the command's name, to paste into this device's
+ * shell. For keys, DEVICE NAME takes the place of --to NAME (or -t NAME, --to=NAME, -t=NAME),
+ * before what it types.
  */
 export function withDevice({ role, name, argv }: Pick<SessionCommand, "role" | "name" | "argv">, device: string, shell: "bash" | "pwsh" = process.platform === "win32" ? "pwsh" : "bash"): string {
   // The command's name, which no option before it takes as its value: only -f, --token-file does.
   const at = argv.findIndex((word, index) => word === role && argv[index - 1] !== "-f" && argv[index - 1] !== "--token-file");
   const end = argv.includes("--") ? argv.indexOf("--") : argv.length;
   const rest = argv.slice(at + 1).filter((word, index, words) => role !== "keys" || at + 1 + index >= end
-    || !(word === "--to" || word === "-t" || word.startsWith("--to=") || words[index - 1] === "--to" || words[index - 1] === "-t"));
+    || !(/^(--to|-t)(=|$)/.test(word) || words[index - 1] === "--to" || words[index - 1] === "-t"));
   const words = [...argv.slice(0, at + 1), device, ...role === "keys" ? [name!] : [], ...rest];
-  return `cns ${words.map((word) => word === "" ? "''" : quote(shell, word)).join(" ")}`;
+  return `cns ${words.map((word) => pasteWord(word, shell)).join(" ")}`;
+}
+
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * One word of a command to paste into a shell. A plain word goes as it is and any other in single
+ * quotes (shellWord), so a leading ~ stays as typed. A word with control characters, such as a
+ * newline, goes as $'...' in bash and in double quotes in PowerShell, each one written as an escape.
+ */
+export function pasteWord(word: string, shell: "bash" | "pwsh"): string {
+  // PowerShell may read --, and a word such as -a.b or -a:b, itself, so those are quoted there.
+  const plainWord = shell === "bash" ? /^[\w./:@%+=,-]+$/.test(word) : /^[\w./:+=-]+$/.test(word) && word !== "--" && !/^-.*[.:]/.test(word);
+  if (plainWord) return word;
+  if (!CONTROL.test(word)) return shellWord(word, shell === "bash" ? "Bash" : "PowerShell");
+  if (shell === "bash") {
+    const named: Record<string, string> = { "\n": "\\n", "\t": "\\t", "\r": "\\r", "\\": "\\\\", "'": "\\'" };
+    const bytes = (char: string) => [...Buffer.from(char)].map((byte) => `\\x${byte.toString(16).padStart(2, "0")}`).join("");
+    return `$'${[...word].map((char) => named[char] ?? (CONTROL.test(char) ? bytes(char) : char)).join("")}'`;
+  }
+  // PowerShell also ends a double-quoted string at the typographic double quotes, U+201C to U+201E.
+  const named: Record<string, string> = { "\n": "`n", "\t": "`t", "\r": "`r" };
+  const code = (char: string) => `$([char]0x${char.charCodeAt(0).toString(16).padStart(2, "0")})`;
+  return `"${[...word].map((char) => named[char] ?? (/[`"$“-„]/.test(char) ? `\`${char}` : CONTROL.test(char) ? code(char) : char)).join("")}"`;
 }
