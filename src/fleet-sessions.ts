@@ -17,13 +17,13 @@ export const LIST_TIMEOUT_MS = 10_000;
 /** A saved paired device, as much of it as deciding whether to ask it needs. */
 export interface FleetDevice {
   name: string;
-  /** What the device said it lets this one do; the daemon refreshes it whenever it links. */
-  outgoing: readonly Grant[];
+  /** What the device said it lets this one do; the daemon refreshes it whenever it links. Unknown, as for the gateway's devices: it is asked. */
+  outgoing?: readonly Grant[];
 }
 
 export type DeviceSessions =
   /** The device answered. */
-  | { device: string; state: "listed"; sessions: PtySessionInfo[]; via: "direct" | "relay" }
+  | { device: string; state: "listed"; sessions: PtySessionInfo[]; via?: "direct" | "relay" }
   /** Not asked: as saved, the device does not let this one list its sessions. */
   | { device: string; state: "not-granted"; reason: string }
   /** Asked, and the device refused: it no longer accepts this one, or a grant was taken back. */
@@ -32,11 +32,11 @@ export type DeviceSessions =
   | { device: string; state: "unreachable"; reason: string };
 
 /** Ask one device for its sessions; `signal` aborts when the device has taken too long. */
-export type AskDevice<T extends FleetDevice = FleetDevice> = (device: T, signal: AbortSignal) => Promise<{ sessions: PtySessionInfo[]; via: "direct" | "relay" }>;
+export type AskDevice<T extends FleetDevice = FleetDevice> = (device: T, signal: AbortSignal) => Promise<{ sessions: PtySessionInfo[]; via?: "direct" | "relay" }>;
 
 /** Whether to ask a device at all: listing needs `sessions:list`, which a device without it would refuse. */
 export function shouldAsk(device: FleetDevice): DeviceSessions | undefined {
-  if (device.outgoing.includes("sessions:list")) return undefined;
+  if (!device.outgoing || device.outgoing.includes("sessions:list")) return undefined;
   return {
     device: device.name, state: "not-granted",
     reason: `${device.name} does not let this device list its sessions (sessions:list); cns doctor ${device.name} checks what it grants now`,
@@ -66,7 +66,7 @@ export async function listEverywhere<T extends FleetDevice>(devices: readonly T[
         aborted.addEventListener("abort", stop, { once: true });
         ask(device, aborted).then(resolve, reject).finally(() => aborted.removeEventListener("abort", stop));
       });
-      return { device: device.name, state: "listed", sessions: answer.sessions, via: answer.via };
+      return { device: device.name, state: "listed", sessions: answer.sessions, ...answer.via ? { via: answer.via } : {} };
     } catch (error) {
       signal?.throwIfAborted();
       return failure(device.name, error, deadline.aborted ? timeoutMs : undefined);
@@ -101,6 +101,24 @@ export function notesEverywhere(results: readonly DeviceSessions[]): string[] {
 /** The exit status: 1 when a device that was asked did not answer, else 0. */
 export const everywhereExitCode = (results: readonly DeviceSessions[]) => results.some((result) => result.state === "refused" || result.state === "unreachable") ? 1 : 0;
 
+/** What pickDevice's errors and notes say to run: cns commands, or for cns mcp its tools and arguments. */
+export interface PickWords {
+  /** The first line when no device has the session; `listed` are the devices that answered. */
+  none(name: string, listed: readonly string[]): string;
+  /** What lists one device's sessions. */
+  listOne(device: string): string;
+  /** What lists every device's sessions. */
+  listAll: string;
+  /** What to run for a device that did not answer. */
+  unreachable(device: string): string;
+}
+const CLI_WORDS: PickWords = {
+  none: (name) => `No paired device has a session named ${name}. cns sessions lists every device's sessions.`,
+  listOne: (device) => `cns sessions ${device}`,
+  listAll: "cns sessions",
+  unreachable: (device) => `Run cns doctor ${device} to see why.`,
+};
+
 /**
  * The device to use for a session named without its device: the one device whose session `name`
  * runs, or else whose session by that name has ended. Several are an error that gives `again`, the
@@ -108,31 +126,39 @@ export const everywhereExitCode = (results: readonly DeviceSessions[]) => result
  * `hidden` are the devices not asked, as they do not let this one list sessions, that let it do what
  * the command does: each may have one too. A command that `writes` (keys, kill) is then an error as
  * for several; another uses the one listed. The note says which was chosen when it or another has
- * ended, or a device could not be listed or asked.
+ * ended, or a device could not be listed or asked. With `strict`, as for cns mcp, a device that was
+ * asked and refused or did not answer may run one too: a command that writes is then an error as for
+ * `hidden`. `words` say what to run, cns commands by default.
  */
-export function pickDevice(results: readonly DeviceSessions[], name: string, again: (device: string) => string, { hidden = [], writes = false }: { hidden?: readonly string[]; writes?: boolean } = {}): { device: string; note?: string } {
+export function pickDevice(results: readonly DeviceSessions[], name: string, again: (device: string) => string,
+  { hidden = [], writes = false, strict = false, words = CLI_WORDS }: { hidden?: readonly string[]; writes?: boolean; strict?: boolean; words?: PickWords } = {}): { device: string; note?: string } {
   const found = results.flatMap((result) => result.state !== "listed" ? [] : result.sessions.filter((session) => session.name === name).map((session) => ({ device: result.device, session })));
   const running = found.filter(({ session }) => session.running);
   const chosen = running.length ? running : found;
-  const maybe = hidden.map((device) => `${device} may have one too, as it does not let this device list its sessions`);
-  if (chosen.length > 1 || (chosen.length === 1 && writes && hidden.length)) {
+  const silent = results.filter((result) => result.state === "refused" || result.state === "unreachable").map((result) => result.device);
+  const blocking = writes && strict ? silent : [];
+  const maybe = [
+    ...hidden.map((device) => `${device} may have one too, as it does not let this device list its sessions`),
+    ...blocking.map((device) => `${device} may have one too, as it could not be listed`),
+  ];
+  if (chosen.length > 1 || (chosen.length === 1 && writes && (hidden.length || blocking.length))) {
     const head = chosen.length > 1 ? `${chosen.length} devices have a session named ${name}` : `${chosen[0]!.device} has a session named ${name}`;
-    throw new Error([[head, ...maybe].join("; ") + ". Name the one you mean:", ...[...chosen.map(({ device }) => device), ...hidden].map((device) => `  ${again(device)}`)].join("\n"));
+    throw new Error([[head, ...maybe].join("; ") + ". Name the one you mean:", ...[...chosen.map(({ device }) => device), ...hidden, ...blocking].map((device) => `  ${again(device)}`)].join("\n"));
   }
   if (!chosen.length) {
     if (!results.length) throw new Error("No paired devices. Run cns pair to pair with another device.");
-    const notes = results.flatMap((result) => result.state === "listed" ? [] : [result.state === "unreachable" ? `${unlisted(result).replace(/[.\s]*$/, "")}. Run cns doctor ${result.device} to see why.` : unlisted(result)]);
+    const notes = results.flatMap((result) => result.state === "listed" ? [] : [result.state === "unreachable" ? `${unlisted(result).replace(/[.\s]*$/, "")}. ${words.unreachable(result.device)}` : unlisted(result)]);
     // cns screen studio names the session studio, not the device.
-    const paired = results.some((result) => result.device === name) ? [`${name} is a paired device: cns sessions ${name} lists its sessions.`] : [];
-    throw new Error([`No paired device has a session named ${name}. cns sessions lists every device's sessions.`, ...paired, ...notes].join("\n"));
+    const paired = results.some((result) => result.device === name) ? [`${name} is a paired device: ${words.listOne(name)} lists its sessions.`] : [];
+    const listed = results.flatMap((result) => result.state === "listed" ? [result.device] : []);
+    throw new Error([words.none(name, listed), ...paired, ...notes].join("\n"));
   }
   const [{ device, session }] = chosen as [typeof found[number]];
   const ended = found.filter((match) => match.device !== device).map((match) => match.device);
-  const silent = results.filter((result) => result.state === "refused" || result.state === "unreachable").map((result) => result.device);
   const said = [
     session.running ? `Using ${name} on ${device}` : `Using ${name} on ${device}, which has ended (${session.exit ? describeExit(session.exit) : "ended"}): no device runs one by that name`,
     ...ended.length ? [`the one on ${ended.join(", ")} has ended`] : [],
-    ...silent.length ? [`${silent.join(", ")} could not be listed (cns sessions says why)`] : [],
+    ...silent.length ? [`${silent.join(", ")} could not be listed (${words.listAll} says why)`] : [],
     ...maybe,
   ];
   return { device, ...!session.running || said.length > 1 ? { note: `${said.join("; ")}.` } : {} };
