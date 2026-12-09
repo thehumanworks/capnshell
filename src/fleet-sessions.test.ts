@@ -177,4 +177,10 @@ test("a word to paste reads back as typed: a leading ~ is quoted, and control ch
   // bash reads each word back as it was.
   const bash = spawnSync("bash", ["--noprofile", "--norc", "-c", `printf '%s\\0' ${words.map((word) => pasteWord(word, "bash")).join(" ")}`], { encoding: "utf8", env: { HOME: "/home/someone", PATH: process.env.PATH } });
   assert.deepEqual(bash.stdout.split("\0").slice(0, -1), words);
+  // Format characters and line separators show as escapes too, so a right-to-left override cannot turn the text around; one above U+FFFF whole.
+  const format = ["a‮b.pdf", "x y", "tag\u{e0041}"];
+  assert.deepEqual(format.map((word) => pasteWord(word, "bash")), ["$'a\\xe2\\x80\\xaeb.pdf'", "$'x\\xe2\\x80\\xa8y'", "$'tag\\xf3\\xa0\\x81\\x81'"]);
+  assert.deepEqual(format.map((word) => pasteWord(word, "pwsh")), ["\"a$([char]0x202e)b.pdf\"", "\"x$([char]0x2028)y\"", "\"tag$([char]::ConvertFromUtf32(0xe0041))\""]);
+  const again = spawnSync("bash", ["--noprofile", "--norc", "-c", `printf '%s\\0' ${format.map((word) => pasteWord(word, "bash")).join(" ")}`], { encoding: "utf8" });
+  assert.deepEqual(again.stdout.split("\0").slice(0, -1), format);
 });

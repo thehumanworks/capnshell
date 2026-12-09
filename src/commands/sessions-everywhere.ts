@@ -79,12 +79,14 @@ export function withDevice({ role, name, argv }: Pick<SessionCommand, "role" | "
   return `cns ${words.map((word) => pasteWord(word, shell)).join(" ")}`;
 }
 
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+/** Control characters, and format and line or paragraph separators, such as U+202E, which turns the text after it around. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /**
  * One word of a command to paste into a shell. A plain word goes as it is and any other in single
  * quotes (shellWord), so a leading ~ stays as typed. A word with control characters, such as a
- * newline, goes as $'...' in bash and in double quotes in PowerShell, each one written as an escape.
+ * newline, or format characters, such as U+202E, goes as $'...' in bash and in double quotes in
+ * PowerShell, each one written as an escape.
  */
 export function pasteWord(word: string, shell: "bash" | "pwsh"): string {
   // PowerShell may read --, and a word such as -a.b or -a:b, itself, so those are quoted there.
@@ -98,6 +100,9 @@ export function pasteWord(word: string, shell: "bash" | "pwsh"): string {
   }
   // PowerShell also ends a double-quoted string at the typographic double quotes, U+201C to U+201E.
   const named: Record<string, string> = { "\n": "`n", "\t": "`t", "\r": "`r" };
-  const code = (char: string) => `$([char]0x${char.charCodeAt(0).toString(16).padStart(2, "0")})`;
+  const code = (char: string) => {
+    const point = char.codePointAt(0)!;
+    return point > 0xffff ? `$([char]::ConvertFromUtf32(0x${point.toString(16)}))` : `$([char]0x${point.toString(16).padStart(2, "0")})`;
+  };
   return `"${[...word].map((char) => named[char] ?? (/[`"$“-„]/.test(char) ? `\`${char}` : CONTROL.test(char) ? code(char) : char)).join("")}"`;
 }
