@@ -743,25 +743,34 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
   const oneName = (name: string) => name !== "" && name !== "." && name !== ".." && !separators.test(name) && !unstorable(name);
   let target = to.resolve(targetValue);
   const existing = await relinked(() => to.stat(target));
+  const word = (text: string) => pasteWord(text, process.platform === "win32" ? "pwsh" : "bash");
+  const r = described.kind === "directory" ? " -r" : "";
+  const there = to.prefix ? `on ${to.prefix.slice(0, -1)}` : "here";
   if (!options.noTargetDirectory && (to.directoryIntent(targetValue) || existing?.kind === "directory")) {
     const name = from.paths.basename(source);
     // No name (a root) and . name the source directory itself, whose entries then go into the destination.
     if (name !== "" && name !== "." && !oneName(name)) {
       // .., or a name a device chose that is a path here, as a Linux file named a\..\..\x.bat on Windows: the copy needs a name of its own.
-      const word = (text: string) => pasteWord(text, process.platform === "win32" ? "pwsh" : "bash");
-      const r = described.kind === "directory" ? " -r" : "";
       const named = `give the copy a name: cns cp${r} ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${to.paths.join(target, "NEWNAME")}`)}`;
       throw new Error(name === ".."
         ? `${strictlyPrintable(`${from.prefix}${source}`)} ends in .., which is no file's name. To copy what it holds into ${strictlyPrintable(`${to.prefix}${target}`)}: cns cp${r} -T ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${target}`)}; or ${named}`
         : unstorable(name)
-          ? `${strictlyPrintable(name)} is a name Windows cannot store as given ${to.prefix ? `on ${to.prefix.slice(0, -1)}` : "here"} (${WINDOWS_NAMES}); ${named}`
-          : `${strictlyPrintable(name)} is not one file's name ${to.prefix ? `on ${to.prefix.slice(0, -1)}` : "here"}; ${named}`);
+          ? `${strictlyPrintable(name)} is a name Windows cannot store as given ${there} (${WINDOWS_NAMES}); ${named}`
+          : `${strictlyPrintable(name)} is not one file's name ${there}; ${named}`);
     }
     target = to.paths.join(target, name);
-  } else if (existing && (existing.kind === "directory") !== (described.kind === "directory")) {
-    throw new Error(existing.kind === "directory"
-      ? `Cannot copy a file over the directory ${to.prefix}${target}; move it away or name another destination.`
-      : `${to.prefix}${target} exists and is not a directory.`);
+  } else {
+    // The name typed for the copy itself is written as given, so on Windows it must be one Windows stores: nul would take the bytes.
+    const typed = to.paths.basename(target);
+    if (typed !== "" && typed !== "." && typed !== ".." && unstorable(typed)) {
+      const T = options.noTargetDirectory ? " -T" : "";
+      throw new Error(`${strictlyPrintable(typed)} is a name Windows cannot store as given ${there} (${WINDOWS_NAMES}); give the copy another name: cns cp${r}${T} ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${to.paths.join(to.paths.dirname(target), "NEWNAME")}`)}`);
+    }
+    if (existing && (existing.kind === "directory") !== (described.kind === "directory")) {
+      throw new Error(existing.kind === "directory"
+        ? `Cannot copy a file over the directory ${to.prefix}${target}; move it away or name another destination.`
+        : `${to.prefix}${target} exists and is not a directory.`);
+    }
   }
   if (from === to) {
     const relative = from.paths.relative(source, target);
