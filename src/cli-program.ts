@@ -129,8 +129,10 @@ export function createCli(): AnyCommand {
       "cns cp or cns open. At most 200 are taken from a device and 1000 listed; stderr says when there were",
       "more, and has a line for each device that refused, could not be reached or did not answer within",
       "--timeout, with what to run. Exit 0 when every device searched answered, else 1.",
+      "cns cp --find PATTERN DEST and cns open --find PATTERN run this search on every device that grants",
+      "files, and copy here or open the one file it finds.",
       "Examples: cns find report    cns find '*.pdf' studio nas    cns find invoice --in Downloads",
-      "          cns cp studio:/home/me/Documents/Report\\ 2026.pdf .",
+      "          cns cp studio:/home/me/Documents/Report\\ 2026.pdf .    cns cp --find 'Report 2026' .",
     ].join("\n"), "[options] <pattern> [device...]"));
 
   // cns up and cns stop are cns daemon start and cns daemon stop under their older, shorter names.

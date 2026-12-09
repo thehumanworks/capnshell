@@ -108,11 +108,22 @@ export interface CpFlags extends GlobalFlags {
   noTargetDirectory?: boolean;
   /** Copy to every paired device at once; the destination is then :PATH, the path on each */
   all?: boolean;
+  /** Find the file by name on every paired device that grants files, as cns find does, and copy it here: the source is then part of its name, or a glob */
+  find?: boolean;
+  /** With --find, copy the newest of several files that match instead of listing them */
+  newest?: boolean;
 }
 
 export interface OpenArgs {
-  /** The file, written DEVICE:PATH */
+  /** The file, written DEVICE:PATH; with --find, part of its name, or a glob */
   file: string;
+}
+
+export interface OpenFlags extends GlobalFlags {
+  /** Find the file by name on every paired device that grants files, as cns find does, and open it */
+  find?: boolean;
+  /** With --find, open the newest of several files that match instead of listing them */
+  newest?: boolean;
 }
 
 export interface SessionsArgs {
