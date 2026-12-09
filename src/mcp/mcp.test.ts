@@ -540,6 +540,73 @@ test("the daemon target chooses among linked devices and kills cancelled command
   assert.ok(alive(keptPid), "a detached console's command keeps running");
 });
 
+test("through the daemon, list_sessions lists every device's sessions, and send_keys and read_screen find a session's device by its name", { skip: !posix, timeout: 120000 }, async (t) => {
+  const devices = await testDevices(t, "cns-mcp-sessions-");
+  const studio = await devices.device("studio");
+  await devices.up(studio);
+  const watcher = await connectControl(studio.state);
+  t.after(() => watcher.close());
+  const linked = async (name: string, guestGrants = "all") => {
+    const device = await devices.device(name);
+    await devices.up(device);
+    await devices.pair(studio, device, { hostGrants: "none", guestGrants });
+    await settledLink(watcher, name);
+    return device;
+  };
+  await linked("first");
+  await linked("second");
+  const { client } = await stdioClient(t, ["--state", studio.state], "auto", studio.env);
+  const start = async (peer: string, name: string) => succeeded(await client.callTool({ name: "start_session", arguments: { name, peer, command: "cat" } }));
+  await start("first", "build");
+  await start("first", "agent");
+  await start("second", "agent");
+
+  // Every device's sessions, each with its device; one device named answers as before.
+  const all = succeeded(await client.callTool({ name: "list_sessions", arguments: {} }));
+  assert.deepEqual(all.sessions.map(({ peer, name }: Record<string, string>) => `${peer}/${name}`).sort(), ["first/agent", "first/build", "second/agent"]);
+  assert.deepEqual([all.listed, all.notes], [["first", "second"], []]);
+  assert.match(text(await client.callTool({ name: "list_sessions", arguments: {} })), /^PEER {4}NAME {3}STATUS/);
+  const one = succeeded(await client.callTool({ name: "list_sessions", arguments: { peer: "second" } }));
+  assert.deepEqual([one.sessions.map((session: { name: string }) => session.name), one.sessions[0].peer, one.listed], [["agent"], undefined, undefined]);
+
+  // By name: the one device that runs it, named in the result.
+  const typed = succeeded(await client.callTool({ name: "send_keys", arguments: { name: "build", keys: ["typed-once", "Enter"], until: "typed-once" } }));
+  assert.deepEqual([typed.peer, typed.matched], ["first", true]);
+  assert.match(text(await client.callTool({ name: "send_keys", arguments: { name: "build", keys: ["x"] } })), /^\[Using build on first\.\]\nSent 1 item to build on first\.$/);
+  const read = succeeded(await client.callTool({ name: "read_screen", arguments: { name: "build" } }));
+  assert.equal(read.peer, "first");
+  assert.match(read.screen.text, /typed-once/);
+  // The same name on two devices: neither is used, and the error says how to name each.
+  for (const tool of ["read_screen", "send_keys"]) {
+    const both = await client.callTool({ name: tool, arguments: { name: "agent", ...tool === "send_keys" ? { keys: ["both"] } : {} } });
+    assert.equal(both.isError, true);
+    assert.equal(text(both), `2 devices have a session named agent. Name the one you mean:\n  ${tool} with peer "first"\n  ${tool} with peer "second"`);
+  }
+  const none = await client.callTool({ name: "read_screen", arguments: { name: "nope" } });
+  assert.equal(none.isError, true);
+  assert.equal(text(none), "No peer has a session named nope; asked first, second. list_sessions without peer lists every peer's sessions.");
+
+  // phone lets studio control its sessions but not list them, and nas, paired, never links: either may run build.
+  await linked("phone", "sessions:control,sessions:view");
+  const nas = await devices.device("nas");
+  await devices.pair(studio, nas, { hostGrants: "none", guestGrants: "all" });
+  const refused = await client.callTool({ name: "send_keys", arguments: { name: "build", keys: ["must-not-arrive"] } });
+  assert.equal(refused.isError, true);
+  assert.equal(text(refused), "first has a session named build; phone may have one too, as it does not let this device list its sessions; " +
+    "nas may have one too, as it could not be listed. Name the one you mean:\n  send_keys with peer \"first\"\n  send_keys with peer \"phone\"\n  send_keys with peer \"nas\"");
+  const after = succeeded(await client.callTool({ name: "read_screen", arguments: { name: "build", peer: "first" } }));
+  assert.doesNotMatch(after.screen.text, /must-not-arrive/);
+  // Reading uses the one listed, and says which others may have one.
+  const looked = await client.callTool({ name: "read_screen", arguments: { name: "build" } });
+  assert.equal(structured(looked).peer, "first");
+  assert.match(text(looked), /^\[Using build on first; nas could not be listed \(list_sessions says why\); phone may have one too, as it does not let this device list its sessions\.\]\n/);
+  const listed = succeeded(await client.callTool({ name: "list_sessions", arguments: {} }));
+  assert.deepEqual(listed.listed, ["first", "second"]);
+  assert.equal(listed.notes.length, 2);
+  assert.match(listed.notes.find((note: string) => note.startsWith("phone"))!, /^phone: not listed: phone does not let this device list its sessions \(sessions:list\); cns doctor phone/);
+  assert.match(listed.notes.find((note: string) => note.startsWith("nas"))!, /^nas: unreachable: not linked to this device's daemon now\. cns doctor nas shows how this device reaches it/);
+});
+
 /** The control surface of a daemon started by a cns from before the file tools: it lists a peer but offers no files. */
 class OlderControlApi extends RpcTarget {
   peers() { return [{ id: "p1", info: new ShellApi().info() }]; }
