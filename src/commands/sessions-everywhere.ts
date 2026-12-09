@@ -71,13 +71,16 @@ export async function onDeviceOfSession(command: SessionCommand): Promise<PeerCo
  */
 export function withDevice({ role, name, argv }: Pick<SessionCommand, "role" | "name" | "argv">, device: string, shell: "bash" | "pwsh" = process.platform === "win32" ? "pwsh" : "bash"): string {
   // The command's name, which no option before it takes as its value: only -f, --token-file does.
-  const at = argv.findIndex((word, index) => word === role && argv[index - 1] !== "-f" && argv[index - 1] !== "--token-file");
+  const at = argv.findIndex((word, index) => word === role && !takesTokenFile(argv[index - 1]));
   const end = argv.includes("--") ? argv.indexOf("--") : argv.length;
   const rest = argv.slice(at + 1).filter((word, index, words) => role !== "keys" || at + 1 + index >= end
     || !(/^(--to|-t)(=|$)/.test(word) || words[index - 1] === "--to" || words[index - 1] === "-t"));
   const words = [...argv.slice(0, at + 1), device, ...role === "keys" ? [name!] : [], ...rest];
   return `cns ${words.map((word) => pasteWord(word, shell)).join(" ")}`;
 }
+
+/** Whether the next word is the token file's: after --token-file, or -f alone or last of several short options, as in -rf. */
+export const takesTokenFile = (word: string | undefined) => word === "--token-file" || /^-[A-Za-z]*f$/.test(word ?? "");
 
 /** Control characters, and format and line or paragraph separators, such as U+202E, which turns the text after it around. */
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}]/u;

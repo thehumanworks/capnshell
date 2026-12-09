@@ -84,9 +84,14 @@ test("cp --find and open --find copy or open the one file named like NAME, list 
 
   if (linux) {
     // open --find opens the one file named like NAME, as cns open DEVICE:PATH does; and that is as before.
+    // A file beside it of a type cns open does not open is left out, and named.
+    await file(studio!.dir, "Documents/Report 2026.sh", "2026-11-02T10:00:00Z", "#!/bin/sh\n");
     const opening = await cns("open", "--find", "Report 2026");
     assert.equal(opening.code, 0, opening.output);
-    assert.equal(opening.stderr, `cns: opening 'studio:${pdf}'\n`);
+    assert.equal(opening.stderr, `cns: left out 1 file named like Report 2026 that cns open does not open, as it may run as a program: Report 2026.sh.\ncns: opening 'studio:${pdf}'\n`);
+    const script = await cns("open", "--find", "2026.sh");
+    assert.deepEqual([script.code, script.stdout], [1, ""], script.output);
+    assert.equal(script.stderr, "cns: left out 1 file named like 2026.sh that cns open does not open, as it may run as a program: Report 2026.sh.\ncns: To copy one here and open it yourself: cns cp --find 2026.sh .\n");
     const [folder] = (await readdir(tmp)).filter((name) => name.startsWith(FOLDER_PREFIX));
     const copy = path.join(tmp, folder!, "Report 2026.pdf");
     assert.equal(opening.stdout, `Copied studio:${pdf} to ${copy}; the first cns open a day from now removes it.\n`);
@@ -98,7 +103,7 @@ test("cp --find and open --find copy or open the one file named like NAME, list 
     const tied = await file(nas!.dir, "share/report-copy.md", "2026-11-01T10:00:00Z", "# copy");
     const both = await cns("open", "-F", "-N", "report");
     assert.equal(both.code, 1, both.output);
-    assert.match(both.stderr, /^cns: 3 files are named like report; the two newest have the same time, so --newest does not choose:\n/);
+    assert.match(both.stderr, /^cns: left out 1 file named like report that cns open does not open, as it may run as a program: Report 2026\.sh\.\ncns: 3 files are named like report; the two newest have the same time, so --newest does not choose:\n/);
     assert.match(both.stderr, new RegExp(`\ncns: Nothing was opened\\. Run the one you mean:\n {2}cns open nas:${escaped(tied)}\n {2}cns open 'studio:`));
   }
 

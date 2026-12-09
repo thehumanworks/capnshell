@@ -11,7 +11,8 @@ import { secureReady } from "../secure.js";
 import { MAX_TIMEOUT_MS } from "../shell.js";
 import { printableJson } from "./audit-cli.js";
 import { atOnce, summaryLine } from "./multi-run.js";
-import { pasteWord } from "./sessions-everywhere.js";
+import { opens } from "./open.js";
+import { pasteWord, takesTokenFile } from "./sessions-everywhere.js";
 
 /**
  * `cns find PATTERN [DEVICE...]`: the files whose names match PATTERN on each paired device that
@@ -68,6 +69,9 @@ export function findNotes(searched: readonly Searched[], { pattern, skipped = []
   return notes;
 }
 
+/** A file's name, the last part of its path on any device. */
+const baseName = (file: string) => file.split(/[\\/]/).at(-1)!;
+
 const lines = (each: readonly string[]) => each.length ? each.join("\n") + "\n" : "";
 
 /**
@@ -80,8 +84,7 @@ export function report(searched: readonly Searched[], { pattern, json = false, s
   const listed = json ? shown.map((match) => printableJson({ device: match.device, path: match.path, size: match.size, mtime: new Date(match.mtimeMs).toISOString() }))
     : foundTable(shown, { shell });
   const notes = findNotes(searched, { pattern, skipped, spent, over });
-  const answered = searched.filter((result) => result.state === "found");
-  return { stdout: shown.length ? lines(listed) : "", stderr: lines(notes), code: answered.length === searched.length ? 0 : 1 };
+  return { stdout: shown.length ? lines(listed) : "", stderr: lines(notes), code: searched.every((result) => result.state === "found") ? 0 : 1 };
 }
 
 /**
@@ -144,25 +147,36 @@ export const using = (role: "cp" | "open", match: Match, shell: Shell = thisShel
  * Which file cp --find or open --find uses, from what the search found: the one file named like
  * `pattern`, or with `newest` the newest of several, unless the two newest have the same time.
  * Several are listed numbered, as cns find lists them: at a `terminal` the caller asks which;
- * otherwise none is used, and `again` gives the command for each. When a device was not searched,
- * or not fully, a file found is still used, and stderr names those devices. Nothing found exits 1,
- * with each device that could not be searched and what to run.
+ * otherwise none is used, and `again` gives the command for each. open leaves out the files cns
+ * open would refuse, and says so. When a device that answered was cut short, or one did not
+ * answer, a file found is still used, and stderr names those devices. Nothing found exits 1, with
+ * each device that could not be searched, `skipped` ones too, and what to run.
  */
 export function chooseFile(searched: readonly Searched[], { role, pattern, newest = false, terminal, again, skipped = [], spent = false, shell = thisShell(), words = findFlagWords(pattern, shell) }: {
   role: "cp" | "open"; pattern: string; newest?: boolean; terminal: boolean; again: (match: Match) => string;
   skipped?: readonly string[]; spent?: boolean; shell?: Shell; words?: Narrowing;
 }): FileChoice {
-  const { matches, over } = newestFirst(searched, words);
-  const notes = findNotes(searched, { pattern, skipped, spent, over, words });
+  const { matches: all, over } = newestFirst(searched, words);
+  // cns open refuses a type that may run as a program: such a file is never one to choose.
+  const refused = role === "open" ? all.filter((match) => !opens(baseName(match.path))) : [];
+  const matches = all.filter((match) => !refused.includes(match));
+  // A device that does not let this one use its files is named only when nothing was found.
+  const notes = findNotes(searched, { pattern, skipped: all.length ? [] : skipped, spent, over, words });
+  if (refused.length) {
+    const names = refused.slice(0, 3).map((match) => baseName(match.path));
+    const more = refused.length > names.length ? `, and ${refused.length - names.length} more` : "";
+    notes.push(strictlyPrintable(`cns: left out ${refused.length} ${refused.length === 1 ? "file" : "files"} named like ${pattern} that cns open does not open, as ${refused.length === 1 ? "it" : "they"} may run as a program: ${names.join(", ")}${more}.`));
+  }
   if (!matches.length) {
-    if (!searched.some((result) => result.state === "found")) notes.push(strictlyPrintable(`cns: no file named like ${pattern} was found: no device could be searched.`));
+    if (refused.length) notes.push(`cns: To copy one here and open it yourself: cns cp --find ${pasteWord(pattern, shell)} .`);
+    else if (!searched.some((result) => result.state === "found")) notes.push(strictlyPrintable(`cns: no file named like ${pattern} was found: no device could be searched.`));
     return { stderr: lines(notes), code: 1 };
   }
   const count = `${matches.length}${over ? "+" : ""}`;
   const tie = matches.length > 1 && matches[0]!.mtimeMs === matches[1]!.mtimeMs;
   if (matches.length === 1 || (newest && !tie)) {
     // A device not searched, or not fully, may have another such file; this one is only read here, so a note does.
-    const partly = [...searched.filter((result) => result.state !== "found" || result.cut).map((result) => result.device), ...skipped];
+    const partly = searched.filter((result) => result.state !== "found" || result.cut).map((result) => result.device);
     if (partly.length) notes.push(`cns: ${partly.join(", ")} ${partly.length === 1 ? "was" : "were"} not fully searched, so another file named like this may be there.`);
     else if (spent) notes.push("cns: not every name was checked, so another file named like this may be there.");
     return { match: matches[0]!, stderr: lines([...notes, using(role, matches[0]!, shell, matches.length === 1 ? "" : `the newest of ${count} files that match: `)]), code: 0 };
@@ -190,7 +204,7 @@ export function chosenNumber(answer: string, count: number): number | undefined 
  */
 export function withFile({ role, argv }: { role: "cp" | "open"; argv: readonly string[] }, match: Match, shell: Shell = thisShell()): string {
   // The command's name, which no option before it takes as its value: only -f, --token-file does.
-  const value = (word: string | undefined) => word === "-f" || word === "--token-file";
+  const value = takesTokenFile;
   const at = argv.findIndex((word, index) => word === role && !value(argv[index - 1]));
   const words = argv.slice(0, at + 1);
   let delimited = false;
@@ -213,16 +227,16 @@ export function withFile({ role, argv }: { role: "cp" | "open"; argv: readonly s
   return `cns ${words.map((word) => pasteWord(word, shell)).join(" ")}`;
 }
 
-/** Ask at this terminal which of `count` files to use: its index, or undefined when the answer cancels. */
-async function askNumber(count: number): Promise<number | undefined> {
+/** Ask at this terminal which of `count` files to use: its index; undefined when the answer cancels, and "interrupted" for Ctrl-C. */
+async function askNumber(count: number): Promise<number | undefined | "interrupted"> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
   try {
-    const answer = await new Promise<string | undefined>((resolve) => {
+    const answer = await new Promise<string | undefined | "interrupted">((resolve) => {
       rl.once("close", () => resolve(undefined));
-      rl.once("SIGINT", () => rl.close());
+      rl.once("SIGINT", () => { resolve("interrupted"); rl.close(); });
       rl.question(`Which one? 1-${count}, or Enter to cancel: `, resolve);
     });
-    return answer === undefined ? undefined : chosenNumber(answer, count);
+    return answer === undefined || answer === "interrupted" ? answer : chosenNumber(answer, count);
   } finally { rl.close(); }
 }
 
@@ -241,9 +255,10 @@ export async function onDeviceOfFile(command: SessionCommand & { role: "cp" | "o
   let match = choice.match;
   if (!match && choice.ask) {
     const at = await askNumber(choice.ask.length);
-    if (at === undefined) {
-      process.stderr.write(`cns: cancelled; ${command.role === "cp" ? "nothing was copied" : "nothing was opened"}.\n`);
-      return 1;
+    if (at === undefined || at === "interrupted") {
+      process.stderr.write(`${at ? "\n" : ""}cns: cancelled; ${command.role === "cp" ? "nothing was copied" : "nothing was opened"}.\n`);
+      // Ctrl-C exits 130, as it does from the copy.
+      return at ? 130 : 1;
     }
     match = choice.ask[at]!;
     process.stderr.write(`${using(command.role, match)}\n`);
