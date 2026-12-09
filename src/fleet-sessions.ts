@@ -126,24 +126,19 @@ const CLI_WORDS: PickWords = {
  * `hidden` are the devices not asked, as they do not let this one list sessions, that let it do what
  * the command does: each may have one too. A command that `writes` (keys, kill) is then an error as
  * for several; another uses the one listed. The note says which was chosen when it or another has
- * ended, or a device could not be listed or asked. With `strict`, as for cns mcp, a device that was
- * asked and refused or did not answer may run one too: a command that writes is then an error as for
- * `hidden`. `words` say what to run, cns commands by default.
+ * ended, or a device could not be listed or asked. A device in `hidden` that refused when asked, as
+ * one whose grants are not known here, is said once, as hidden. `words` say what to run, cns
+ * commands by default.
  */
 export function pickDevice(results: readonly DeviceSessions[], name: string, again: (device: string) => string,
-  { hidden = [], writes = false, strict = false, words = CLI_WORDS }: { hidden?: readonly string[]; writes?: boolean; strict?: boolean; words?: PickWords } = {}): { device: string; note?: string } {
+  { hidden = [], writes = false, words = CLI_WORDS }: { hidden?: readonly string[]; writes?: boolean; words?: PickWords } = {}): { device: string; note?: string } {
   const found = results.flatMap((result) => result.state !== "listed" ? [] : result.sessions.filter((session) => session.name === name).map((session) => ({ device: result.device, session })));
   const running = found.filter(({ session }) => session.running);
   const chosen = running.length ? running : found;
-  const silent = results.filter((result) => result.state === "refused" || result.state === "unreachable").map((result) => result.device);
-  const blocking = writes && strict ? silent : [];
-  const maybe = [
-    ...hidden.map((device) => `${device} may have one too, as it does not let this device list its sessions`),
-    ...blocking.map((device) => `${device} may have one too, as it could not be listed`),
-  ];
-  if (chosen.length > 1 || (chosen.length === 1 && writes && (hidden.length || blocking.length))) {
+  const maybe = hidden.map((device) => `${device} may have one too, as it does not let this device list its sessions`);
+  if (chosen.length > 1 || (chosen.length === 1 && writes && hidden.length)) {
     const head = chosen.length > 1 ? `${chosen.length} devices have a session named ${name}` : `${chosen[0]!.device} has a session named ${name}`;
-    throw new Error([[head, ...maybe].join("; ") + ". Name the one you mean:", ...[...chosen.map(({ device }) => device), ...hidden, ...blocking].map((device) => `  ${again(device)}`)].join("\n"));
+    throw new Error([[head, ...maybe].join("; ") + ". Name the one you mean:", ...[...chosen.map(({ device }) => device), ...hidden].map((device) => `  ${again(device)}`)].join("\n"));
   }
   if (!chosen.length) {
     if (!results.length) throw new Error("No paired devices. Run cns pair to pair with another device.");
@@ -155,6 +150,7 @@ export function pickDevice(results: readonly DeviceSessions[], name: string, aga
   }
   const [{ device, session }] = chosen as [typeof found[number]];
   const ended = found.filter((match) => match.device !== device).map((match) => match.device);
+  const silent = results.filter((result) => (result.state === "refused" || result.state === "unreachable") && !hidden.includes(result.device)).map((result) => result.device);
   const said = [
     session.running ? `Using ${name} on ${device}` : `Using ${name} on ${device}, which has ended (${session.exit ? describeExit(session.exit) : "ended"}): no device runs one by that name`,
     ...ended.length ? [`the one on ${ended.join(", ")} has ended`] : [],

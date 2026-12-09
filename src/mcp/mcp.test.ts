@@ -586,14 +586,19 @@ test("through the daemon, list_sessions lists every device's sessions, and send_
   assert.equal(none.isError, true);
   assert.equal(text(none), "No peer has a session named nope; asked first, second. list_sessions without peer lists every peer's sessions.");
 
-  // phone lets studio control its sessions but not list them, and nas, paired, never links: either may run build.
-  await linked("phone", "sessions:control,sessions:view");
+  // nas, paired, never links: as cns keys --to does, the keys go to first, and the result says nas was not asked.
   const nas = await devices.device("nas");
   await devices.pair(studio, nas, { hostGrants: "none", guestGrants: "all" });
+  const noted = await client.callTool({ name: "send_keys", arguments: { name: "build", keys: ["noted"] } });
+  const note = "Using build on first; nas could not be listed (list_sessions says why).";
+  assert.deepEqual([succeeded(noted).peer, succeeded(noted).note], ["first", note]);
+  assert.equal(text(noted), `[${note}]\nSent 1 item to build on first.`);
+  // phone lets studio control its sessions but not list them: it may run build, so nothing is typed.
+  await linked("phone", "sessions:control,sessions:view");
   const refused = await client.callTool({ name: "send_keys", arguments: { name: "build", keys: ["must-not-arrive"] } });
   assert.equal(refused.isError, true);
-  assert.equal(text(refused), "first has a session named build; phone may have one too, as it does not let this device list its sessions; " +
-    "nas may have one too, as it could not be listed. Name the one you mean:\n  send_keys with peer \"first\"\n  send_keys with peer \"phone\"\n  send_keys with peer \"nas\"");
+  assert.equal(text(refused), "first has a session named build; phone may have one too, as it does not let this device list its sessions. " +
+    "Name the one you mean:\n  send_keys with peer \"first\"\n  send_keys with peer \"phone\"");
   const after = succeeded(await client.callTool({ name: "read_screen", arguments: { name: "build", peer: "first" } }));
   assert.doesNotMatch(after.screen.text, /must-not-arrive/);
   // Reading uses the one listed, and says which others may have one.

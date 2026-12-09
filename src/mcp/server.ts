@@ -33,7 +33,7 @@ const instructions = `cns runs commands and terminal programs on other machines 
 - list_peers shows each peer's operating system and shell. Commands use that shell's syntax: Bash on Linux and macOS, Windows PowerShell on Windows.
 - run_command starts a fresh non-interactive shell for every call and returns when the command finishes. cd and variables do not persist; pass cwd instead. Stdin is closed. To run the same command on several peers, such as to check each one, pass peers, their names or "all", in one call rather than one call for each.
 - For interactive programs, REPLs, TUIs, servers and watchers, use a named session: start_session, then send_keys and read_screen, then kill_session. Sessions keep running between calls until killed, and other clients of the same peer can see them. A session whose program has ended keeps its final screen for an hour, then the peer removes it.
-- To see what runs where, call list_sessions without peer: it lists every peer's sessions at once, each with its peer. send_keys and read_screen find the peer that runs a session by its name; pass peer when the result says several might.
+- To see what runs where, call list_sessions without peer: it lists every peer's sessions at once, each with its peer. send_keys and read_screen find the peer that runs a session by its name; pass peer when the result says several might, and read their note, which names each peer that did not answer.
 - To wait for a program, pass until to read_screen or send_keys rather than sleeping.
 - For files on a peer, use read_file, write_file, list_directory and glob rather than cat, echo or ls through run_command. Paths are in the peer's own syntax; relative ones start from the default working directory.
 - To find a file by name when you do not know which peer or folder holds it, use find_files: it searches every peer at once and lists the matches newest first.
@@ -145,6 +145,7 @@ const startInput = z.strictObject({
   waitMs,
 });
 const pickedPeer = "Without peer, when several are connected: the peer whose session by this name was used.";
+const pickedNote = "Without peer, when several are connected: which peer was used, and each peer that may have a session by this name too, as it did not answer or does not let this server list its sessions: the name was not checked there.";
 /** peer for send_keys and read_screen, which find the session's peer when it is left out. */
 const sessionPeerArgument = z.string().min(1).max(64).optional()
   .describe("The peer's name from list_peers. May be omitted: when several are connected, the one peer that runs a session by this name is used, and the result names it.");
@@ -163,6 +164,7 @@ const keysOutput = z.object({
   matched: viewSchema.matched,
   screen: screenSchema.optional(),
   peer: z.string().optional().describe(pickedPeer),
+  note: z.string().optional().describe(pickedNote),
 });
 const screenInput = z.strictObject({
   name,
@@ -799,7 +801,7 @@ const printableLines = (text: string) => text.split("\n").map(strictlyPrintable)
 /**
  * The peer send_keys or read_screen uses: `peer`, else the only one connected, else the one device
  * that runs the session `name`, found as cns keys --to NAME and cns screen NAME find it (pickDevice).
- * send_keys writes, so it uses none while a device that may run one too hides its list, refused or did not answer.
+ * send_keys writes, so it uses none while a device that may run one too hides its list; one that did not answer adds a note.
  */
 async function sessionPeer(link: Link, target: McpTarget, tool: "send_keys" | "read_screen", args: { name: string; peer?: string }, signal: AbortSignal): Promise<{ peerId: string; device?: string; note?: string }> {
   if (args.peer !== undefined) return { peerId: await link.peer(args.peer) };
@@ -808,10 +810,14 @@ async function sessionPeer(link: Link, target: McpTarget, tool: "send_keys" | "r
   const { peers, results } = await sessionsEverywhere(link, target, signal);
   const writes = tool === "send_keys";
   const needs = writes ? "sessions:control" : "sessions:view";
-  const hidden = results.flatMap((result) => result.state === "not-granted" && peers.find((peer) => peer.name === result.device)?.grants?.includes(needs) ? [result.device] : []);
+  // As onDeviceOfSession: one not asked that lets this device do what the call does; and one whose grants are not known here, as the gateway's, that refused to list.
+  const hidden = results.flatMap((result) => {
+    const grants = peers.find((peer) => peer.name === result.device)?.grants;
+    return (result.state === "not-granted" && grants?.includes(needs)) || (result.state === "refused" && !grants) ? [result.device] : [];
+  });
   let picked: { device: string; note?: string };
   try {
-    picked = pickDevice(results, args.name, (device) => `${tool} with peer "${device}"`, { hidden, writes, strict: true, words: {
+    picked = pickDevice(results, args.name, (device) => `${tool} with peer "${device}"`, { hidden, writes, words: {
       none: (name, listed) => `No peer has a session named ${name}; ${listed.length ? `asked ${listed.join(", ")}` : "none answered"}. list_sessions without peer lists every peer's sessions.`,
       listOne: (device) => `list_sessions with peer "${device}"`,
       listAll: "list_sessions",
@@ -1074,7 +1080,8 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
       "prefixes such as C-c, M-x or C-Left. Items that are not key names are typed as they are, so [\"git status\", \"Enter\"] " +
       "runs a command in a shell. Pass until to wait for the result and return the screen; choose text that appears only " +
       "once the keys have taken effect. Without peer, when several are connected, the keys go to the one peer that runs a session by this name, which the result names; " +
-      "it sends nothing, and says which peers to pass, when several do, or while one that may have one too refused to list its sessions or did not answer.",
+      "it sends nothing, and says which peers to pass, when several do, or while one that may have one too does not let this server list its sessions. " +
+      "note names each peer that did not answer, where the name was not checked.",
     inputSchema: keysInput,
     outputSchema: keysOutput,
     annotations: destructive,
@@ -1083,7 +1090,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     return await withSession(link, peerId, args.name, async (session) => {
       await session.keys(args.keys, { literal: args.literal });
       const sent = `${note ? `[${note}]\n` : ""}Sent ${args.keys.length} item${args.keys.length === 1 ? "" : "s"} to ${args.name}${device ? ` on ${device}` : ""}.`;
-      const on = device ? { peer: device } : {};
+      const on = device ? { peer: device, note } : {};
       if (args.until === undefined) return { text: sent, structured: { sent: args.keys.length, ...on } };
       const view = await look(session, args);
       return { text: `${sent}\n${describeView(args.name, view, args)}`, structured: { sent: args.keys.length, ...view, ...on } };
@@ -1094,14 +1101,15 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     title: "Read screen",
     description: "Return a named session's rendered terminal screen, as tmux capture-pane prints it. Pass until to first wait " +
       "for some text to appear, checked after every chunk of output, instead of sleeping. Without peer, when several are connected, " +
-      "it reads the one peer that runs a session by this name, which the result names; when several do, it reads none and says which peers to pass.",
+      "it reads the one peer that runs a session by this name, which the result names; when several do, it reads none and says which peers to pass. " +
+      "note names each peer that may have one too, as it did not answer or does not let this server list its sessions.",
     inputSchema: screenInput,
-    outputSchema: z.object({ ...viewSchema, peer: z.string().optional().describe(pickedPeer) }),
+    outputSchema: z.object({ ...viewSchema, peer: z.string().optional().describe(pickedPeer), note: z.string().optional().describe(pickedNote) }),
     annotations: observing,
   }, async (args, ctx) => invoke(target, ctx, args.until === undefined ? undefined : `Waiting for ${JSON.stringify(args.until)}`, async (link) => {
     const { peerId, device, note } = await sessionPeer(link, target, "read_screen", args, ctx.mcpReq.signal);
     const view = await withSession(link, peerId, args.name, (session) => look(session, args));
-    return { text: `${note ? `[${note}]\n` : ""}${describeView(args.name, view, args)}`, structured: { ...view, ...device ? { peer: device } : {} } };
+    return { text: `${note ? `[${note}]\n` : ""}${describeView(args.name, view, args)}`, structured: { ...view, ...device ? { peer: device, note } : {} } };
   }));
 
   server.registerTool("list_sessions", {
