@@ -1020,8 +1020,42 @@ test("a name a Windows destination cannot store as given is refused before anyth
   assert.deepEqual([...written.keys()], ["C:\\in\\tree\\ok.txt"]);
   assert.deepEqual(skipped, [...UNSTORABLE].sort().map((name) => `nas:/srv/tree/${name}: a name Windows cannot store as given (${UNSTORABLE_WHY})`));
   // With a name of its own, such a file is copied.
-  await copy(from, "/srv/tree/nul", pc, "C:\\in\\nul.bin");
-  assert.deepEqual(written.get("C:\\in\\nul.bin"), bytes);
+  await copy(from, "/srv/tree/nul", pc, "C:\\in\\null.bin");
+  assert.deepEqual(written.get("C:\\in\\null.bin"), bytes);
+});
+
+test("a name typed for the copy itself that a Windows destination cannot store as given is refused before anything is written", async () => {
+  const bytes = new TextEncoder().encode("hi");
+  const nas = new Map([["/srv/a.txt", bytes], ["/srv/site/index.html", bytes]]);
+  const from = heldSide(path.posix, nas, new Set(["/srv", "/srv/site"]));
+  const written = new Map<string, Uint8Array>();
+  const folders = new Set(["C:\\in"]);
+  const pc = heldSide(path.win32, written, folders);
+  const word = (text: string) => pasteWord(text, process.platform === "win32" ? "pwsh" : "bash");
+  for (const name of ["nul", "aux.txt", "x."]) {
+    await assert.rejects(copy(from, "/srv/a.txt", pc, `C:\\in\\${name}`), {
+      message: `${name} is a name Windows cannot store as given on pc (${UNSTORABLE_WHY}); give the copy another name: cns cp ${word("nas:/srv/a.txt")} ${word("pc:C:\\in\\NEWNAME")}`,
+    }, name);
+    await assert.rejects(copy(from, "/srv/a.txt", pc, `C:\\in\\${name}`, { noTargetDirectory: true }),
+      { message: `${name} is a name Windows cannot store as given on pc (${UNSTORABLE_WHY}); give the copy another name: cns cp -T ${word("nas:/srv/a.txt")} ${word("pc:C:\\in\\NEWNAME")}` }, name);
+    await assert.rejects(copy(from, "/srv/site", pc, `C:\\in\\${name}`, { recursive: true, noTargetDirectory: true }),
+      { message: new RegExp(`^${name.replace(".", "\\.")} is a name Windows cannot store as given on pc .+; give the copy another name: cns cp -r -T `) }, name);
+  }
+  assert.equal(written.size, 0);
+  assert.deepEqual([...folders], ["C:\\in"]);
+  // Ordinary typed names are written as before, with and without -T.
+  await copy(from, "/srv/a.txt", pc, "C:\\in\\console.log");
+  await copy(from, "/srv/a.txt", pc, "C:\\in\\aux notes.txt", { noTargetDirectory: true });
+  await copy(from, "/srv/site", pc, "C:\\in\\www", { recursive: true, noTargetDirectory: true });
+  assert.deepEqual([...written.keys()].sort(), ["C:\\in\\aux notes.txt", "C:\\in\\console.log", "C:\\in\\www\\index.html"]);
+  // On Linux or macOS every one of those names is written as typed.
+  const linux = new Map<string, Uint8Array>();
+  const to = heldSide(path.posix, linux, new Set(["/in", "/T"]));
+  for (const name of ["nul", "aux.txt", "x."]) {
+    await copy(from, "/srv/a.txt", to, `/in/${name}`);
+    await copy(from, "/srv/a.txt", to, `/T/${name}`, { noTargetDirectory: true });
+  }
+  assert.deepEqual([...linux.keys()].sort(), ["/T/aux.txt", "/T/nul", "/T/x.", "/in/aux.txt", "/in/nul", "/in/x."]);
 });
 
 test("names Windows stores are copied to it, and every name to Linux or macOS and from Windows as before", async () => {
@@ -1054,26 +1088,31 @@ test("on Windows: what Windows does with such names, and cns cp refusing them", 
   skip: process.platform !== "win32" && "Windows only: it shows what Windows does with device names and names ending in a dot or a space",
   timeout: 60_000,
 }, async () => {
-  // Only nul and aux.txt among device names: con, prn, com and lpt names may wait on a device.
-  const names = ["nul", "aux.txt", "dot.", "space "];
-  const probe = mkdtempSync(path.join(os.tmpdir(), "cns-windows-names-"));
-  try {
-    for (const name of names) {
-      try {
-        writeFileSync(path.join(probe, name), "bytes");
-        console.log(`[windows-names] wrote ${JSON.stringify(name)}`);
-      } catch (error) {
-        console.log(`[windows-names] writing ${JSON.stringify(name)} failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
+  // What Windows does with each name, printed only: no call here may fail the test. Of device names
+  // only nul is written, alone and as "nul .txt": aux, con, prn, com and lpt may wait on a device.
+  const probed = ["nul", "nul .txt", "dot.", "space "];
+  const tried = <T>(what: string, run: () => T): T | undefined => {
+    try { return run(); } catch (error) {
+      const failure = error as NodeJS.ErrnoException | undefined;
+      console.log(`[windows-names] ${what} failed: ${failure?.code ?? "?"} ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
     }
-    const held = readdirSync(probe);
-    for (const entry of held) console.log(`[windows-names] the folder holds ${JSON.stringify(entry)} (${statSync(path.join(probe, entry)).size} bytes)`);
-    console.log(`[windows-names] the folder holds ${held.length} entries after writing ${names.length} names`);
-  } finally {
-    try { rmSync(probe, { recursive: true, force: true }); }
-    catch (error) { console.log(`[windows-names] removing ${probe} failed: ${error instanceof Error ? error.message : String(error)}`); }
+  };
+  const probe = tried("making a temporary folder", () => mkdtempSync(path.join(os.tmpdir(), "cns-windows-names-")));
+  if (probe !== undefined) {
+    for (const name of probed) {
+      if (tried(`writing ${JSON.stringify(name)}`, () => { writeFileSync(path.join(probe, name), "bytes"); return true; })) console.log(`[windows-names] wrote ${JSON.stringify(name)}`);
+    }
+    const held = tried("reading the folder", () => readdirSync(probe)) ?? [];
+    for (const entry of held) {
+      const found = tried(`stat of ${JSON.stringify(entry)}`, () => statSync(path.join(probe, entry)));
+      console.log(`[windows-names] the folder holds ${JSON.stringify(entry)}${found ? ` (${found.size} bytes)` : ""}`);
+    }
+    console.log(`[windows-names] the folder holds ${held.length} entries after writing ${probed.length} names`);
+    tried(`removing ${probe}`, () => rmSync(probe, { recursive: true, force: true }));
   }
   // cns cp from a Linux device to this device refuses each, on its own and in a directory, and writes nothing for it.
+  const names = ["nul", "aux.txt", "dot.", "space "];
   const bytes = new TextEncoder().encode("bytes");
   const from = heldSide(path.posix, new Map(names.map((name) => [`/srv/tree/${name}`, bytes])), new Set(["/srv", "/srv/tree"]));
   const here = await folder();
