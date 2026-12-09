@@ -7,6 +7,7 @@ import { latestRelease } from "../releases.js";
 import type { RunResult } from "../shell.js";
 import { plain } from "../terminal.js";
 import { CNS_VERSION, compareVersions, describeVersion, reportedVersion } from "../version.js";
+import { shellWord } from "../paste.js";
 import { connectDevice, type DeviceConnection } from "./connect-device.js";
 
 /**
@@ -81,13 +82,6 @@ export function miseToolsHolding(listing: Listing, executable: string, platform:
 }
 
 type Shell = "Bash" | "PowerShell";
-
-/** One word for the device's shell, in single quotes, inside which Bash and PowerShell read nothing. */
-export function shellWord(word: string, shell: Shell): string {
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(word)) throw new Error(`${printable(word)} holds control characters, which cannot go on a command line.`);
-  // PowerShell also ends a string at the typographic single quotes; doubling escapes each.
-  return shell === "Bash" ? `'${word.replaceAll("'", "'\\''")}'` : `'${word.replace(/['‘-‛]/g, "$&$&")}'`;
-}
 
 /**
  * The command line that runs `program` on the device and exits with its status. PowerShell would

@@ -14,6 +14,8 @@ import {
   hashFile, makeDirectory, openRegular, readDirectory, readFileChunk, renameFile, replaceFile, retriesRenames, statPath, writeFileAt, type RenameOptions, type WriteAtOptions,
 } from "./files.js";
 import { FEATURES } from "./shell.js";
+import { chooseFile } from "./commands/find.js";
+import { pasteWord } from "./paste.js";
 
 const posix = process.platform !== "win32";
 const MiB = 1024 * 1024;
@@ -905,6 +907,61 @@ test("a directory listing's name that is not one entry's is skipped, so nothing 
   assert.deepEqual(await readdir(here), ["copy"]);
   assert.deepEqual(await readdir(path.join(here, "copy")), ["ok.txt"]);
   assert.deepEqual(skipped, [`studio:${path.join(home, "tree")}${path.sep}..: not the name of one entry`, `studio:${path.join(home, "tree")}${path.sep}../escape: not the name of one entry`]);
+});
+
+test("a source whose own name is .. or a path here is refused into a folder; a root or a path ending in . still fills the folder", { skip: !posix }, async () => {
+  const here = await folder();
+  const home = await folder();
+  // Names a Linux device may hold that Windows reads as a path, or as a file's stream.
+  const traversal = "report\\..\\..\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\report.bat";
+  for (const name of [traversal, "report:evil"]) await writeFile(path.join(home, name), "echo hi");
+  await mkdir(path.join(home, "tree"));
+  const device = studio(home);
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  // This device with Windows' path rules, as on Windows.
+  const windows: Side = { ...localSide(), paths: path.win32 };
+  const word = (text: string) => pasteWord(text, "bash");
+  // Where a copy into `here` would go, found before anything is copied.
+  const stop = new Error("stop");
+  const targetOf = async (value: string, to: Side, into = here) => {
+    let target = "";
+    await assert.rejects(copy(from, value, to, into, { recursive: true, into: (at) => { target = at; throw stop; } }), stop, value);
+    return target;
+  };
+  try {
+    for (const name of [traversal, "report:evil"]) {
+      const source = path.join(home, name);
+      await assert.rejects(copy(from, source, windows, here), {
+        message: `${name} is not one file's name here; give the copy a name: cns cp ${word(`studio:${source}`)} ${word(path.win32.join(here, "NEWNAME"))}`,
+      }, name);
+    }
+    // .. names no file: -T copies what it holds into the folder, or the copy is given a name.
+    await assert.rejects(copy(from, `${home}/tree/..`, localSide(), here, { recursive: true }), {
+      message: `studio:${home}/tree/.. ends in .., which is no file's name. To copy what it holds into ${here}: cns cp -r -T ${word(`studio:${home}/tree/..`)} ${word(here)}; or give the copy a name: cns cp -r ${word(`studio:${home}/tree/..`)} ${word(path.join(here, "NEWNAME"))}`,
+    });
+    assert.deepEqual(await readdir(here), []);
+    // The one file cns cp --find report finds is copied as cns cp DEVICE:PATH DEST would be: refused here too, and nothing written.
+    const found = chooseFile([{ device: "studio", state: "found", matches: [{ device: "studio", path: path.join(home, traversal), size: 7, mtimeMs: 0 }], cut: false }],
+      { role: "cp", pattern: "report", terminal: false, again: () => "", shell: "bash" });
+    assert.ok(found.match);
+    await assert.rejects(copy(from, found.match.path, windows, here), { message: /^report\\\.\.\\\.\.\\AppData.+ is not one file's name here; give the copy a name: / });
+    assert.deepEqual(await readdir(here), []);
+    // A root, and a path ending in ., fill the folder itself, as cp -r src/. dst/ does, under either side's rules.
+    for (const [rules, join] of [[localSide(), path.posix.join], [windows, path.win32.join]] as const) {
+      assert.equal(await targetOf("/", rules), join(here, ""));
+      assert.equal(await targetOf(`${home}/tree/.`, rules), join(here, "."));
+      assert.equal(await targetOf(`${home}/tree`, rules), join(here, "tree"));
+    }
+    // Relative paths start at the home and are made whole first: each takes the name it ends in.
+    const parent = path.basename(path.dirname(home));
+    for (const [value, name] of [["tree/.", "tree"], ["tree/", "tree"], [".", path.basename(home)], ["..", parent], ["~", path.basename(home)]]) {
+      assert.equal(await targetOf(value!, localSide()), path.join(here, name!), value);
+    }
+    // With a name of its own, or -T, such a file is copied.
+    await copy(from, path.join(home, traversal), localSide(), path.join(here, "report.bat"));
+    await copy(from, path.join(home, "report:evil"), localSide(), path.join(here, "evil.txt"), { noTargetDirectory: true });
+    assert.deepEqual((await readdir(here)).sort(), ["evil.txt", "report.bat"]);
+  } finally { from.close(); }
 });
 
 test("with noTargetDirectory (cns cp -T) a directory fills one of another name, never nesting, and a file never replaces a directory", { skip: !posix }, async () => {

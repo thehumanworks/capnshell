@@ -54,6 +54,7 @@ laptop $ cns shell studio
 | `cp SOURCE DEST` | Copy one file to or from a paired device, with the remote side written `DEVICE:PATH`. |
 | `open DEVICE:PATH` | Open a file on a paired device with this device's default app, from a private copy here (see [Opening a file](#opening-a-file)). |
 | `find PATTERN [DEVICE...]` | Find files by name on every paired device that grants files, at once, listed as `DEVICE:PATH` newest first (see [Finding a file](#finding-a-file)). |
+| `cp --find NAME DEST`, `open --find NAME` | Find the file by name as `cns find` does, then copy it here or open it; several are listed, to choose one (see [Getting a file by its name](#getting-a-file-by-its-name)). |
 | `mount DEVICE:PATH [--local PORT]` | Use a folder on a paired device as a drive here, in Finder, Explorer or a Linux file manager: a WebDAV server on 127.0.0.1, behind a password made for each mount (see [A folder as a drive](#a-folder-as-a-drive)). |
 | `forward DEVICE PORT [--local LOCALPORT] [--keep]` | Reach a port on localhost on a paired device, such as a database or a dev server: listen on 127.0.0.1 here and carry each connection there (see [Forwarding ports](#forwarding-ports)). `--keep` hands it to this device's daemon, which keeps it without a terminal, across restarts; `--list` and `--stop DEVICE PORT` show and end those. |
 | `proxy DEVICE [--local PORT]` | Reach hosts on a paired device's home network, such as a NAS or a router's page: a SOCKS5 proxy on 127.0.0.1 here whose connections leave from there (see [A device's local networks](#a-devices-local-networks)). |
@@ -526,7 +527,7 @@ cns cp -r studio:~/photos nas:~/backup/     # from one paired device to another
 cns cp -r -T ./site studio:/srv/www         # into www itself, never www/site
 ```
 
-A remote path that is relative or starts with `~/` is resolved against the remote user's home. A destination that is an existing directory, or ends with `/`, receives the source under its own name; otherwise the source is copied to that name, as `scp` does. With `-T` (`--no-target-directory`), as in GNU `cp`, the destination is the copy itself and never a directory to copy into: `cns cp -r -T ./site studio:/srv/www` fills `www` whether or not it exists, so a copy under a new name can run again without landing in `www/site`, and a file is never copied over a directory. An existing destination keeps its permission bits; a new one gets the source's, less the umask. `cp` needs only the `files` grant on each paired device it uses. A peer running an older `cns` accepts files of up to 4 MiB.
+A remote path that is relative or starts with `~/` is resolved against the remote user's home. A destination that is an existing directory, or ends with `/`, receives the source under its own name; otherwise the source is copied to that name, as `scp` does. A source that is a root, or a path ending in `/.`, has no name of its own, so its entries go into that directory, as `cp -r src/. dst/` does; a source path ending in `..`, or a name that would be a path or a stream on the destination, such as a Linux file named `a\..\x.bat` or `a:b` copied to Windows, is refused with the `cns cp` that copies it under a name of its own. With `-T` (`--no-target-directory`), as in GNU `cp`, the destination is the copy itself and never a directory to copy into: `cns cp -r -T ./site studio:/srv/www` fills `www` whether or not it exists, so a copy under a new name can run again without landing in `www/site`, and a file is never copied over a directory. An existing destination keeps its permission bits; a new one gets the source's, less the umask. `cp` needs only the `files` grant on each paired device it uses. A peer running an older `cns` accepts files of up to 4 MiB.
 
 Without `-r`, a directory is refused. With it, directories are created as needed and their files are copied a few at a time. A link to a file is copied as the file. Links to directories (which could loop), broken links, special files such as sockets, and names from a device's listing that are not one entry's name (such as one with a `/`) are skipped with a note on stderr, and `cp` then exits 1 after copying the rest. A directory of 10,000 entries or more is refused. Copying a file onto itself, or a directory into itself, is refused.
 
@@ -603,6 +604,37 @@ laptop $ cns open studio:/home/me/Documents/Report\ 2026.pdf
 - **Where.** The device's home, or the folder `--in PATH` names there (a relative path starts at the home, as in `--in Documents`), and every folder below it but hidden ones, such as `.git` and `.cache`, and `node_modules`. In a home, a Mac's `Library`, which holds other apps' containers, caches, mail and the folders cloud drives sync, and a Windows `AppData` are left out too. `--in` can name any of them, such as `--in Library/CloudStorage`. Only files are listed. Links are neither entered nor listed, so nothing outside the folder is reached through one.
 - **Limits.** Each device has 10 seconds to answer (`--timeout MS` changes it). One that does not, cannot be reached or refuses gets a line on stderr with what to run, as with `cns run` on several devices: `cns doctor DEVICE`, the `cns peer grant` to run there, a folder that is there for `--in`, `cns upgrade DEVICE` for a cns too old to search, or a smaller folder with `--in`; a device paired here that does not grant `files` is named as not searched. A device stops searching when cns gives up on it and closes the link (through the daemon's link to a device that grants `files` but not `shell`, it searches on until it is done), and any search ends once it has looked at a million entries, which a whole disk might hold; that is said, with `--in` to search less. At most 200 files are taken from a device, the first it finds, and 1000 are listed, the newest; stderr says when there were more. A path over 4096 characters is skipped, and counted on stderr. Checking the names found against PATTERN takes at most a set number of steps in all, well under a second; a PATTERN with many `*` inside `{...}` can take them before every name is checked, and stderr says so.
 - **Output.** Paths are the device's own, with each character shown as itself (control and format characters as `?`), and quoted for this device's shell, bash or PowerShell on Windows, only where a character needs it, so a line's `DEVICE:PATH` can be pasted after `cns cp` or `cns open`. `--json` prints one `{ device, path, size, mtime }` object per line, escaped as `cns audit --json` escapes them. The exit status is 0 when every device searched answered, found or not, else 1.
+
+### Getting a file by its name
+
+```sh
+laptop $ cns cp --find 'Report 2026' .
+cns: copying 'studio:/home/me/Documents/Report 2026.pdf'
+laptop $ cns open --find q3-report
+cns: opening nas:/srv/share/q3-report.txt
+Copied nas:/srv/share/q3-report.txt to /tmp/cns-open-a1B2c3/q3-report.txt; the first cns open a day from now removes it.
+```
+
+`cns cp --find NAME DEST` and `cns open --find NAME` run the search `cns find NAME` runs, on every paired device that grants this one `files`, with its rules, limits and 10 seconds a device, and then copy here, or open, the one file it finds, exactly as `cns cp DEVICE:PATH DEST` and `cns open DEVICE:PATH` do; stderr first says which. Nothing new is granted or called on any device: the search's `glob` and `stat`, then the copy. To narrow the search to some devices or a folder, run `cns find NAME DEVICE` or `cns find NAME --in FOLDER`, then `cns cp` the `DEVICE:PATH` it lists.
+
+- **Several files.** NAME matches any name that holds it, so several often do. cns never guesses: it lists them on stderr, numbered, as `cns find` does. At a terminal (stdin and stderr both) it asks `Which one? 1-N, or Enter to cancel:`; an empty answer, or anything but a listed number, copies or opens nothing and exits 1, and Ctrl-C exits 130. Otherwise it uses none, prints the command for each, as typed with `DEVICE:PATH` in place of `--find NAME` and quoted to paste into this shell, and exits 1:
+
+  ```sh
+  laptop $ cns cp --find report ~/in/ < /dev/null
+  cns: 2 files are named like report:
+     MODIFIED (UTC)    SIZE  FILE
+  1  2026-11-27 14:03  4.2M  studio:/home/me/Documents/Report\ 2026.pdf
+  2  2026-11-15 10:00   18K  nas:/srv/share/q3-report.txt
+  cns: Nothing was copied. Run the one you mean:
+    cns cp 'studio:/home/me/Documents/Report 2026.pdf' /home/me/in/
+    cns cp nas:/srv/share/q3-report.txt /home/me/in/
+  ```
+
+  `--newest` (`-N`) uses the newest without asking, and says so, unless the two newest have the same time: then it lists them as above.
+- **Devices not searched.** When nothing is found, stderr names each device that refused, could not be reached, did not answer in time or was cut short, and each that does not grant `files`, with what to run, as `cns find` does, and the exit status is 1. When a file is found but a device did not answer, or was cut short, the file is still copied or opened, since it is only read to this device, and stderr says which devices were not fully searched; devices that do not grant `files` are not named then.
+- **Opening.** `cns open --find` leaves out the files `cns open` would refuse as a type that may run as a program, before choosing, and says how many with a few of their names, so a `report.exe` beside `report.pdf` opens the PDF. When only such files match, it says so and gives the `cns cp --find NAME .` that copies one here.
+- **Here only.** `cns cp --find` copies to this device: a destination on a paired device, on several or `--all` is refused, with the commands that copy the file there instead.
+- **Names.** Into a folder, the copy takes the file's own name, which must be one file's name here: a name the device allows that this device would read as a path or a stream, such as a Linux file named `a\..\x.bat` or `a:b` copied to Windows, is refused, as with any `cns cp`, with the `cns cp` that gives the copy a name of its own.
 
 ## A folder as a drive
 

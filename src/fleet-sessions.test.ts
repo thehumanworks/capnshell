@@ -4,7 +4,8 @@ import test from "node:test";
 import { AuthError } from "./auth.js";
 import { everywhereExitCode, formatEverywhere, listEverywhere, notesEverywhere, pickDevice, type DeviceSessions, type FleetDevice } from "./fleet-sessions.js";
 import type { PtySessionInfo } from "./shell.js";
-import { pasteWord, withDevice } from "./commands/sessions-everywhere.js";
+import { withDevice } from "./commands/sessions-everywhere.js";
+import { pasteWord } from "./paste.js";
 
 const LISTING = ["sessions:list"] as const;
 const device = (name: string, outgoing: FleetDevice["outgoing"] = LISTING): FleetDevice => ({ name, outgoing });
@@ -161,6 +162,14 @@ test("the command listed for each device is the one typed, with the device", () 
   assert.equal(as("keys", ["keys", "-t=claude", "~/bin/tool", "Enter"]), "cns keys studio claude '~/bin/tool' Enter");
   assert.equal(as("keys", ["keys", "--to=claude", "a\nb", "-l", "--", "-t=x"]), "cns keys studio claude $'a\\nb' -l -- -t=x");
   assert.equal(as("keys", ["keys", "--to=claude", "it's"], "pwsh"), "cns keys studio claude 'it''s'");
+  // -t last of several short options takes the next word as --to does: both go, and the other options stay.
+  for (const shell of ["bash", "pwsh"] as const) {
+    assert.equal(as("keys", ["keys", "-lt", "claude", "C-c"], shell), "cns keys studio claude -l C-c", shell);
+    assert.equal(as("keys", ["keys", "-lt=claude", "C-c"], shell), "cns keys studio claude -l C-c", shell);
+    assert.equal(as("keys", ["keys", "-lt", "claude", "--", "-lt", "x y"], shell), `cns keys studio claude -l ${shell === "bash" ? "--" : "'--'"} -lt 'x y'`, shell);
+  }
+  // The token file's value, after -f alone or last of several short options, is never the command's name.
+  assert.equal(as("screen", ["-hf", "screen", "screen", "claude"]), "cns -hf screen screen studio claude");
 });
 
 test("a word to paste reads back as typed: a leading ~ is quoted, and control characters are escaped", () => {
@@ -177,4 +186,10 @@ test("a word to paste reads back as typed: a leading ~ is quoted, and control ch
   // bash reads each word back as it was.
   const bash = spawnSync("bash", ["--noprofile", "--norc", "-c", `printf '%s\\0' ${words.map((word) => pasteWord(word, "bash")).join(" ")}`], { encoding: "utf8", env: { HOME: "/home/someone", PATH: process.env.PATH } });
   assert.deepEqual(bash.stdout.split("\0").slice(0, -1), words);
+  // Format characters and line separators show as escapes too, so a right-to-left override cannot turn the text around; one above U+FFFF whole.
+  const format = ["a‮b.pdf", "x y", "tag\u{e0041}"];
+  assert.deepEqual(format.map((word) => pasteWord(word, "bash")), ["$'a\\xe2\\x80\\xaeb.pdf'", "$'x\\xe2\\x80\\xa8y'", "$'tag\\xf3\\xa0\\x81\\x81'"]);
+  assert.deepEqual(format.map((word) => pasteWord(word, "pwsh")), ["\"a$([char]0x202e)b.pdf\"", "\"x$([char]0x2028)y\"", "\"tag$([char]::ConvertFromUtf32(0xe0041))\""]);
+  const again = spawnSync("bash", ["--noprofile", "--norc", "-c", `printf '%s\\0' ${format.map((word) => pasteWord(word, "bash")).join(" ")}`], { encoding: "utf8" });
+  assert.deepEqual(again.stdout.split("\0").slice(0, -1), format);
 });

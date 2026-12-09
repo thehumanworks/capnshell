@@ -5,7 +5,7 @@ import { AuthError } from "../auth.js";
 import { errorMessage } from "../errors.js";
 import { MAX_TIMEOUT_MS, type ShellApi } from "../shell.js";
 import { ALL_MATCHES, DEVICE_MATCHES, FIND_OPTIONS, leftOut, nameMatcher, namePattern, searchFailure, searchOn, type Link, type Match, type Searched } from "../find.js";
-import { find, report } from "./find.js";
+import { chooseFile, chosenNumber, find, report, withFile } from "./find.js";
 
 /** Whether the device's glob matches `path`, below the folder searched, and the name in it matches too, as cns find checks it. */
 const matches = (pattern: string, path: string) => {
@@ -288,4 +288,107 @@ test(`at most ${ALL_MATCHES} are listed, the newest`, () => {
   assert.equal(lines.at(-1)!.device, "d1", "the oldest are left out");
   assert.equal(stderr, `cns: more than ${ALL_MATCHES} files match; these are the ${ALL_MATCHES} newest. Give more of the name, name the devices, or search one folder with --in PATH.\n`);
   assert.equal(code, 0);
+});
+
+// cp --find and open --find: which file they use, from what the search found.
+const pdf = { path: "/home/me/a b.pdf", size: 2048, mtimeMs: at("2026-11-02T10:00Z") };
+const txt = { path: "/srv/report.txt", size: 3, mtimeMs: at("2026-11-01T10:00Z") };
+const old = { path: "/home/me/report.md", size: 1, mtimeMs: at("2025-01-01T10:00Z") };
+const again = (match: Match) => withFile({ role: "cp", argv: ["cp", "--find", "report", "./in"] }, match, "bash");
+const choose = (searched: Searched[], options: Partial<Parameters<typeof chooseFile>[1]> = {}) =>
+  chooseFile(searched, { role: "cp", pattern: "report", terminal: false, again, shell: "bash", ...options });
+
+test("cp --find and open --find use the one file found, and say which, and which devices were not fully searched", () => {
+  assert.deepEqual(choose([found("studio", [pdf]), found("nas", [])]), { match: { device: "studio", ...pdf }, stderr: "cns: copying 'studio:/home/me/a b.pdf'\n", code: 0 });
+  assert.equal(choose([found("studio", [txt])], { role: "open" }).stderr, "cns: opening studio:/srv/report.txt\n");
+  // One device did not answer and one was cut short: the file found is still used, and each is named.
+  // One that does not let this device use its files is not named once a file is found.
+  const partly = choose([found("studio", [pdf]), { device: "gone", state: "unreachable", reason: "connection refused" }], { skipped: ["phone"] });
+  assert.deepEqual(partly.match, { device: "studio", ...pdf });
+  assert.equal(partly.stderr, [
+    "cns: gone: unreachable: connection refused. Run cns doctor gone to see why.",
+    "cns: gone was not fully searched, so another file named like this may be there.",
+    "cns: copying 'studio:/home/me/a b.pdf'", "",
+  ].join("\n"));
+  assert.equal(choose([found("studio", [pdf])], { skipped: ["phone"] }).stderr, "cns: copying 'studio:/home/me/a b.pdf'\n");
+  const cut = choose([found("studio", [pdf], true)]);
+  assert.match(cut.stderr, /^cns: studio: more files match there; these are the first 1 found\. Give more of the name, or search one folder with cns find report --in PATH\.\ncns: studio was not fully searched, so another file named like this may be there\.\ncns: copying /);
+});
+
+test("several files are listed numbered: at a terminal the caller asks which, otherwise none is used and the command for each is listed", () => {
+  const searched = [found("studio", [pdf, old]), found("nas", [txt])];
+  const table = [
+    "cns: 3 files are named like report:",
+    "   MODIFIED (UTC)    SIZE  FILE",
+    "1  2026-11-02 10:00  2.0K  studio:/home/me/a\\ b.pdf",
+    "2  2026-11-01 10:00     3  nas:/srv/report.txt",
+    "3  2025-01-01 10:00     1  studio:/home/me/report.md",
+  ];
+  const piped = choose(searched);
+  assert.deepEqual([piped.match, piped.ask, piped.code], [undefined, undefined, 1]);
+  assert.equal(piped.stderr, [...table, "cns: Nothing was copied. Run the one you mean:",
+    "  cns cp 'studio:/home/me/a b.pdf' ./in", "  cns cp nas:/srv/report.txt ./in", "  cns cp studio:/home/me/report.md ./in", ""].join("\n"));
+  const asking = choose(searched, { terminal: true });
+  assert.deepEqual([asking.match, asking.ask?.map((match) => match.path), asking.stderr], [undefined, [pdf.path, txt.path, old.path], [...table, ""].join("\n")]);
+  // The answer: a number from the list; anything else cancels.
+  assert.deepEqual(["1", " 3\n", "2"].map((answer) => chosenNumber(answer, 3)), [0, 2, 1]);
+  for (const answer of ["", "0", "4", "-1", "1.0", "one", "1 2", "99999999999999999999"]) assert.equal(chosenNumber(answer, 3), undefined, JSON.stringify(answer));
+  // --newest takes the newest, at a terminal or not, and says so.
+  for (const terminal of [false, true]) {
+    assert.deepEqual(choose(searched, { newest: true, terminal }), { match: { device: "studio", ...pdf }, stderr: "cns: copying the newest of 3 files that match: 'studio:/home/me/a b.pdf'\n", code: 0 });
+  }
+  // Unless the two newest have the same time: then it lists them as without it.
+  const tied = choose([found("studio", [pdf]), found("nas", [{ ...txt, mtimeMs: pdf.mtimeMs }])], { newest: true, role: "open", again: (match) => withFile({ role: "open", argv: ["open", "-F", "-N", "report"] }, match, "bash") });
+  assert.deepEqual([tied.match, tied.code], [undefined, 1]);
+  assert.match(tied.stderr, /^cns: 2 files are named like report; the two newest have the same time, so --newest does not choose:\n[^]+\ncns: Nothing was opened\. Run the one you mean:\n {2}cns open nas:\/srv\/report\.txt\n {2}cns open 'studio:\/home\/me\/a b\.pdf'\n$/);
+});
+
+test("when no file is found, each device that could not be searched is named with what to run", () => {
+  const none = choose([found("studio", []), { device: "gone", state: "unreachable", reason: "no answer within 10 seconds" }, { device: "slow", state: "failed", reason: "no answer within 10 seconds. Search one folder with cns find report --in PATH, or wait longer with cns find report --timeout 30000." }]);
+  assert.deepEqual([none.match, none.code], [undefined, 1]);
+  assert.equal(none.stderr, [
+    "cns: gone: unreachable: no answer within 10 seconds. Run cns doctor gone to see why.",
+    "cns: slow: failed: no answer within 10 seconds. Search one folder with cns find report --in PATH, or wait longer with cns find report --timeout 30000.",
+    "cns: no file named like report on studio.", "",
+  ].join("\n"));
+  // Nothing found: a device that does not let this one use its files is named too.
+  assert.equal(choose([found("studio", [])], { skipped: ["phone"] }).stderr,
+    "cns: phone: not searched: it does not let this device use its files; cns doctor phone checks what it grants now.\ncns: no file named like report on studio.\n");
+  assert.equal(choose([{ device: "gone", state: "unreachable", reason: "connection refused" }]).stderr,
+    "cns: gone: unreachable: connection refused. Run cns doctor gone to see why.\ncns: no file named like report was found: no device could be searched.\n");
+});
+
+test("the command listed for each file is the one typed, with DEVICE:PATH for the name, quoted to paste as it is", () => {
+  const file = (path: string): Match => ({ device: "studio", path, size: 1, mtimeMs: 0 });
+  assert.equal(withFile({ role: "cp", argv: ["cp", "--find", "-r", "my report", "~/in", "--no-wake"] }, file("/home/me/my report.pdf"), "bash"),
+    "cns cp -r 'studio:/home/me/my report.pdf' '~/in' --no-wake");
+  // -F and -N go also from among other short options; the token file's value is no name; after -- every word is an operand.
+  assert.equal(withFile({ role: "cp", argv: ["-f", "cp", "cp", "-rFNz", "-f", "x.tok", "x", "--", "-out"] }, file("/a"), "bash"), "cns -f cp cp -rz -f x.tok studio:/a -- -out");
+  // -f last of several short options takes the next word too.
+  assert.equal(withFile({ role: "cp", argv: ["cp", "-rFf", "TOK", "report", "d"] }, file("/a"), "bash"), "cns cp -rf TOK studio:/a d");
+  assert.equal(withFile({ role: "cp", argv: ["-zf", "cp", "cp", "-F", "report", "d"] }, file("/a"), "bash"), "cns -zf cp cp studio:/a d");
+  assert.equal(withFile({ role: "open", argv: ["open", "--newest", "--find", "x"] }, file("/it's\n~x.pdf"), "bash"), "cns open $'studio:/it\\'s\\n~x.pdf'");
+  assert.equal(withFile({ role: "open", argv: ["open", "-F", "x"] }, file("/a b\n.pdf"), "pwsh"), 'cns open "studio:/a b`n.pdf"');
+  assert.equal(withFile({ role: "cp", argv: ["cp", "-F", "x", "C:\\Users\\me\\My Files"] }, { device: "pc", path: "C:\\Users\\me\\report.pdf", size: 1, mtimeMs: 0 }, "pwsh"),
+    "cns cp 'pc:C:\\Users\\me\\report.pdf' 'C:\\Users\\me\\My Files'");
+});
+
+test("open --find leaves out the files cns open would refuse, and says so; with only those, it gives the cns cp --find to run", () => {
+  const exe = { path: "/home/me/report.exe", size: 1, mtimeMs: at("2026-12-01T10:00Z") };
+  const script = { path: "/home/me/report.sh", size: 1, mtimeMs: at("2026-12-01T09:00Z") };
+  const open = (searched: Searched[]) => choose(searched, { role: "open" });
+  // A report.exe beside a report.pdf: the PDF is the one file, opened, and the .exe is named.
+  assert.deepEqual(open([found("studio", [exe, pdf])]), {
+    match: { device: "studio", ...pdf }, code: 0,
+    stderr: "cns: left out 1 file named like report that cns open does not open, as it may run as a program: report.exe.\ncns: opening 'studio:/home/me/a b.pdf'\n",
+  });
+  const many = Array.from({ length: 5 }, (_, index) => ({ path: `C:\\Users\\me\\report-${index}.bat`, size: 1, mtimeMs: at("2026-01-01T10:00Z") - index }));
+  const none = open([found("pc", many), found("studio", [script])]);
+  assert.deepEqual([none.match, none.code], [undefined, 1]);
+  assert.equal(none.stderr, [
+    "cns: left out 6 files named like report that cns open does not open, as they may run as a program: report.sh, report-0.bat, report-1.bat, and 3 more.",
+    "cns: To copy one here and open it yourself: cns cp --find report .", "",
+  ].join("\n"));
+  // cp copies any type.
+  assert.equal(choose([found("studio", [exe])]).match?.path, exe.path);
 });

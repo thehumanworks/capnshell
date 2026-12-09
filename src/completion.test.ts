@@ -75,7 +75,7 @@ test("commands and options come from the program, without hidden ones", async ()
   assert.ok(!top.includes("__complete"));
   assert.deepEqual(await at(["s"]), ["screen", "secret", "serve", "sessions", "shell", "skills", "status", "stop"]);
   assert.deepEqual(await at(["peer", "re"]), ["remove", "revoke"]);
-  assert.deepEqual(await at(["cp", "-"]), ["--all", "--help", "--no-target-directory", "--no-wake", "--recursive"]);
+  assert.deepEqual(await at(["cp", "-"]), ["--all", "--find", "--help", "--newest", "--no-target-directory", "--no-wake", "--recursive"]);
   assert.deepEqual(await at(["forward", "-"]), ["--device", "--help", "--json", "--keep", "--list", "--local", "--no-wake", "--state", "--stop"]);
   for (const command of ["run", "shell"]) assert.ok((await at([command, "--no"])).includes("--no-wake"), command);
   assert.deepEqual(await at(["-"]), ["--help", "--token-file", "--usage-spec", "--version"]);
@@ -159,6 +159,11 @@ test("cns cp completes DEVICE: and then the device's paths, one directory at a t
   assert.deepEqual(await at(["cp", "studio:My Docs/"]), ["studio:My Docs/report.txt"]);
   assert.deepEqual(await at(["cp", "notes.txt", "studio:/srv/ap"]), ["studio:/srv/app/", "studio:/srv/apt.log"]);
   assert.deepEqual(await at(["cp", "studio:/nowhere/"]), []);
+  // With --find, the first is part of a file's name and the destination a path here: both are left to the shell, and so is open's.
+  for (const words of [["cp", "--find", ""], ["cp", "-F", "report", "st"], ["cp", "-r", "--find", "report", ""], ["open", "--find", "st"], ["open", "-F", ""]]) {
+    assert.deepEqual(await at(words), [], words.join(" "));
+  }
+  assert.deepEqual(await at(["open", "-N", "st"]), ["stash:", "studio:"], "--newest alone changes nothing");
 });
 
 test("cns cp completes several devices, studio,nas:, and then the first one's paths", async () => {

@@ -43,6 +43,9 @@ export function copyName(name: string): string {
   return /^(con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³])(\.|$)/i.test(safe) ? `_${safe}` : safe || "file";
 }
 
+/** Whether cns open opens a file of this name: one of the types OPENS lists, by the name its copy is saved under. */
+export const opens = (name: string) => OPENS.has(path.extname(copyName(name)).slice(1).toLowerCase());
+
 /** Remove the folders of copies in `root` at least KEEP_MS old that this user made; one an app holds open is left for next time. */
 export async function sweep(root: string, now = Date.now()): Promise<void> {
   const uid = process.getuid?.();
@@ -74,7 +77,7 @@ export async function openCopy(from: Side, value: string, options: OpenOptions =
   if (!found) throw new Error(`${shown}: No such file or directory. With cns completion loaded, Tab completes the paths there (see cns completion --help).`);
   if (found.kind === "directory") throw new Error(`${shown} is a directory; cns open opens one file. To copy the directory here: cns cp -r ${word} .`);
   const name = copyName(from.paths.basename(source));
-  if (!OPENS.has(path.extname(name).slice(1).toLowerCase())) {
+  if (!opens(name)) {
     throw new Error(`cns open opens PDFs, images, audio, video and plain text (cns open --help lists them), which apps show rather than run; ${shown} may run as a program. To open it anyway, copy it here and open it yourself: cns cp ${word} .`);
   }
   await sweep(root);

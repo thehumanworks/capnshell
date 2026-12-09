@@ -8,7 +8,8 @@ import { AuthError } from "../auth.js";
 import { generateIdentity } from "../identity.js";
 import { revokeDevice, savePairedPeer } from "../peers.js";
 import { CNS_VERSION } from "../version.js";
-import { commandLine, fleet, installPath, MISE_TOOL, miseToolsHolding, reachDevice, reportLine, shellWord, statusFacts, toolName, upgrade, upgradeDevice, upgradeExitCode, type Device, type Outcome, type Reach } from "./upgrade.js";
+import { shellWord } from "../paste.js";
+import { commandLine, fleet, installPath, MISE_TOOL, miseToolsHolding, reachDevice, reportLine, statusFacts, toolName, upgrade, upgradeDevice, upgradeExitCode, type Device, type Outcome, type Reach } from "./upgrade.js";
 
 test("the path of its daemon's executable alone tells Nix, and mise's own directory for the tool", () => {
   assert.equal(installPath("/home/a/.local/share/mise/installs/github-thehumanworks-capnshell/2.7.0/cns"), "mise");

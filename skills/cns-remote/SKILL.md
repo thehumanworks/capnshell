@@ -146,6 +146,25 @@ cns find '*.pdf' studio nas --in Documents --json  # one { device, path, size, m
 - At most 200 per device and 1000 in all. stderr says when it cut, and has a line for each
   device that refused or did not answer within 10 s (`--timeout MS`). Exit 1 if one did not.
 
+To copy a file here, or open it, by its name, in one step:
+
+```sh
+cns cp --find 'Report 2026' ./      # stderr: cns: copying 'studio:/home/me/Documents/Report 2026.pdf'
+cns cp --find '*.pdf' --newest ./   # the newest of several; refused when the two newest tie
+cns open --find q3-report
+```
+
+- It runs the `cns find` search on every device that grants `files`, then copies or opens the
+  one file found as `cns cp DEVICE:PATH DEST` and `cns open DEVICE:PATH` do. DEST is a path here.
+- When several match, and stdin is not a terminal, as when you run it, nothing is copied: stderr
+  lists them numbered with the exact `cns cp DEVICE:PATH DEST` for each, and it exits 1. Pick one
+  and run that command, or give more of the name; do not add `--newest` unless the newest is
+  what the user wants.
+- Nothing found exits 1 and names the devices that could not be searched, with what to run. A
+  file found while a device was not fully searched is still used, and stderr names the device.
+- `cns open --find` leaves out types `cns open` refuses, and says so.
+- To search some devices or one folder, use `cns find NAME DEVICE --in FOLDER`, then `cns cp`.
+
 To show the user a file from another device on this device's screen, when they ask for that:
 
 ```sh
