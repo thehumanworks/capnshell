@@ -552,6 +552,7 @@ test("cp --find and open --find take part of a file's name, and cp --find copies
   assert.throws(() => parseOptions(["cp", "--find", "my report", "studio:~/in"]), { message: `${only} To copy it to studio, find it with cns find my\\ report, then copy it there: cns cp DEVICE:PATH studio:~/in` });
   assert.throws(() => parseOptions(["cp", "--find", "report", "studio,pi:in/"]), { message: `${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find report .\n  cns cp ./NAME studio,pi:in/` });
   assert.throws(() => parseOptions(["cp", "--find", "--all", "report", ":in/"]), { message: `${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find report .\n  cns cp --all ./NAME :in/` });
+  assert.throws(() => parseOptions(["cp", "--find", "--all", "report", "./in"]), { message: `${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find report .\n  cns cp --all ./NAME :PATH` });
   assert.throws(() => parseOptions(["cp", "--find", "report", ":in/"]), /^Error: cp --find copies the file it finds to this device only/);
   assert.throws(() => parseOptions(["cp", "--find", "report", ""]), { message: "cp --find needs a destination here: cns cp --find NAME ., or a path on this device." });
 });

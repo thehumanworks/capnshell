@@ -472,7 +472,7 @@ function refuseFindTo(pattern: string, destination: string, all: boolean): void 
   if (!all && !to.target.includes(",")) {
     throw new Error(`${only} To copy it to ${to.target}, find it with cns find ${quote(shell, pattern)}, then copy it there: cns cp DEVICE:PATH ${quote(shell, destination)}`);
   }
-  throw new Error(`${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find ${quote(shell, pattern)} .\n  cns cp${all ? " --all" : ""} ./NAME ${quote(shell, destination)}`);
+  throw new Error(`${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find ${quote(shell, pattern)} .\n  cns cp${all ? " --all" : ""} ./NAME ${all && !destination.startsWith(":") ? ":PATH" : quote(shell, destination)}`);
 }
 
 /**
