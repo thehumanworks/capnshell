@@ -6,7 +6,7 @@ import { quote } from "../completion.js";
 import { strictlyPrintable } from "../errors.js";
 import { powershell } from "../platform.js";
 import { programEnv } from "../program-env.js";
-import { copy, localSide, type Side } from "./copy.js";
+import { copy, localSide, WINDOWS_DEVICE, type Side } from "./copy.js";
 
 /**
  * cns open DEVICE:PATH: copy one file, with the files grant and the code cns cp uses, into a
@@ -40,7 +40,7 @@ export const KEEP_MS = 24 * 60 * 60 * 1000;
  */
 export function copyName(name: string): string {
   const safe = name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._()-]|\p{Lm}/gu, "_").replace(/^[. ]+|[. ]+$/g, "");
-  return /^(con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³])(\.|$)/i.test(safe) ? `_${safe}` : safe || "file";
+  return WINDOWS_DEVICE.test(safe) ? `_${safe}` : safe || "file";
 }
 
 /** Whether cns open opens a file of this name: one of the types OPENS lists, by the name its copy is saved under. */

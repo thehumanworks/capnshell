@@ -702,6 +702,17 @@ export interface CopyOptions {
 }
 
 /**
+ * A Windows device name, such as nul or COM1, alone or with an extension: Windows opens the
+ * device instead of a file of that name, so its bytes are lost or go to the device. cns cp and
+ * cns open both go by it.
+ */
+export const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³]|conin\$|conout\$) *(\.|$)/i;
+/** What windowsStores refuses, for messages. */
+const WINDOWS_NAMES = "a device name such as nul or aux.txt, a name ending in a dot or a space, or one holding a control character or < > \" | ? *";
+/** Whether Windows stores a file under `name` as given: not a device name, not ending in a dot or space, and none of the characters it forbids. */
+export const windowsStores = (name: string) => !WINDOWS_DEVICE.test(name) && !/[. ]$/.test(name) && !/[\x00-\x1f<>:"/\\|?*]/.test(name);
+
+/**
  * The source at `value` on `from`, as copy takes it: its absolute path and what it is. Refused
  * when nothing is there, and but for a link that `links` skips, when it is a directory without
  * `recursive` or is not a regular file.
@@ -735,7 +746,9 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
   }
   // A name from a listing, or the source's own, is one entry's, never a path: on either side's separators, nor on Windows a stream's name.
   const separators = from.paths.sep === "\\" || to.paths.sep === "\\" ? /[\\/:\0]/ : /[/\0]/;
-  const oneName = (name: string) => name !== "" && name !== "." && name !== ".." && !separators.test(name);
+  // A Windows destination cannot store some other names as given: it would lose the bytes to a device or store them under another name.
+  const unstorable = (name: string) => to.paths.sep === "\\" && !separators.test(name) && !windowsStores(name);
+  const oneName = (name: string) => name !== "" && name !== "." && name !== ".." && !separators.test(name) && !unstorable(name);
   let target = to.resolve(targetValue);
   const existing = await relinked(() => to.stat(target));
   if (!options.noTargetDirectory && (to.directoryIntent(targetValue) || existing?.kind === "directory")) {
@@ -748,7 +761,9 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
       const named = `give the copy a name: cns cp${r} ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${to.paths.join(target, "NEWNAME")}`)}`;
       throw new Error(name === ".."
         ? `${strictlyPrintable(`${from.prefix}${source}`)} ends in .., which is no file's name. To copy what it holds into ${strictlyPrintable(`${to.prefix}${target}`)}: cns cp${r} -T ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${target}`)}; or ${named}`
-        : `${strictlyPrintable(name)} is not one file's name ${to.prefix ? `on ${to.prefix.slice(0, -1)}` : "here"}; ${named}`);
+        : unstorable(name)
+          ? `${strictlyPrintable(name)} is a name Windows cannot store as given ${to.prefix ? `on ${to.prefix.slice(0, -1)}` : "here"} (${WINDOWS_NAMES}); ${named}`
+          : `${strictlyPrintable(name)} is not one file's name ${to.prefix ? `on ${to.prefix.slice(0, -1)}` : "here"}; ${named}`);
     }
     target = to.paths.join(target, name);
   } else if (existing && (existing.kind === "directory") !== (described.kind === "directory")) {
@@ -792,7 +807,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
     for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const child = from.paths.join(directory, entry.name);
       if (!oneName(entry.name)) {
-        skip(`${directory}${from.paths.sep}${entry.name}`, "not the name of one entry");
+        skip(`${directory}${from.paths.sep}${entry.name}`, unstorable(entry.name) ? `a name Windows cannot store as given (${WINDOWS_NAMES})` : "not the name of one entry");
         continue;
       }
       // An earlier copy's partial file is not copied: there it would be taken for one of this copy's own.
