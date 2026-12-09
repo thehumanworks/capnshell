@@ -5,7 +5,7 @@ import { z } from "zod";
 import { DEFAULT_UNTIL_MS, describeExit, formatSessions } from "../session-text.js";
 import { copy, duration, PARALLEL_FILES, remoteSide, size, type Side } from "../commands/copy.js";
 import { AT_ONCE, atOnce, failure } from "../commands/multi-run.js";
-import { shellWord } from "../commands/upgrade.js";
+import { shellWord } from "../paste.js";
 import { concealResult, variablePatterns } from "../concealed-output.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import { ALL_MATCHES, DEVICE_MATCHES, FIND_TIMEOUT_MS, foundNotes, namePattern, newestFirst, searchOn, tooComplex, type Failed, type Link as SearchLink, type Narrowing, type Searched } from "../find.js";

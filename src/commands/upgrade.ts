@@ -82,7 +82,6 @@ export function miseToolsHolding(listing: Listing, executable: string, platform:
 }
 
 type Shell = "Bash" | "PowerShell";
-export { shellWord };
 
 /**
  * The command line that runs `program` on the device and exits with its status. PowerShell would

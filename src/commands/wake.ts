@@ -6,7 +6,8 @@ import { RETRY_MIN_MS } from "../shell-recovery.js";
 import { cardAddress, holds, lanCards, macAddress, sendMagicPacket, usable, WAKE_PORT, wakeable, wakeHere, type SendPacket } from "../wake.js";
 import { hintedError } from "../worker-versions.js";
 import { connectDevice } from "./connect-device.js";
-import { commandLine, reachDevice, shellWord, why, type Device, type Reach } from "./upgrade.js";
+import { shellWord } from "../paste.js";
+import { commandLine, reachDevice, why, type Device, type Reach } from "./upgrade.js";
 
 /**
  * `cns wake DEVICE`: wake a sleeping paired device with a Wake-on-LAN packet sent from a device on
