@@ -66,15 +66,20 @@ export async function onDeviceOfSession(command: SessionCommand): Promise<PeerCo
 
 /**
  * The command as typed, with the device after the command's name, to paste into this device's
- * shell. For keys, DEVICE NAME takes the place of --to NAME (or -t NAME, --to=NAME, -t=NAME),
- * before what it types.
+ * shell. For keys, DEVICE NAME takes the place of --to NAME (or -t NAME, --to=NAME, -t=NAME, or
+ * -t last of several short options, as -lt NAME, which leaves -l), before what it types.
  */
 export function withDevice({ role, name, argv }: Pick<SessionCommand, "role" | "name" | "argv">, device: string, shell: "bash" | "pwsh" = process.platform === "win32" ? "pwsh" : "bash"): string {
   // The command's name, which no option before it takes as its value: only -f, --token-file does.
   const at = argv.findIndex((word, index) => word === role && !takesTokenFile(argv[index - 1]));
   const end = argv.includes("--") ? argv.indexOf("--") : argv.length;
-  const rest = argv.slice(at + 1).filter((word, index, words) => role !== "keys" || at + 1 + index >= end
-    || !(/^(--to|-t)(=|$)/.test(word) || words[index - 1] === "--to" || words[index - 1] === "-t"));
+  // Whether the next word is --to's value. The CLI refuses -tNAME, so a value is never attached to -t but with =.
+  const takesTo = (word: string | undefined) => word === "--to" || /^-[A-Za-z]*t$/.test(word ?? "");
+  const rest = argv.slice(at + 1).flatMap((word, index, words) => {
+    if (role !== "keys" || at + 1 + index >= end) return [word];
+    if (/^(--to|-t)=/.test(word) || takesTo(words[index - 1])) return [];
+    return takesTo(word) ? (word.length > 2 && word !== "--to" ? [word.slice(0, -1)] : []) : [word];
+  });
   const words = [...argv.slice(0, at + 1), device, ...role === "keys" ? [name!] : [], ...rest];
   return `cns ${words.map((word) => pasteWord(word, shell)).join(" ")}`;
 }
