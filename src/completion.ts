@@ -37,6 +37,8 @@ const OPERANDS: Record<string, readonly string[]> = {
   cp: ["copy", "copies"], open: ["copy"], find: ["pattern", "device..."], ui: ["target"], mcp: ["device"], doctor: ["device"], upgrade: ["device"], wake: ["device"], forward: ["device"], proxy: ["device"], mount: ["folder..."],
   "peer remove": ["device"], "peer grant": ["device"], "peer revoke": ["device"], "peer address": ["device"],
 };
+/** With --find, cns cp and cns open take part of a file's name, and cp a path here: nothing is offered, and the shell completes local files. */
+const FOUND_OPERANDS: Record<string, readonly string[]> = { cp: ["pattern", "local"], open: ["pattern"] };
 /** What an option's value is, by the option's name. */
 const VALUES: Record<string, string> = { device: "device", via: "device", peer: "device", session: "session", attach: "session", to: "session" };
 /** Commands whose --device names what is not a device paired here: a device at the gateway, or a mesh member. */
@@ -148,6 +150,7 @@ export async function complete(program: AnyCommand, words: readonly string[], lo
   let command = spec(program, [program.name])!;
   const operands: string[] = [];
   const values = new Map<string, string>();
+  const given = new Set<string>();
   let pending: FlagSpec | undefined;
   let delimited = false;
   for (const word of words.slice(0, -1)) {
@@ -157,13 +160,14 @@ export async function complete(program: AnyCommand, words: readonly string[], lo
     else if (/^-./.test(word)) {
       const option = flagsOf(command, true).find((candidate) => long(candidate) === word || short(candidate) === word);
       if (option && takesValue(option)) pending = option;
+      else if (option) given.add(option.name);
     } else {
       const sub = operands.length ? undefined : spec(program, [...command.path, word]);
       if (sub) command = sub;
       else operands.push(word);
     }
   }
-  const kinds = OPERANDS[commandPath(command)] ?? [];
+  const kinds = (given.has("find") ? FOUND_OPERANDS : OPERANDS)[commandPath(command)] ?? [];
   const deviceFirst = kinds[0] === "device" || kinds[0] === "device|session";
   const device = values.get("device") ?? (deviceFirst || kinds[0] === "target" ? operands[0]?.split("/")[0] : undefined);
   const devices = () => lookups.devices().map((entry) => entry.name);
