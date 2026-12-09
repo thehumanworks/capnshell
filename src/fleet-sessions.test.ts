@@ -165,6 +165,7 @@ test("the command listed for each device is the one typed, with the device", () 
   // -t last of several short options takes the next word as --to does: both go, and the other options stay.
   for (const shell of ["bash", "pwsh"] as const) {
     assert.equal(as("keys", ["keys", "-lt", "claude", "C-c"], shell), "cns keys studio claude -l C-c", shell);
+    assert.equal(as("keys", ["keys", "-lt=claude", "C-c"], shell), "cns keys studio claude -l C-c", shell);
     assert.equal(as("keys", ["keys", "-lt", "claude", "--", "-lt", "x y"], shell), `cns keys studio claude -l ${shell === "bash" ? "--" : "'--'"} -lt 'x y'`, shell);
   }
   // The token file's value, after -f alone or last of several short options, is never the command's name.
