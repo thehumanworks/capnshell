@@ -371,9 +371,11 @@ export class Gateway extends DurableObject<Env> {
   }
 
   #record(props: GrantProps, devices: () => GatewayDevice[], call: ToolCall) {
-    const peer = typeof call.args.peer === "string" ? call.args.peer : devices().length === 1 ? devices()[0]!.name : null;
-    // find_files without peers, and run_command with peers "all", ask every device the connector reaches.
-    const everyone = call.tool === "find_files" ? !Array.isArray(call.args.peers) : call.tool === "run_command" && call.args.peers === "all";
+    // send_keys and read_screen without peer say the device they found the session on.
+    const peer = typeof call.args.peer === "string" ? call.args.peer : call.peer ?? (devices().length === 1 ? devices()[0]!.name : null);
+    // find_files without peers, run_command with peers "all", and list_sessions without peer, ask every device the connector reaches.
+    const everyone = call.tool === "find_files" ? !Array.isArray(call.args.peers)
+      : call.tool === "run_command" ? call.args.peers === "all" : call.tool === "list_sessions" && peer === null;
     const asked = everyone ? { ...call, args: { ...call.args, peers: devices().map((device) => device.name) } } : call;
     this.#sql.exec("INSERT INTO audit (at, grant_id, client, tool, peer, detail, ok, elapsed_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       new Date().toISOString(), props.grant, props.client, call.tool, peer, describeCall(asked), call.ok ? 1 : 0, call.elapsedMs);

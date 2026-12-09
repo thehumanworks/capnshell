@@ -22,6 +22,7 @@ export function describeCall(call: ToolCall): string {
     case "copy_files": return `${text(args.sourcePeer, 64)}:${text(args.source, 1000)} to ${text(args.destinationPeer, 64)}:${text(args.destination, 1000)}${args.recursive ? " (recursive)" : ""}`;
     case "read_skill": return `${text(args.name, 255)}/${args.file === undefined ? "SKILL.md" : text(args.file, 1000)}`;
     case "search_skills": return text(args.pattern, 500);
+    case "list_sessions": return peers.trimStart();
     default: return "";
   }
 }
