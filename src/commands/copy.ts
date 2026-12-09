@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { RemoteFiles } from "../console.js";
+import { quote } from "../completion.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import {
   hashFile, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
@@ -732,10 +733,19 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
     skip(source, LINK_SKIPPED);
     return skips;
   }
+  // A name from a listing, or the source's own, is one entry's, never a path: on either side's separators, nor on Windows a stream's name.
+  const separators = from.paths.sep === "\\" || to.paths.sep === "\\" ? /[\\/:\0]/ : /[/\0]/;
+  const oneName = (name: string) => name !== "" && name !== "." && name !== ".." && !separators.test(name);
   let target = to.resolve(targetValue);
   const existing = await relinked(() => to.stat(target));
   if (!options.noTargetDirectory && (to.directoryIntent(targetValue) || existing?.kind === "directory")) {
-    target = to.paths.join(target, from.paths.basename(source));
+    const name = from.paths.basename(source);
+    if (!oneName(name)) {
+      // A device chose the name, as a Linux file named a\..\..\x.bat that Windows would read as a path: the copy needs one of its own.
+      const word = (text: string) => quote(process.platform === "win32" ? "pwsh" : "bash", strictlyPrintable(text));
+      throw new Error(`${strictlyPrintable(name || `${from.prefix}${source}`)} is not one file's name ${to.prefix ? `on ${to.prefix.slice(0, -1)}` : "here"}; give the copy a name: cns cp${described.kind === "directory" ? " -r" : ""} ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${to.paths.join(target, "NEWNAME")}`)}`);
+    }
+    target = to.paths.join(target, name);
   } else if (existing && (existing.kind === "directory") !== (described.kind === "directory")) {
     throw new Error(existing.kind === "directory"
       ? `Cannot copy a file over the directory ${to.prefix}${target}; move it away or name another destination.`
@@ -754,8 +764,6 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
     await copyFile(from, source, described, to, target, options, skip);
     return skips;
   }
-  // A name from a listing is one entry's, never a path: on either side's separators, nor on Windows a stream's name.
-  const separators = from.paths.sep === "\\" || to.paths.sep === "\\" ? /[\\/:\0]/ : /[/\0]/;
   const files = pool(options.parallel ?? PARALLEL_FILES);
   // Directories are walked in order and created before their entries; their files are copied a few at a time.
   const walk = async (directory: string, into: string): Promise<void> => {
@@ -778,7 +786,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
     }
     for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const child = from.paths.join(directory, entry.name);
-      if (entry.name === "" || entry.name === "." || entry.name === ".." || separators.test(entry.name)) {
+      if (!oneName(entry.name)) {
         skip(`${directory}${from.paths.sep}${entry.name}`, "not the name of one entry");
         continue;
       }
