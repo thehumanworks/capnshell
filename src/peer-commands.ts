@@ -10,7 +10,6 @@ import {
 } from "./options.js";
 import { peerFileExists } from "./peer-files.js";
 import { getPeer, resolvePeer } from "./peers.js";
-import { quote } from "./completion.js";
 import { strictlyPrintable } from "./errors.js";
 import { pasteWord } from "./paste.js";
 import { looksLikeOneOffCode } from "./one-off.js";
@@ -455,8 +454,8 @@ function viaHere(from: { target: string; path: string }, source: string, destina
   const name = last === undefined || /^(\.\.?|~|[A-Za-z]:)$/.test(last) ? undefined : last;
   const here = `./${name ?? from.target}`;
   const r = flags.recursive ? " -r" : "";
-  const first = name ? `cns cp${r} ${quote(shell, source)} .` : `cns cp${r} -T ${quote(shell, source)} ${quote(shell, here)}`;
-  const then = `cns cp${r}${flags.noTargetDirectory ? " -T" : ""}${flags.all ? " --all" : ""} ${quote(shell, here)} ${quote(shell, destination)}`;
+  const first = name ? `cns cp${r} ${pasteWord(source, shell)} .` : `cns cp${r} -T ${pasteWord(source, shell)} ${pasteWord(here, shell)}`;
+  const then = `cns cp${r}${flags.noTargetDirectory ? " -T" : ""}${flags.all ? " --all" : ""} ${pasteWord(here, shell)} ${pasteWord(destination, shell)}`;
   return `cp copies to several devices only from this device. Copy the source here first, then from here:\n  ${first}\n  ${then}`;
 }
 

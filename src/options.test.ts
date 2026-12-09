@@ -503,14 +503,14 @@ test("cp copies to several devices, DEVICE,DEVICE:PATH or --all with :PATH, from
   // A source on a paired device: the two cns cp that copy it through here, each ready to paste.
   const viaHere = (argv: string[]) => { try { parseOptions(argv); } catch (error) { return (error as Error).message; } };
   const refused = "cp copies to several devices only from this device. Copy the source here first, then from here:\n";
-  assert.equal(viaHere(["cp", "-r", "studio:My Docs", "pi,studio:~/backup/"]), `${refused}  cns cp -r studio:My\\ Docs .\n  cns cp -r ./My\\ Docs pi,studio:~/backup/`);
-  assert.equal(viaHere(["cp", "-T", "--all", "studio:x", ":y z"]), `${refused}  cns cp studio:x .\n  cns cp -T --all ./x :y\\ z`);
+  assert.equal(viaHere(["cp", "-r", "studio:My Docs", "pi,studio:~/backup/"]), `${refused}  cns cp -r 'studio:My Docs' .\n  cns cp -r './My Docs' 'pi,studio:~/backup/'`);
+  assert.equal(viaHere(["cp", "-T", "--all", "studio:x", ":y z"]), `${refused}  cns cp studio:x .\n  cns cp -T --all ./x ':y z'`);
   assert.equal(viaHere(["cp", "-r", "studio:", "pi,studio:"]), `${refused}  cns cp -r -T studio: ./studio\n  cns cp -r ./studio pi,studio:`);
   // A path that does not end in a folder's own name is copied here under the device's name, never one that may be another folder here.
   assert.equal(viaHere(["cp", "-r", "studio:foo/..", "pi,studio:"]), `${refused}  cns cp -r -T studio:foo/.. ./studio\n  cns cp -r ./studio pi,studio:`);
-  assert.equal(viaHere(["cp", "-r", "pc:C:\\", "pi,studio:"]), `${refused}  cns cp -r -T pc:C:\\\\ ./pc\n  cns cp -r ./pc pi,studio:`);
-  assert.equal(viaHere(["cp", "-r", "studio:~/", "pi,studio:"]), `${refused}  cns cp -r -T studio:~/ ./studio\n  cns cp -r ./studio pi,studio:`);
-  assert.equal(viaHere(["cp", "pc:C:\\Users\\me\\a.txt", "pi,studio:"]), `${refused}  cns cp pc:C:\\\\Users\\\\me\\\\a.txt .\n  cns cp ./a.txt pi,studio:`);
+  assert.equal(viaHere(["cp", "-r", "pc:C:\\", "pi,studio:"]), `${refused}  cns cp -r -T 'pc:C:\\' ./pc\n  cns cp -r ./pc pi,studio:`);
+  assert.equal(viaHere(["cp", "-r", "studio:~/", "pi,studio:"]), `${refused}  cns cp -r -T 'studio:~/' ./studio\n  cns cp -r ./studio pi,studio:`);
+  assert.equal(viaHere(["cp", "pc:C:\\Users\\me\\a.txt", "pi,studio:"]), `${refused}  cns cp 'pc:C:\\Users\\me\\a.txt' .\n  cns cp ./a.txt pi,studio:`);
 });
 
 test("cp between two paired devices connects to the source and names the destination", { skip: !posix }, () => {
