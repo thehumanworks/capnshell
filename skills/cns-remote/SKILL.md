@@ -162,6 +162,7 @@ cns open --find q3-report
   what the user wants.
 - Nothing found exits 1 and names the devices that could not be searched, with what to run. A
   file found while a device was not fully searched is still used, and stderr names the device.
+- `cns open --find` leaves out types `cns open` refuses, and says so.
 - To search some devices or one folder, use `cns find NAME DEVICE --in FOLDER`, then `cns cp`.
 
 To show the user a file from another device on this device's screen, when they ask for that:
