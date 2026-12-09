@@ -39,6 +39,13 @@ const once = (name: string, usage: string, after: string[]) => {
  */
 export function createCli(): AnyCommand {
   const peer = peerCommands(async (config) => {
+    // cp --find and open --find: find the file, as cns find does, and copy or open it from its device.
+    if (config.expect === undefined && config.find && (config.role === "cp" || config.role === "open")) {
+      const { onDeviceOfFile } = await import("./commands/find.js");
+      const found = await onDeviceOfFile({ ...config, role: config.role, find: config.find });
+      if (typeof found === "number") { process.exitCode = found; return; }
+      config = found;
+    }
     // A session named without its device: find the device that runs it, as cns sessions lists them.
     if (config.expect === undefined) {
       const { onDeviceOfSession } = await import("./commands/sessions-everywhere.js");

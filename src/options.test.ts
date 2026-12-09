@@ -534,6 +534,28 @@ test("open takes one DEVICE:PATH, and says how to write one for a path here", { 
   assert.throws(() => parseOptions(["open", "-a", "studio:report.pdf"]), /unknown option '-a'/);
 });
 
+test("cp --find and open --find take part of a file's name, and cp --find copies to this device only", { skip: !posix }, () => {
+  // The device is found later, by the search: the name and the command as typed go with the rest.
+  const copy = parseOptions(["cp", "--find", "-r", "Report 2026", "./in"]);
+  assert.deepEqual([copy.role, copy.expect, copy.find, copy.copy], ["cp", undefined, { pattern: "Report 2026", newest: false }, { source: { path: "" }, destination: { path: "./in" }, recursive: true }]);
+  assert.deepEqual("argv" in copy && copy.argv, ["cp", "--find", "-r", "Report 2026", "./in"]);
+  assert.equal(parseOptions(["cp", "-F", "-N", "report", "."]).find?.newest, true);
+  assert.equal("wake" in copy && copy.wake, true);
+  const open = parseOptions(["open", "--newest", "--find", "studio:x"]);
+  assert.deepEqual([open.role, open.expect, open.find, open.open], ["open", undefined, { pattern: "studio:x", newest: true }, undefined]);
+  // Without --find, DEVICE:PATH as before; --newest alone is refused.
+  assert.equal(parseOptions(["open", "studio:report.pdf"]).find, undefined);
+  assert.throws(() => parseOptions(["open", "--newest", "studio:report.pdf"]), { message: "--newest goes with --find: cns open --find NAME --newest." });
+  assert.throws(() => parseOptions(["cp", "-N", "studio:a", "."]), { message: "--newest goes with --find: cns cp --find NAME --newest DEST." });
+  // A destination on a paired device, on several or on every one is refused, with the commands that copy the file there.
+  const only = "cp --find copies the file it finds to this device only, so the destination is a path here.";
+  assert.throws(() => parseOptions(["cp", "--find", "my report", "studio:~/in"]), { message: `${only} To copy it to studio, find it with cns find my\\ report, then copy it there: cns cp DEVICE:PATH studio:~/in` });
+  assert.throws(() => parseOptions(["cp", "--find", "report", "studio,pi:in/"]), { message: `${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find report .\n  cns cp ./NAME studio,pi:in/` });
+  assert.throws(() => parseOptions(["cp", "--find", "--all", "report", ":in/"]), { message: `${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find report .\n  cns cp --all ./NAME :in/` });
+  assert.throws(() => parseOptions(["cp", "--find", "report", ":in/"]), /^Error: cp --find copies the file it finds to this device only/);
+  assert.throws(() => parseOptions(["cp", "--find", "report", ""]), { message: "cp --find needs a destination here: cns cp --find NAME ., or a path on this device." });
+});
+
 test("DEVICE:PATH is told from local paths", () => {
   assert.deepEqual(splitRemote("studio:/srv/app"), { target: "studio", path: "/srv/app" });
   assert.throws(() => splitRemote(":~/x"), /Name the paired device/);

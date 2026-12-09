@@ -109,12 +109,19 @@ export interface PeerConfig {
   copyTo?: ExpectedPeer;
   /** For open: the file's path on the device, as typed after DEVICE:. */
   open?: string;
+  /**
+   * For cp --find and open --find: the name to search every paired device that grants files for,
+   * as cns find does, and whether to take the newest of several. The file found is then the
+   * copy's source or the file opened (commands/find.ts onDeviceOfFile).
+   */
+  find?: { pattern: string; newest: boolean };
 }
 
 /**
  * screen, keys or kill given a session's name without its device, or shell --attach NAME without
  * one: the command before the device that runs the session is found (commands/sessions-everywhere.ts),
  * and its words after cns as typed, for the command with each device when several may run it.
+ * Also cp --find and open --find, before the device that has the file is found (commands/find.ts).
  */
 export type SessionCommand = Omit<PeerConfig, "expect"> & { expect?: undefined; argv: readonly string[] };
 

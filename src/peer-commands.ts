@@ -347,8 +347,16 @@ export function peerCommands(
         recursive: toggle("recursive", "r", "Copy directories and everything in them"),
         noTargetDirectory: toggle("no-target-directory", "T", "Copy to the destination itself, never into it: a directory there receives a directory's entries"),
         all: toggle("all", "a", "Copy to every paired device at once; the destination is then :PATH, the path on each"),
+        find: toggle("find", "F", "Find the file by name on every paired device that grants files, as cns find does, and copy it here: the source is then part of its name, or a glob"),
+        newest: toggle("newest", "N", "With --find, copy the newest of several files that match instead of listing them"),
       },
-    }, act(({ source, destination, options: { recursive, noTargetDirectory, all, ...options } }) => {
+    }, act(({ source, destination, options: { recursive, noTargetDirectory, all, find, newest, ...options } }, invocation) => {
+      if (newest && !find) throw new Error("--newest goes with --find: cns cp --find NAME --newest DEST.");
+      if (find) {
+        refuseFindTo(source, destination, all === true);
+        const copy: CopyRequest = { source: { path: "" }, destination: { path: destination }, recursive: recursive === true, ...noTargetDirectory ? { noTargetDirectory: true } : {} };
+        return run({ ...resolveOptions("cp", options, undefined) as Omit<SessionCommand, "argv">, copy, find: { pattern: source, newest: newest === true }, argv: invocation.argv });
+      }
       const from = splitRemote(source);
       // --all leaves the devices out of DEVICE:PATH, as cns run --all leaves out DEVICE.
       if (all && !destination.startsWith(":")) throw new Error("With --all, write the destination as :PATH, the path on each device, as in cns cp --all ./setup.sh :bin/.");
@@ -374,7 +382,15 @@ export function peerCommands(
       if (from && to && to.target !== from.target) return run({ ...config, copy, copyTo: resolvePeer(to.target) });
       return run({ ...config, copy });
     })).pipe(describe("Copy files or directories between this device and a paired device, between two paired devices, or from here to several", CP_HELP, "[options] <source> <destination>")),
-    Command.make("open", { file: operand("file", "The file, written DEVICE:PATH") }, act(({ file }) => {
+    Command.make("open", {
+      file: operand("file", "The file, written DEVICE:PATH; with --find, part of its name, or a glob"),
+      options: {
+        find: toggle("find", "F", "Find the file by name on every paired device that grants files, as cns find does, and open it"),
+        newest: toggle("newest", "N", "With --find, open the newest of several files that match instead of listing them"),
+      },
+    }, act(({ file, options: { find, newest } }, invocation) => {
+      if (newest && !find) throw new Error("--newest goes with --find: cns open --find NAME --newest.");
+      if (find) return run({ ...resolveOptions("open", {}, undefined) as Omit<SessionCommand, "argv">, find: { pattern: file, newest: newest === true }, argv: invocation.argv });
       const remote = splitRemote(file);
       if (!remote) throw new Error("open opens a file on a paired device: cns open DEVICE:PATH, such as cns open studio:~/report.pdf.");
       if (remote.target.includes(",")) throw new Error("open opens one file from one device: cns open DEVICE:PATH, once for each device.");
@@ -438,6 +454,23 @@ function viaHere(from: { target: string; path: string }, source: string, destina
   const first = name ? `cns cp${r} ${quote(shell, source)} .` : `cns cp${r} -T ${quote(shell, source)} ${quote(shell, here)}`;
   const then = `cns cp${r}${flags.noTargetDirectory ? " -T" : ""}${flags.all ? " --all" : ""} ${quote(shell, here)} ${quote(shell, destination)}`;
   return `cp copies to several devices only from this device. Copy the source here first, then from here:\n  ${first}\n  ${then}`;
+}
+
+/**
+ * cp --find copies the file it finds to this device only: a destination on a paired device, on
+ * several or on every one (--all) is refused, with the commands that copy it there, quoted for
+ * this device's shell.
+ */
+function refuseFindTo(pattern: string, destination: string, all: boolean): void {
+  const shell = process.platform === "win32" ? "pwsh" : "bash";
+  const to = all || destination.startsWith(":") ? { target: "," } : splitRemote(destination);
+  if (!destination) throw new Error("cp --find needs a destination here: cns cp --find NAME ., or a path on this device.");
+  if (!to) return;
+  const only = "cp --find copies the file it finds to this device only, so the destination is a path here.";
+  if (!all && !to.target.includes(",")) {
+    throw new Error(`${only} To copy it to ${to.target}, find it with cns find ${quote(shell, pattern)}, then copy it there: cns cp DEVICE:PATH ${quote(shell, destination)}`);
+  }
+  throw new Error(`${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find ${quote(shell, pattern)} .\n  cns cp${all ? " --all" : ""} ./NAME ${quote(shell, destination)}`);
 }
 
 /**
