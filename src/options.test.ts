@@ -549,7 +549,9 @@ test("cp --find and open --find take part of a file's name, and cp --find copies
   assert.throws(() => parseOptions(["cp", "-N", "studio:a", "."]), { message: "--newest goes with --find: cns cp --find NAME --newest DEST." });
   // A destination on a paired device, on several or on every one is refused, with the commands that copy the file there.
   const only = "cp --find copies the file it finds to this device only, so the destination is a path here.";
-  assert.throws(() => parseOptions(["cp", "--find", "my report", "studio:~/in"]), { message: `${only} To copy it to studio, find it with cns find my\\ report, then copy it there: cns cp DEVICE:PATH studio:~/in` });
+  assert.throws(() => parseOptions(["cp", "--find", "my report", "studio:~/in"]), { message: `${only} To copy it to studio, find it with cns find 'my report', then copy it there: cns cp DEVICE:PATH 'studio:~/in'` });
+  // Each word pastes as typed: a leading ~ stays, and a control character is an escape.
+  assert.throws(() => parseOptions(["cp", "--find", "~x\n", "studio:d"]), { message: `${only} To copy it to studio, find it with cns find $'~x\\n', then copy it there: cns cp DEVICE:PATH studio:d` });
   assert.throws(() => parseOptions(["cp", "--find", "report", "studio,pi:in/"]), { message: `${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find report .\n  cns cp ./NAME studio,pi:in/` });
   assert.throws(() => parseOptions(["cp", "--find", "--all", "report", ":in/"]), { message: `${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find report .\n  cns cp --all ./NAME :in/` });
   assert.throws(() => parseOptions(["cp", "--find", "--all", "report", "./in"]), { message: `${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find report .\n  cns cp --all ./NAME :PATH` });

@@ -11,6 +11,8 @@ import {
 import { peerFileExists } from "./peer-files.js";
 import { getPeer, resolvePeer } from "./peers.js";
 import { quote } from "./completion.js";
+import { strictlyPrintable } from "./errors.js";
+import { pasteWord } from "./paste.js";
 import { looksLikeOneOffCode } from "./one-off.js";
 import type { CodeRunConfig } from "./commands/one-off-cli.js";
 import { MAX_SCREEN_HISTORY, MAX_TIMEOUT_MS, sessionNameSchema } from "./shell.js";
@@ -470,9 +472,9 @@ function refuseFindTo(pattern: string, destination: string, all: boolean): void 
   if (!to) return;
   const only = "cp --find copies the file it finds to this device only, so the destination is a path here.";
   if (!all && !to.target.includes(",")) {
-    throw new Error(`${only} To copy it to ${to.target}, find it with cns find ${quote(shell, pattern)}, then copy it there: cns cp DEVICE:PATH ${quote(shell, destination)}`);
+    throw new Error(`${only} To copy it to ${strictlyPrintable(to.target)}, find it with cns find ${pasteWord(pattern, shell)}, then copy it there: cns cp DEVICE:PATH ${pasteWord(destination, shell)}`);
   }
-  throw new Error(`${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find ${quote(shell, pattern)} .\n  cns cp${all ? " --all" : ""} ./NAME ${all && !destination.startsWith(":") ? ":PATH" : quote(shell, destination)}`);
+  throw new Error(`${only} To copy it to several devices, copy it here first, then from here:\n  cns cp --find ${pasteWord(pattern, shell)} .\n  cns cp${all ? " --all" : ""} ./NAME ${all && !destination.startsWith(":") ? ":PATH" : pasteWord(destination, shell)}`);
 }
 
 /**

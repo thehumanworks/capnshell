@@ -2,12 +2,12 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { RemoteFiles } from "../console.js";
-import { quote } from "../completion.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import {
   hashFile, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "../files.js";
 import { isConfigRefusal } from "../files-grant-rules.js";
+import { pasteWord } from "../paste.js";
 import { explainDenial } from "../peers.js";
 import { MAX_WRITE_BYTES, type ShellInfo } from "../shell.js";
 import { RETRY_MAX_MS, RETRY_MIN_MS } from "../shell-recovery.js";
@@ -740,10 +740,15 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
   const existing = await relinked(() => to.stat(target));
   if (!options.noTargetDirectory && (to.directoryIntent(targetValue) || existing?.kind === "directory")) {
     const name = from.paths.basename(source);
-    if (!oneName(name)) {
-      // A device chose the name, as a Linux file named a\..\..\x.bat that Windows would read as a path: the copy needs one of its own.
-      const word = (text: string) => quote(process.platform === "win32" ? "pwsh" : "bash", strictlyPrintable(text));
-      throw new Error(`${strictlyPrintable(name || `${from.prefix}${source}`)} is not one file's name ${to.prefix ? `on ${to.prefix.slice(0, -1)}` : "here"}; give the copy a name: cns cp${described.kind === "directory" ? " -r" : ""} ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${to.paths.join(target, "NEWNAME")}`)}`);
+    // No name (a root) and . name the source directory itself, whose entries then go into the destination.
+    if (name !== "" && name !== "." && !oneName(name)) {
+      // .., or a name a device chose that is a path here, as a Linux file named a\..\..\x.bat on Windows: the copy needs a name of its own.
+      const word = (text: string) => pasteWord(text, process.platform === "win32" ? "pwsh" : "bash");
+      const r = described.kind === "directory" ? " -r" : "";
+      const named = `give the copy a name: cns cp${r} ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${to.paths.join(target, "NEWNAME")}`)}`;
+      throw new Error(name === ".."
+        ? `${strictlyPrintable(`${from.prefix}${source}`)} ends in .., which is no file's name. To copy what it holds into ${strictlyPrintable(`${to.prefix}${target}`)}: cns cp${r} -T ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${target}`)}; or ${named}`
+        : `${strictlyPrintable(name)} is not one file's name ${to.prefix ? `on ${to.prefix.slice(0, -1)}` : "here"}; ${named}`);
     }
     target = to.paths.join(target, name);
   } else if (existing && (existing.kind === "directory") !== (described.kind === "directory")) {

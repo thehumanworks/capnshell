@@ -75,7 +75,7 @@ test("cp --find and open --find copy or open the one file named like NAME, list 
 
   // A destination on a paired device is refused before anything is searched, with what to run.
   const there = await cns("cp", "--find", "budget", "studio:~/in/");
-  assert.deepEqual([there.code, there.stderr], [1, "cp --find copies the file it finds to this device only, so the destination is a path here. To copy it to studio, find it with cns find budget, then copy it there: cns cp DEVICE:PATH studio:~/in/\n"]);
+  assert.deepEqual([there.code, there.stderr], [1, "cp --find copies the file it finds to this device only, so the destination is a path here. To copy it to studio, find it with cns find budget, then copy it there: cns cp DEVICE:PATH 'studio:~/in/'\n"]);
 
   // DEVICE:PATH is as before.
   const plain = await cns("cp", `studio:${pdf}`, here("plain.pdf"));
