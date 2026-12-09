@@ -1,6 +1,6 @@
 import { authExitCode } from "./auth.js";
 import { columns, plain, type Paint } from "./color.js";
-import { errorMessage, printable } from "./errors.js";
+import { errorMessage, printable, strictlyPrintable } from "./errors.js";
 import { explainDenial, type Grant } from "./peers.js";
 import { describeExit } from "./session-text.js";
 import type { PtySessionInfo } from "./shell.js";
@@ -76,16 +76,17 @@ export async function listEverywhere<T extends FleetDevice>(devices: readonly T[
 
 /** One table of every listed session, with a header (`p` colors it for a terminal), or "" when no device holds any. */
 export function formatEverywhere(results: readonly DeviceSessions[], p: Paint = plain): string {
+  // Devices chose every cell but the first: each character shows as itself, so none can add a row.
   const rows = results.flatMap((result) => result.state !== "listed" ? [] : result.sessions.map((session) => [
-    result.device, session.name, session.exit ? describeExit(session.exit) : "running", `${session.cols}x${session.rows}`,
-    String(session.viewers), printable(session.title || session.command || "(login shell)"),
+    result.device, ...[session.name, session.exit ? describeExit(session.exit) : "running", `${session.cols}x${session.rows}`,
+      String(session.viewers), session.title || session.command || "(login shell)"].map(strictlyPrintable),
   ]));
   if (!rows.length) return "";
   return columns([["DEVICE", "NAME", "STATUS", "SIZE", "ATTACHED", "TITLE OR COMMAND"], ...rows], p, (cell, column) => column === 2 && cell === "running" ? "green" : undefined);
 }
 
 /** What a device that could not be listed says, as `device: state: reason`. */
-const unlisted = (result: Exclude<DeviceSessions, { state: "listed" }>) => `${result.device}: ${result.state === "not-granted" ? "not listed" : result.state}: ${result.reason}`;
+const unlisted = (result: Exclude<DeviceSessions, { state: "listed" }>) => `${result.device}: ${result.state === "not-granted" ? "not listed" : result.state}: ${strictlyPrintable(result.reason)}`;
 
 /** A line for each device that could not be listed, and a summary when nothing was listed at all. */
 export function notesEverywhere(results: readonly DeviceSessions[]): string[] {
@@ -111,12 +112,15 @@ export interface PickWords {
   listAll: string;
   /** What to run for a device that did not answer. */
   unreachable(device: string): string;
+  /** What the devices are called, in the plural: devices, or peers. */
+  noun: string;
 }
 const CLI_WORDS: PickWords = {
   none: (name) => `No paired device has a session named ${name}. cns sessions lists every device's sessions.`,
   listOne: (device) => `cns sessions ${device}`,
   listAll: "cns sessions",
   unreachable: (device) => `Run cns doctor ${device} to see why.`,
+  noun: "devices",
 };
 
 /**
@@ -137,7 +141,7 @@ export function pickDevice(results: readonly DeviceSessions[], name: string, aga
   const chosen = running.length ? running : found;
   const maybe = hidden.map((device) => `${device} may have one too, as it does not let this device list its sessions`);
   if (chosen.length > 1 || (chosen.length === 1 && writes && hidden.length)) {
-    const head = chosen.length > 1 ? `${chosen.length} devices have a session named ${name}` : `${chosen[0]!.device} has a session named ${name}`;
+    const head = chosen.length > 1 ? `${chosen.length} ${words.noun} have a session named ${name}` : `${chosen[0]!.device} has a session named ${name}`;
     throw new Error([[head, ...maybe].join("; ") + ". Name the one you mean:", ...[...chosen.map(({ device }) => device), ...hidden].map((device) => `  ${again(device)}`)].join("\n"));
   }
   if (!chosen.length) {
@@ -152,7 +156,7 @@ export function pickDevice(results: readonly DeviceSessions[], name: string, aga
   const ended = found.filter((match) => match.device !== device).map((match) => match.device);
   const silent = results.filter((result) => (result.state === "refused" || result.state === "unreachable") && !hidden.includes(result.device)).map((result) => result.device);
   const said = [
-    session.running ? `Using ${name} on ${device}` : `Using ${name} on ${device}, which has ended (${session.exit ? describeExit(session.exit) : "ended"}): no device runs one by that name`,
+    session.running ? `Using ${name} on ${device}` : `Using ${name} on ${device}, which has ended (${session.exit ? strictlyPrintable(describeExit(session.exit)) : "ended"}): no ${words.noun.slice(0, -1)} runs one by that name`,
     ...ended.length ? [`the one on ${ended.join(", ")} has ended`] : [],
     ...silent.length ? [`${silent.join(", ")} could not be listed (${words.listAll} says why)`] : [],
     ...maybe,

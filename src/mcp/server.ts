@@ -784,16 +784,38 @@ const failedNote = (target: McpTarget, result: Failed) => result.state !== "unre
  */
 async function sessionsEverywhere(link: Link, target: McpTarget, signal: AbortSignal): Promise<{ peers: Reachable[]; results: DeviceSessions[] }> {
   const { peers } = await choosePeers(link, target, undefined, "list sessions on");
-  const results = await listEverywhere(peers.map((peer) => ({ ...peer, outgoing: peer.grants as readonly Grant[] | undefined })), async (device) => {
+  const ask = async (device: Reachable) => {
     if (device.away) throw new Error(device.away);
-    return { sessions: await link.controller.ptySessions(await link.peer(device.name)) };
-  }, { signal });
+    // A peer's answer is its own: one that is not a session list leaves that peer unlisted, never the others.
+    const answer = listedSessions.safeParse(await link.controller.ptySessions(await link.peer(device.name)));
+    if (!answer.success) throw new Error(NOT_A_LIST);
+    return { sessions: answer.data as PtySessionInfo[] };
+  };
+  // AT_ONCE at a time, as find_files asks peers, each within its own time.
+  const results = (await atOnce(peers, (peer) => listEverywhere([{ ...peer, outgoing: peer.grants as readonly Grant[] | undefined }], ask, { signal }), signal)).flat();
   return { peers, results };
 }
 
+/** A daemon holds 16 named sessions: a peer that reports many more did not give a session list. */
+const MAX_LISTED_SESSIONS = 64;
+const NOT_A_LIST = `its answer was not a list of at most ${MAX_LISTED_SESSIONS} sessions`;
+/** Text a peer sent, cut to `max` characters. */
+const cut = (max: number) => z.string().transform((value) => value.length > max ? `${value.slice(0, max)}...` : value);
+/** The session list a peer's ptySessions answers with; what it leaves out of a newer cns's is filled in. */
+const listedSessions = z.array(z.object({
+  name: z.string().max(64), command: cut(1024).nullable(), cwd: cut(1024), pid: z.int(),
+  cols: z.int().min(0).max(100_000), rows: z.int().min(0).max(100_000), title: cut(256), startedAt: z.string().max(64), running: z.boolean(),
+  exit: z.object({
+    exitCode: z.int().nullable(), signal: z.string().max(64).nullable(), signalNumber: z.int().nullable().catch(null),
+    timedOut: z.boolean(), elapsedMs: z.number(), error: cut(1024).nullable(),
+  }).nullable(),
+  viewers: z.int().min(0), outputBytes: z.number().catch(0), owner: z.string().max(128).nullable().catch(null),
+})).max(MAX_LISTED_SESSIONS);
+
 /** The note for a peer whose sessions could not be listed: why, and what to run. */
-const unlistedNote = (target: McpTarget, result: Exclude<DeviceSessions, { state: "listed" }>) =>
-  strictlyPrintable(result.state === "unreachable" ? failedNote(target, result) : `${result.device}: ${result.state === "not-granted" ? "not listed" : result.state}: ${result.reason}`);
+const unlistedNote = (target: McpTarget, result: Exclude<DeviceSessions, { state: "listed" }>) => strictlyPrintable(
+  result.state === "unreachable" && result.reason !== NOT_A_LIST ? failedNote(target, result)
+    : `${result.device}: ${result.state === "not-granted" || result.reason === NOT_A_LIST ? "not listed" : result.state}: ${result.reason}`);
 
 /** Each line of `text`, which devices chose much of, with every character showing as itself. */
 const printableLines = (text: string) => text.split("\n").map(strictlyPrintable).join("\n");
@@ -803,7 +825,8 @@ const printableLines = (text: string) => text.split("\n").map(strictlyPrintable)
  * that runs the session `name`, found as cns keys --to NAME and cns screen NAME find it (pickDevice).
  * send_keys writes, so it uses none while a device that may run one too hides its list; one that did not answer adds a note.
  */
-async function sessionPeer(link: Link, target: McpTarget, tool: "send_keys" | "read_screen", args: { name: string; peer?: string }, signal: AbortSignal): Promise<{ peerId: string; device?: string; note?: string }> {
+async function sessionPeer(link: Link, target: McpTarget, tool: "send_keys" | "read_screen", args: { name: string; peer?: string }, signal: AbortSignal,
+  picks: (device: string) => void): Promise<{ peerId: string; device?: string; note?: string }> {
   if (args.peer !== undefined) return { peerId: await link.peer(args.peer) };
   const only = await link.peer(undefined).catch(() => undefined);
   if (only !== undefined) return { peerId: only };
@@ -822,9 +845,17 @@ async function sessionPeer(link: Link, target: McpTarget, tool: "send_keys" | "r
       listOne: (device) => `list_sessions with peer "${device}"`,
       listAll: "list_sessions",
       unreachable: (device) => target.unreachable?.(device) ?? `Run cns doctor ${device} to see why.`,
+      noun: "peers",
     } });
-  } catch (error) { throw new Error(printableLines(errorMessage(error)), { cause: error }); }
-  return { peerId: await link.peer(picked.device), device: picked.device, note: printableLines(picked.note ?? `Using ${args.name} on ${picked.device}.`) };
+  } catch (error) {
+    // A peer that refused to list, where its grants are not known, stops it no more once it lets this server list them.
+    const allow = results.flatMap((result) => result.state === "refused" && hidden.includes(result.device)
+      ? [`For ${tool} without peer, let ${result.device} list its sessions here: ${result.reason}`] : []);
+    throw new Error([errorMessage(error), ...allow].map(printableLines).join("\n"), { cause: error });
+  }
+  picks(picked.device);
+  // A real note is one line: clean as one string, so a line break a device sent cannot start a line of its own.
+  return { peerId: await link.peer(picked.device), device: picked.device, note: strictlyPrintable(picked.note ?? `Using ${args.name} on ${picked.device}.`) };
 }
 
 /** How find_files' messages name its arguments, where cns find's name its options. */
@@ -875,7 +906,7 @@ export interface ToolCall {
   /** False for an error result, or a call that was cancelled or threw. */
   ok: boolean;
   elapsedMs: number;
-  /** The peer send_keys or read_screen without peer used, when it found it by the session's name. */
+  /** The peer send_keys or read_screen without peer found by the session's name, also when the call then failed there. */
   peer?: string;
 }
 
@@ -910,6 +941,9 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
   } : {};
   const passed = names.length ? `\n- Variables from where this server runs can be set for programs by name: pass env, such as ["${names[0]}"], to run_command or start_session. They are ${names.join(", ")}. Do not print them.` : "";
   const mcp = new McpServer({ name: "cns", title: "Cap'n Shell", version: CNS_VERSION }, { instructions: instructions + passed });
+  /** The peer each send_keys or read_screen call found by its session's name, for onCall. */
+  const picks = new WeakMap<ServerContext, string>();
+  const picker = (ctx: ServerContext) => (device: string) => { picks.set(ctx, device); };
   // Tools left out are never registered, so a client cannot list or call them.
   const server = {
     registerTool: ((name: ToolName, config: never, handler: (args: Record<string, unknown>, ctx: ServerContext) => Promise<CallToolResult>) => {
@@ -918,15 +952,13 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
       return mcp.registerTool(name, config, (async (args: Record<string, unknown>, ctx: ServerContext) => {
         const started = Date.now();
         let ok = false;
-        let used: string | undefined;
         try {
           const result = await handler(args, ctx);
           ok = !result.isError;
-          // This server's own name for the peer it chose, never one a device sent.
-          const picked = (result.structuredContent as { peer?: unknown } | undefined)?.peer;
-          if ((name === "send_keys" || name === "read_screen") && args.peer === undefined && typeof picked === "string") used = picked;
           return result;
         } finally {
+          // This server's own name for the peer it chose by a session's name, also when the call then failed there.
+          const used = picks.get(ctx);
           try { onCall({ tool: name, args, ok, elapsedMs: Date.now() - started, ...used === undefined ? {} : { peer: used } }); } catch { /* An audit failure never fails the call. */ }
         }
       }) as never);
@@ -1086,7 +1118,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     outputSchema: keysOutput,
     annotations: destructive,
   }, async (args, ctx) => invoke(target, ctx, args.until === undefined ? undefined : `Waiting for ${JSON.stringify(args.until)}`, async (link) => {
-    const { peerId, device, note } = await sessionPeer(link, target, "send_keys", args, ctx.mcpReq.signal);
+    const { peerId, device, note } = await sessionPeer(link, target, "send_keys", args, ctx.mcpReq.signal, picker(ctx));
     return await withSession(link, peerId, args.name, async (session) => {
       await session.keys(args.keys, { literal: args.literal });
       const sent = `${note ? `[${note}]\n` : ""}Sent ${args.keys.length} item${args.keys.length === 1 ? "" : "s"} to ${args.name}${device ? ` on ${device}` : ""}.`;
@@ -1107,7 +1139,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     outputSchema: z.object({ ...viewSchema, peer: z.string().optional().describe(pickedPeer), note: z.string().optional().describe(pickedNote) }),
     annotations: observing,
   }, async (args, ctx) => invoke(target, ctx, args.until === undefined ? undefined : `Waiting for ${JSON.stringify(args.until)}`, async (link) => {
-    const { peerId, device, note } = await sessionPeer(link, target, "read_screen", args, ctx.mcpReq.signal);
+    const { peerId, device, note } = await sessionPeer(link, target, "read_screen", args, ctx.mcpReq.signal, picker(ctx));
     const view = await withSession(link, peerId, args.name, (session) => look(session, args));
     return { text: `${note ? `[${note}]\n` : ""}${describeView(args.name, view, args)}`, structured: { ...view, ...device ? { peer: device, note } : {} } };
   }));

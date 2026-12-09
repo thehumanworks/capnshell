@@ -64,11 +64,12 @@ test("through the gateway, list_sessions lists the sessions of each device appro
   assert.match(text(read), /^\[Using build on alpha; gamma may have one too, as it does not let this device list its sessions\.\]\n/);
   const refused = await all.callTool({ name: "send_keys", arguments: { name: "build", keys: ["x"] } });
   assert.equal(refused.isError, true);
-  assert.equal(text(refused), 'alpha has a session named build; gamma may have one too, as it does not let this device list its sessions. Name the one you mean:\n  send_keys with peer "alpha"\n  send_keys with peer "gamma"');
+  const allow = (tool: string) => `For ${tool} without peer, let gamma list its sessions here: Permission denied: sessions:list not granted to gateway. To allow it, run on gamma: cns peer grant gateway sessions:list`;
+  assert.equal(text(refused), 'alpha has a session named build; gamma may have one too, as it does not let this device list its sessions. Name the one you mean:\n  send_keys with peer "alpha"\n  send_keys with peer "gamma"\n' + allow("send_keys"));
   const both = await all.callTool({ name: "read_screen", arguments: { name: "agent" } });
   assert.equal(both.isError, true);
-  assert.equal(text(both), "2 devices have a session named agent; gamma may have one too, as it does not let this device list its sessions. Name the one you mean:\n" +
-    '  read_screen with peer "alpha"\n  read_screen with peer "beta"\n  read_screen with peer "gamma"');
+  assert.equal(text(both), "2 peers have a session named agent; gamma may have one too, as it does not let this device list its sessions. Name the one you mean:\n" +
+    `  read_screen with peer "alpha"\n  read_screen with peer "beta"\n  read_screen with peer "gamma"\n${allow("read_screen")}`);
 
   // A connector approved for alpha and beta types into build on alpha; one for beta alone never reaches alpha's.
   const pairOnly = await connector(t, object, [key("alpha"), key("beta")]);
