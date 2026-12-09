@@ -1019,6 +1019,18 @@ test("a name a Windows destination cannot store as given is refused before anyth
   assert.equal(await copy(from, "/srv/tree", pc, "C:\\in", { recursive: true, skipped: (entry, reason) => skipped.push(`${entry}: ${reason}`) }), UNSTORABLE.length);
   assert.deepEqual([...written.keys()], ["C:\\in\\tree\\ok.txt"]);
   assert.deepEqual(skipped, [...UNSTORABLE].sort().map((name) => `nas:/srv/tree/${name}: a name Windows cannot store as given (${UNSTORABLE_WHY})`));
+  // Entries that are no name at all, or a path, are skipped as before: not the name of one entry.
+  const odd = heldSide(path.posix, new Map([["/srv/odd/ok.txt", bytes]]), new Set(["/srv", "/srv/odd"]));
+  const listing: Side = { ...odd, list: async (directory) => directory === "/srv/odd"
+    ? [{ name: "..", kind: "directory" }, { name: ".", kind: "directory" }, { name: "", kind: "file" }, { name: "../escape", kind: "file" }, { name: "ok.txt", kind: "file" }]
+    : odd.list(directory) };
+  const oddWritten = new Map<string, Uint8Array>();
+  const oddFolders = new Set(["C:\\in"]);
+  const oddSkipped: string[] = [];
+  assert.equal(await copy(listing, "/srv/odd", heldSide(path.win32, oddWritten, oddFolders), "C:\\in", { recursive: true, skipped: (entry, reason) => oddSkipped.push(`${entry}: ${reason}`) }), 4);
+  assert.deepEqual(oddSkipped, ["", "..", ".", "../escape"].sort().map((name) => `nas:/srv/odd/${name}: not the name of one entry`));
+  assert.deepEqual([...oddWritten.keys()], ["C:\\in\\odd\\ok.txt"]);
+  assert.deepEqual([...oddFolders].sort(), ["C:\\in", "C:\\in\\odd"]);
   // With a name of its own, such a file is copied.
   await copy(from, "/srv/tree/nul", pc, "C:\\in\\null.bin");
   assert.deepEqual(written.get("C:\\in\\null.bin"), bytes);

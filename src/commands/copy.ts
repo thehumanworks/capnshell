@@ -739,7 +739,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
   // A name from a listing, or the source's own, is one entry's, never a path: on either side's separators, nor on Windows a stream's name.
   const separators = from.paths.sep === "\\" || to.paths.sep === "\\" ? /[\\/:\0]/ : /[/\0]/;
   // A Windows destination cannot store some other names as given: it would lose the bytes to a device or store them under another name.
-  const unstorable = (name: string) => to.paths.sep === "\\" && !separators.test(name) && !partOfPath(name, "win32");
+  const unstorable = (name: string) => to.paths.sep === "\\" && name !== "" && name !== "." && name !== ".." && !separators.test(name) && !partOfPath(name, "win32");
   const oneName = (name: string) => name !== "" && name !== "." && name !== ".." && !separators.test(name) && !unstorable(name);
   let target = to.resolve(targetValue);
   const existing = await relinked(() => to.stat(target));
@@ -762,7 +762,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
   } else {
     // The name typed for the copy itself is written as given, so on Windows it must be one Windows stores: nul would take the bytes.
     const typed = to.paths.basename(target);
-    if (typed !== "" && typed !== "." && typed !== ".." && unstorable(typed)) {
+    if (unstorable(typed)) {
       const T = options.noTargetDirectory ? " -T" : "";
       throw new Error(`${strictlyPrintable(typed)} is a name Windows cannot store as given ${there} (${WINDOWS_NAMES}); give the copy another name: cns cp${r}${T} ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${to.paths.join(to.paths.dirname(target), "NEWNAME")}`)}`);
     }
