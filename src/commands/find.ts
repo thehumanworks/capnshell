@@ -12,7 +12,8 @@ import { MAX_TIMEOUT_MS } from "../shell.js";
 import { printableJson } from "./audit-cli.js";
 import { atOnce, summaryLine } from "./multi-run.js";
 import { opens } from "./open.js";
-import { pasteWord, takesTokenFile } from "./sessions-everywhere.js";
+import { pasteWord } from "../paste.js";
+import { takesTokenFile } from "./sessions-everywhere.js";
 
 /**
  * `cns find PATTERN [DEVICE...]`: the files whose names match PATTERN on each paired device that

@@ -4,7 +4,8 @@ import test from "node:test";
 import { AuthError } from "./auth.js";
 import { everywhereExitCode, formatEverywhere, listEverywhere, notesEverywhere, pickDevice, type DeviceSessions, type FleetDevice } from "./fleet-sessions.js";
 import type { PtySessionInfo } from "./shell.js";
-import { pasteWord, withDevice } from "./commands/sessions-everywhere.js";
+import { withDevice } from "./commands/sessions-everywhere.js";
+import { pasteWord } from "./paste.js";
 
 const LISTING = ["sessions:list"] as const;
 const device = (name: string, outgoing: FleetDevice["outgoing"] = LISTING): FleetDevice => ({ name, outgoing });
