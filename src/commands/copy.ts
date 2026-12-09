@@ -4,7 +4,7 @@ import path from "node:path";
 import type { RemoteFiles } from "../console.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import {
-  hashFile, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
+  hashFile, MAX_DIRECTORY_ENTRIES, openRegular, partName, partOfPath, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "../files.js";
 import { isConfigRefusal } from "../files-grant-rules.js";
 import { pasteWord } from "../paste.js";
@@ -701,16 +701,8 @@ export interface CopyOptions {
   copied?: (source: string, target: string, size: number) => void;
 }
 
-/**
- * A Windows device name, such as nul or COM1, alone or with an extension: Windows opens the
- * device instead of a file of that name, so its bytes are lost or go to the device. cns cp and
- * cns open both go by it.
- */
-export const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³]|conin\$|conout\$) *(\.|$)/i;
-/** What windowsStores refuses, for messages. */
+/** What a Windows destination cannot store as given (partOfPath on Windows), for messages. */
 const WINDOWS_NAMES = "a device name such as nul or aux.txt, a name ending in a dot or a space, or one holding a control character or < > \" | ? *";
-/** Whether Windows stores a file under `name` as given: not a device name, not ending in a dot or space, and none of the characters it forbids. */
-export const windowsStores = (name: string) => !WINDOWS_DEVICE.test(name) && !/[. ]$/.test(name) && !/[\x00-\x1f<>:"/\\|?*]/.test(name);
 
 /**
  * The source at `value` on `from`, as copy takes it: its absolute path and what it is. Refused
@@ -747,7 +739,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
   // A name from a listing, or the source's own, is one entry's, never a path: on either side's separators, nor on Windows a stream's name.
   const separators = from.paths.sep === "\\" || to.paths.sep === "\\" ? /[\\/:\0]/ : /[/\0]/;
   // A Windows destination cannot store some other names as given: it would lose the bytes to a device or store them under another name.
-  const unstorable = (name: string) => to.paths.sep === "\\" && !separators.test(name) && !windowsStores(name);
+  const unstorable = (name: string) => to.paths.sep === "\\" && !separators.test(name) && !partOfPath(name, "win32");
   const oneName = (name: string) => name !== "" && name !== "." && name !== ".." && !separators.test(name) && !unstorable(name);
   let target = to.resolve(targetValue);
   const existing = await relinked(() => to.stat(target));

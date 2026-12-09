@@ -4,9 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { quote } from "../completion.js";
 import { strictlyPrintable } from "../errors.js";
+import { WINDOWS_DEVICE } from "../files.js";
 import { powershell } from "../platform.js";
 import { programEnv } from "../program-env.js";
-import { copy, localSide, WINDOWS_DEVICE, type Side } from "./copy.js";
+import { copy, localSide, type Side } from "./copy.js";
 
 /**
  * cns open DEVICE:PATH: copy one file, with the files grant and the code cns cp uses, into a

@@ -427,6 +427,12 @@ export async function renameFile(from: string, to: string, options: RenameOption
 }
 
 /**
+ * A Windows device name, such as NUL, COM1 or CONIN$, alone or with any extension: Windows opens
+ * the device for it, never a file. cns cp, cns open and cns mount all go by it.
+ */
+export const WINDOWS_DEVICE = /^(con|prn|aux|nul|(com|lpt)[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$|clock\$)(\.|$)/i;
+
+/**
  * Whether `name` can be one part of a path on a device that runs `platform`: not empty, `.` or
  * `..`, and without `/` or NUL; on Windows also without `\ : * ? " < > |` or a control character,
  * a trailing dot or space, or CON, PRN, AUX, NUL, COM1-9 or LPT1-9 with any extension, so that
@@ -434,7 +440,7 @@ export async function renameFile(from: string, to: string, options: RenameOption
  */
 export function partOfPath(name: string, platform: string = process.platform): boolean {
   if (!name || name === "." || name === ".." || /[/\0]/.test(name)) return false;
-  return platform !== "win32" || !(/[\\:*?"<>|\x00-\x1f]|[. ]$/.test(name) || /^(con|prn|aux|nul|(com|lpt)[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$|clock\$)(\.|$)/i.test(name));
+  return platform !== "win32" || !(/[\\:*?"<>|\x00-\x1f]|[. ]$/.test(name) || WINDOWS_DEVICE.test(name));
 }
 
 /** A refusal whose message starts with its code, as the system's errors do, so a caller can tell it over RPC. */
