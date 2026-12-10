@@ -6,6 +6,7 @@ import { shouldAsk } from "./fleet-sessions.js";
 import { loadIdentity } from "./identity.js";
 import { splitRemote } from "./options.js";
 import { reachablePeers, type Grant, type PeerEntry } from "./peers.js";
+import { readJobs, savedJobsFile } from "./saved-jobs.js";
 import { sessionNameSchema, type PtySessionInfo, type ShellInfo } from "./shell.js";
 import { plain } from "./terminal.js";
 
@@ -36,6 +37,7 @@ const OPERANDS: Record<string, readonly string[]> = {
   run: ["device"], shell: ["device"], sessions: ["device"], keys: ["device", "session"], screen: ["device|session", "session"], kill: ["device", "session"],
   cp: ["copy", "copies"], open: ["copy"], find: ["pattern", "device..."], ui: ["target"], mcp: ["device"], doctor: ["device"], upgrade: ["device"], wake: ["device"], forward: ["device"], proxy: ["device"], mount: ["folder..."],
   "peer remove": ["device"], "peer grant": ["device"], "peer revoke": ["device"], "peer address": ["device"],
+  task: ["job"], "task rm": ["job"], "task add": ["name", "device"],
 };
 /** With --find, cns cp and cns open take part of a file's name, and cp a path here: nothing is offered, and the shell completes local files. */
 const FOUND_OPERANDS: Record<string, readonly string[]> = { cp: ["pattern", "local"], open: ["pattern"] };
@@ -58,6 +60,8 @@ export interface Lookups {
   devices(): Array<{ name: string; outgoing: readonly Grant[] }>;
   /** The device's shell through the local daemon's standing link, or undefined when there is none. Never dials. */
   borrow(device: string, signal: AbortSignal): Promise<Borrowed | undefined>;
+  /** The names of the jobs saved here (cns task), beside the daemon's state `state` names. */
+  jobs?(state?: string): string[];
 }
 
 /** This device's records, and the links its daemon lends. */
@@ -67,6 +71,8 @@ export function localLookups(): Lookups {
   const peers = () => saved ??= (() => { try { return reachablePeers(() => {}); } catch { return []; } })();
   return {
     devices: () => peers().map((peer) => ({ name: peer.name, outgoing: peer.grants.outgoing })),
+    // A file that cannot be read offers nothing; cns task says why.
+    jobs: (state) => { try { return readJobs(savedJobsFile(state)).map((job) => job.name); } catch { return []; } },
     async borrow(name, signal) {
       const peer = peers().find((entry) => entry.name === name);
       const identity = peer && loadIdentity();
@@ -177,6 +183,7 @@ export async function complete(program: AnyCommand, words: readonly string[], lo
     if (kind === "device") return devices();
     if (kind === "session") return await sessions();
     if (kind === "device|session") return [...devices(), ...await sessions()];
+    if (kind === "job") return lookups.jobs?.(values.get("state")) ?? [];
     if (kind === "target") {
       // cns ui DEVICE or DEVICE/SESSION.
       const slash = current.indexOf("/");
@@ -204,7 +211,8 @@ export async function complete(program: AnyCommand, words: readonly string[], lo
   if (pending) found = await offer(OTHER_DEVICES.has(commandPath(command)) ? undefined : VALUES[pending.name], choices(pending));
   else if (delimited) found = [];
   else if (current.startsWith("-")) found = flagsOf(command).map(long);
-  else if (!operands.length && command.subcommands.length) found = command.subcommands.filter(listed).map((sub) => sub.name);
+  // A command with subcommands may take an operand in their place too, as cns task NAME does.
+  else if (!operands.length && command.subcommands.length) found = [...command.subcommands.filter(listed).map((sub) => sub.name), ...await offer(kinds[0])];
   else {
     // With --device, the DEVICE operand is left out; with cns keys --to, every operand is typed.
     const shifted = values.has("to") ? [] : values.has("device") && deviceFirst ? kinds.slice(1) : kinds;

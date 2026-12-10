@@ -320,3 +320,33 @@ test("quoting for bash and PowerShell reads back as the name it quotes", () => {
   assert.equal(unquote("pwsh", "'it''s'"), "it's");
   assert.equal(unquote("zsh", "a\\ b"), "a\\ b");
 });
+
+test("cns task completes its subcommands and the saved jobs, rm a saved job, and add a device after the name", async () => {
+  const { fake } = lookups({ studio, nas: {} });
+  const asked: Array<string | undefined> = [];
+  const withJobs: Lookups = { ...fake, jobs: (state) => { asked.push(state); return ["watch", "agent"]; } };
+  const offered = (words: string[]) => complete(program, words, withJobs);
+  assert.deepEqual(await offered(["task", ""]), ["add", "agent", "help", "list", "rm", "watch"]);
+  assert.deepEqual(await offered(["task", "w"]), ["watch"]);
+  assert.deepEqual(await offered(["task", "rm", ""]), ["agent", "watch"]);
+  assert.deepEqual(await offered(["task", "add", ""]), []);
+  assert.deepEqual(await offered(["task", "add", "build", ""]), ["nas", "studio"]);
+  assert.deepEqual(await offered(["task", "add", "build", "studio", ""]), []);
+  assert.deepEqual(await offered(["task", "add", "build", "studio", "--", ""]), []);
+  // --state names the daemon's state, beside which the jobs are kept.
+  await offered(["task", "--state", "/srv/other.json", ""]);
+  assert.equal(asked.at(-1), "/srv/other.json");
+  // Without jobs, only the subcommands; a command with subcommands and no operand offers only them.
+  assert.deepEqual(await complete(program, ["task", ""], fake), ["add", "help", "list", "rm"]);
+  assert.deepEqual(await offered(["queue", ""]), ["cancel", "help", "list"]);
+});
+
+test("the saved jobs complete from the file beside the daemon's state, and a damaged one offers none", (t) => {
+  const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "cns-complete-jobs-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const state = path.join(home, "daemon.json");
+  writeFileSync(path.join(home, "daemon-tasks.json"), JSON.stringify({ version: 1, jobs: [{ name: "watch", device: "studio", publicKey: generateIdentity().publicKey, command: "make", savedAt: 1 }] }), { mode: 0o600 });
+  assert.deepEqual(localLookups().jobs!(state), ["watch"]);
+  writeFileSync(path.join(home, "daemon-tasks.json"), "{", { mode: 0o600 });
+  assert.deepEqual(localLookups().jobs!(state), []);
+});
