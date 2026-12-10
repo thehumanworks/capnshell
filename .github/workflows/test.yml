@@ -12,6 +12,8 @@ on:
       - src/**
       - pi/**
       - gateway/**
+      - relay/**
+      - tools/wrangler/**
       - lint/**
       - skills/**
       - scripts/install.sh
@@ -56,6 +58,32 @@ jobs:
       - name: Install ripgrep
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
       - run: bun run test
+
+  # Both Workers build with the pinned wrangler, as a deploy would build them. The tests run their
+  # code under Bun, which resolves bun:* and Bun-only modules that a Worker cannot; 2.40.0 to 2.42.0
+  # shipped a gateway that would not build. A dry run uploads nothing and needs no credentials.
+  workers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile --ignore-scripts
+      # wrangler with its whole dependency tree locked, apart from the root lock the Nix build hashes.
+      - run: bun install --frozen-lockfile --ignore-scripts
+        working-directory: tools/wrangler
+      - name: Build the relay
+        run: node ../tools/wrangler/node_modules/wrangler/bin/wrangler.js deploy --dry-run
+        working-directory: relay
+      - name: Build the gateway
+        run: node ../tools/wrangler/node_modules/wrangler/bin/wrangler.js deploy --dry-run
+        working-directory: gateway
 
   # The formal rules in specs/: every Quint model typechecks, its scenarios pass, and TLC visits
   # every state it can reach without finding a rule broken.

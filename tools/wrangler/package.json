@@ -1,0 +1,8 @@
+{
+  "name": "cns-deploy-wrangler",
+  "private": true,
+  "description": "The one wrangler, with its whole dependency tree locked, that scripts/deploy-workers.ts runs. Its version is WRANGLER in src/worker-versions.ts (src/worker-versions.test.ts checks). Install with: bun install --frozen-lockfile --ignore-scripts",
+  "dependencies": {
+    "wrangler": "4.151.3"
+  }
+}

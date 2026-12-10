@@ -2,7 +2,7 @@ import path from "node:path";
 import { z } from "zod";
 import { infoSchema } from "./commands/connect-device.js";
 import { remotePath } from "./commands/copy.js";
-import { failure, type Outcome } from "./commands/multi-run.js";
+import { failure, type Outcome } from "./at-once.js";
 import type { DeviceLink } from "./device-link.js";
 import { errorMessage } from "./errors.js";
 import { isConfigRefusal } from "./files-grant-rules.js";

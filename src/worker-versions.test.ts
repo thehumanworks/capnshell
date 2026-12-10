@@ -58,6 +58,13 @@ test("every wrangler command cns, its READMEs and the Workers' configuration giv
   assert.ok(files.includes(path.join("gateway", "README.md")) && files.includes(path.join("src", "commands", "gateway.ts")));
 });
 
+test("tools/wrangler, which scripts/deploy-workers.ts runs, locks the one pinned wrangler", async () => {
+  const root = path.join(import.meta.dir, "..");
+  const tools = await Bun.file(path.join(root, "tools", "wrangler", "package.json")).json() as { dependencies: Record<string, string> };
+  assert.deepEqual(tools.dependencies, { wrangler: WRANGLER.split("@")[1] });
+  assert.ok((await Bun.file(path.join(root, "tools", "wrangler", "bun.lock")).text()).includes(`"${WRANGLER}"`), "tools/wrangler/bun.lock locks another wrangler: bun install there");
+});
+
 test("a Worker's version is read only as three numbers on its first line, never as whatever it sent", () => {
   assert.equal(statedVersion("relay", "cns relay 2.20.0\n"), "2.20.0");
   assert.equal(statedVersion("relay", "cns relay 10.0.12"), "10.0.12");

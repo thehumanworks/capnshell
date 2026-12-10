@@ -1,15 +1,14 @@
 import { RpcTarget } from "capnweb";
-import { authExitCode } from "../auth.js";
 import { filterFor, secretsOf, type OutputFilter } from "../concealed-output.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
-import { errorMessage, strictlyPrintable } from "../errors.js";
+import { strictlyPrintable } from "../errors.js";
 import { ensureIdentity, type Identity } from "../identity.js";
 import type { ExpectedPeer, PeerConfig } from "../options.js";
-import { explainDenial } from "../peers.js";
 import { secureReady } from "../secure.js";
 import { describeExit } from "../session-text.js";
-import type { ExecResult, ExecSink } from "../shell.js";
+import type { ExecSink } from "../shell.js";
 import { plain } from "../terminal.js";
+import { AT_ONCE, atOnce, failure, type Outcome } from "../at-once.js";
 import { beforeSecrets, commandExitCode, StdioSink } from "./one-shot.js";
 
 /**
@@ -18,20 +17,12 @@ import { beforeSecrets, commandExitCode, StdioSink } from "./one-shot.js";
  * of output starts with the device's name; a line per device on stderr then says how it ended.
  */
 
-/** Devices the command runs on at once; the others wait for a place. */
-export const AT_ONCE = 8;
 /** A line that grows past this without a newline is printed as it is, so it cannot fill memory. */
 const MAX_LINE_BYTES = 64 * 1024;
 const NEWLINE = Buffer.from("\n");
 
-export type Outcome =
-  | { device: string; state: "exited"; exit: Pick<ExecResult, "exitCode" | "signal" | "signalNumber" | "timedOut"> }
-  /** The device refused: it no longer accepts this one, or does not grant it shell. */
-  | { device: string; state: "refused"; reason: string }
-  /** No connection to the device. */
-  | { device: string; state: "unreachable"; reason: string }
-  /** Connected, but the command did not finish there, as when the link ended. */
-  | { device: string; state: "failed"; reason: string };
+// Shared with the MCP server, which the gateway Worker bundles, from a module that reaches no CLI command (at-once.ts).
+export { AT_ONCE, atOnce, failure, type Outcome };
 
 /** One device's output, as lines that each start with its name; the command's bytes are left as they are. */
 export class PrefixedLines {
@@ -80,13 +71,6 @@ class DeviceSink extends RpcTarget implements ExecSink {
   }
 }
 
-/** A refusal, with the command that allows it, or else `otherwise`: a closed connection is no refusal. */
-export function failure(device: string, error: unknown, otherwise: "unreachable" | "failed"): Exclude<Outcome, { state: "exited" }> {
-  const message = errorMessage(error);
-  if (authExitCode(error) !== 1) return { device, state: "refused", reason: explainDenial(message, device) };
-  return { device, state: otherwise, reason: message };
-}
-
 /** The line that says how the command ended on a device. */
 export function summaryLine(outcome: Outcome): string {
   const { device } = outcome;
@@ -95,19 +79,6 @@ export function summaryLine(outcome: Outcome): string {
     : `${outcome.state}: ${outcome.reason}`;
   // Devices chose much of it: each character shows as itself.
   return strictlyPrintable(`cns: ${device}: ${said}`);
-}
-
-/** `work` on each of `devices`, AT_ONCE at a time, until `signal` aborts; each result where its device was. */
-export async function atOnce<T, R>(devices: readonly T[], work: (device: T) => Promise<R>, signal?: AbortSignal): Promise<R[]> {
-  const results: R[] = [];
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(AT_ONCE, devices.length) }, async () => {
-    while (next < devices.length && !signal?.aborted) {
-      const at = next++;
-      results[at] = await work(devices[at]!);
-    }
-  }));
-  return results;
 }
 
 /** 0 when the command exited 0 on every device, else 1. */
