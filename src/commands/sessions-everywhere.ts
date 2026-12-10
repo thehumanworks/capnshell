@@ -60,13 +60,17 @@ function peekDevices(name: string | undefined): UiDevice[] {
   return reachablePeers().map((peer) => ({ name: peer.name, publicKey: peer.publicKey, addresses: peer.addresses, outgoing: peer.grants.outgoing }));
 }
 
-/** `promise`, or an error once `deadline` has passed. */
-function within<T>(promise: Promise<T>, deadline: number): Promise<T> {
+/** `promise`, or `late` once `deadline` has passed, or the reason `signal` gives once it aborts. */
+function within<T>(promise: Promise<T>, deadline: number, late: Error, signal?: AbortSignal): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no screen within ${Math.round(LIST_TIMEOUT_MS / 1000)} seconds`)), Math.max(0, deadline - Date.now()));
+  let stop = () => {};
+  const ended = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(late), Math.max(0, deadline - Date.now()));
+    stop = () => reject(signal!.reason);
+    if (signal?.aborted) stop();
+    signal?.addEventListener("abort", stop, { once: true });
   });
-  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+  return Promise.race([promise, ended]).finally(() => { clearTimeout(timer); signal?.removeEventListener("abort", stop); });
 }
 
 /** A session's screen as cns screen reads it: a handle on the session, one capture, and the handle released. Nothing attaches. */
@@ -98,16 +102,21 @@ async function peekAll(devices: readonly UiDevice[], links: Links, count: number
     }
     const open = link;
     let hint: string | undefined;
+    const late = new Error(`no screen within ${Math.round(LIST_TIMEOUT_MS / 1000)} seconds`);
+    let slow = false;
     const shown = await Promise.all(result!.sessions.slice(0, MAX_PEEK_SESSIONS).map(async (session): Promise<PeekedSession> => {
-      try { return { ...session, lines: lastLines(await within(readScreen(open, session.name), deadline), count) }; }
+      try { return { ...session, lines: lastLines(await within(readScreen(open, session.name), deadline, late, signal), count) }; }
       catch (error) {
+        signal?.throwIfAborted();
+        slow ||= error === late;
         // The device chose the message: one short line, and the command that allows viewing when it refused for want of a grant.
         const message = strictlyPrintable(shorten(errorMessage(error), MAX_REASON_CHARS));
         hint ??= allowHint(message, device.name);
         return { ...session, error: message };
       }
     }));
-    if (!open.open) links.drop(device.name);
+    // A link with a screen still unread is closed, which ends the read, so a device that never answers holds nothing open.
+    if (!open.open || slow) links.drop(device.name);
     return { ...result!, sessions: [...shown, ...result!.sessions.slice(MAX_PEEK_SESSIONS)], ...hint ? { hint: strictlyPrintable(hint) } : {} };
   }));
 }
