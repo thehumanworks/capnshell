@@ -1,7 +1,6 @@
-import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { checkPrivateDirectory, makePrivateDirectory } from "./config.js";
+import { checkPrivateDirectory, configDirectory, makePrivateDirectory } from "./config.js";
 import { errorMessage, printable } from "./errors.js";
 import { peerNamePattern, readPrivateFile, writeAtomically } from "./peer-files.js";
 import { publicKeySchema } from "./peers.js";
@@ -9,8 +8,8 @@ import { sessionNameSchema } from "./pty.js";
 
 /*
  * Saved jobs, for cns task (docs/adr/0036-saved-jobs.md): the jobs a person starts again and
- * again, each a command in a folder on one paired device. They are kept in one private file
- * beside this device's daemon state, written whole or not at all, and read with a strict schema.
+ * again, each a command in a folder on one paired device. They are kept in one private file in
+ * this device's configuration folder, written whole or not at all, and read with a strict schema.
  * A job starts as the named session of its own name, under the device's sessions grants: the file
  * holds names, a key, a folder and a command as typed, and nothing that reaches another device
  * but through cns shell's own calls. cns writes no secret's value here, and a person should not either.
@@ -44,20 +43,33 @@ const fileSchema = z.strictObject({
   jobs: z.array(jobSchema).max(MAX_JOBS).refine((jobs) => new Set(jobs.map((job) => job.name)).size === jobs.length, "Two jobs have the same name."),
 });
 
-/** The file that holds the saved jobs, beside the daemon's state: ~/.cns/daemon-tasks.json by default, as --state says. */
+/**
+ * The file that holds the saved jobs: daemon-tasks.json in this device's configuration folder
+ * (configDirectory: ~/.cns, or CNS_CONFIG_DIR), where its peers and queued commands are; with
+ * --state FILE, beside FILE, as FILE without .json plus -tasks.json, as kept forwards are.
+ */
 export function savedJobsFile(state?: string): string {
-  const file = path.resolve(state ?? path.join(os.homedir(), ".cns", "daemon.json"));
+  if (state === undefined) return path.join(configDirectory(), "daemon-tasks.json");
+  const file = path.resolve(state);
   return path.join(path.dirname(file), `${path.basename(file, ".json")}-tasks.json`);
 }
 
-/** Every saved job, in the order saved; [] when none is. A file that is not private, or is damaged, is an error that names it and says what to do. */
+/**
+ * Every saved job, in the order saved; [] when none is. The file must be a private regular file
+ * (readPrivateFile: its mode on POSIX) in a private folder (checkPrivateDirectory: owner and mode
+ * on POSIX, the ACL on Windows, where a file's own mode says nothing), or nothing is read from it.
+ * A file that is damaged is an error that names it and says what to do.
+ */
 export function readJobs(file: string): SavedJob[] {
-  try {
-    const text = readPrivateFile(file, "The saved jobs' file", MAX_FILE_BYTES);
-    return text === undefined ? [] : fileSchema.parse(JSON.parse(text)).jobs;
-  } catch (error) {
-    throw new Error(`Cannot read the saved jobs from ${file}: ${printable(errorMessage(error))}. Fix that file, or move it away and save the jobs again with cns task add.`, { cause: error });
-  }
+  const refused = (error: unknown) => new Error(`Cannot read the saved jobs from ${file}: ${printable(errorMessage(error))}. Fix that file, or move it away and save the jobs again with cns task add.`, { cause: error });
+  let text: string | undefined;
+  try { text = readPrivateFile(file, "The saved jobs' file", MAX_FILE_BYTES); }
+  catch (error) { throw refused(error); }
+  if (text === undefined) return [];
+  // Before anything in it is used: its error says how to make the folder private.
+  checkPrivateDirectory(path.dirname(file));
+  try { return fileSchema.parse(JSON.parse(text)).jobs; }
+  catch (error) { throw refused(error); }
 }
 
 /** Write every job, whole or not at all, into a private folder. */

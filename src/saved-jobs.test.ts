@@ -23,10 +23,27 @@ async function jobsFile(t: TestContext): Promise<string> {
   return savedJobsFile(path.join(home, "daemon.json"));
 }
 
-test("the jobs are kept beside the daemon's state, as --state names it", () => {
+test("the jobs are kept in the configuration folder, as CNS_CONFIG_DIR says, or beside the state --state names", (t) => {
   assert.equal(savedJobsFile(path.join(os.tmpdir(), "x", "daemon.json")), path.join(os.tmpdir(), "x", "daemon-tasks.json"));
   assert.equal(savedJobsFile(path.join(os.tmpdir(), "other.json")), path.join(os.tmpdir(), "other-tasks.json"));
+  const previous = process.env.CNS_CONFIG_DIR;
+  t.after(() => { if (previous === undefined) delete process.env.CNS_CONFIG_DIR; else process.env.CNS_CONFIG_DIR = previous; });
+  delete process.env.CNS_CONFIG_DIR;
   assert.equal(savedJobsFile(), path.join(os.homedir(), ".cns", "daemon-tasks.json"));
+  process.env.CNS_CONFIG_DIR = path.join(os.tmpdir(), "elsewhere");
+  assert.equal(savedJobsFile(), path.join(os.tmpdir(), "elsewhere", "daemon-tasks.json"));
+});
+
+// On Windows the folder's ACL is checked instead (checkPrivateDirectory), which this test cannot loosen.
+test("a jobs file in a folder others may write to is not read, and the error says how to make it private", { skip: !posix }, async (t) => {
+  const file = await jobsFile(t);
+  addJob(file, { name: "watch", device: "beelink", command: "make" }, paired);
+  const { chmod } = await import("node:fs/promises");
+  await chmod(path.dirname(file), 0o777);
+  assert.throws(() => readJobs(file), /^Error: Configuration directory must be private and owned by your user: .+\. To make it private, run: chmod 700 /);
+  assert.throws(() => findJob(file, "watch"), /must be private/);
+  await chmod(path.dirname(file), 0o700);
+  assert.equal(findJob(file, "watch").command, "make");
 });
 
 test("a job is saved with its device's key in a private file, found by name, and removed", async (t) => {

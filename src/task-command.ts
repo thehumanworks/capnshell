@@ -27,9 +27,10 @@ const TASK_HELP = [
   "and within 10 seconds, as cns sessions does; a device that cannot be asked is named on stderr, its",
   "jobs show as unknown, and cns task exits 1. --json prints [{ name, device, cwd, command, state,",
   "status, reason? }], state being running, ended, not-started or unknown.",
-  "The jobs are kept in a private file on this device, beside the daemon's state: ~/.cns/daemon-tasks.json,",
-  "or beside --state. The command is kept as typed, so a secret's value does not belong in it: read it",
-  "on the device instead, for example with cns secret run there.",
+  "The jobs are kept in a private file in a private folder on this device: ~/.cns/daemon-tasks.json",
+  "(in CNS_CONFIG_DIR when it is set), or beside the file --state names. The command is kept as",
+  "typed, so a secret's value does not belong in it: read it on the device instead, for example",
+  "with cns secret run there.",
 ].join("\n");
 
 /** `cns task` and its subcommands; `act` is how cli-program makes every action. */

@@ -60,7 +60,8 @@ test("cns task saves a job, starts it on its device, lists it, joins it at a ter
 
   const added = await ok("task", "add", "watch", "studio", "--cwd", studio!.dir, "--", program);
   assert.equal(added.stderr, "cns: saved the job watch for studio. cns task watch starts it, or joins it when it runs.\n");
-  assert.ok(existsSync(path.join(laptop!.dir, ".cns", "daemon-tasks.json")));
+  // In the configuration folder, CNS_CONFIG_DIR here, beside the peers.
+  assert.ok(existsSync(path.join(laptop!.config!, "daemon-tasks.json")));
   const twice = await cns("task", "add", "watch", "studio", "--", "true");
   assert.deepEqual([twice.code, twice.stderr.trim()], [1, "A job named watch is saved already, for studio. To change it: cns task rm watch, then cns task add again."]);
   assert.equal((await cns("task", "add", "build", "nas", "--", "make")).code, 1);
@@ -118,7 +119,7 @@ test("cns task saves a job, starts it on its device, lists it, joins it at a ter
   await ok("task", "rm", "agent");
 
   // A job saved for another key than the one its device's name has now does not start there, and is shown as unknown.
-  const file = path.join(laptop!.dir, ".cns", "daemon-tasks.json");
+  const file = path.join(laptop!.config!, "daemon-tasks.json");
   const saved = await readFile(file, "utf8");
   const other = JSON.parse(saved);
   other.jobs[0].publicKey = generateIdentity().publicKey;

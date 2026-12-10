@@ -15,14 +15,20 @@ every device for its sessions at once.
 
 - **What is saved, and where.** `cns task add NAME DEVICE [--cwd DIR] -- COMMAND` saves the
   job's name, the device's name and public key, the folder as typed and the command as typed. They
-  are kept in one file on this device, beside the daemon's state, as kept forwards are (ADR 0020):
-  `~/.cns/daemon-tasks.json`, or for `--state FILE`, `FILE` without `.json` plus `-tasks.json`.
-  It is written through a private temporary file that is synced and renamed over it, into a folder
-  that must be private (checked on every platform, the ACL on Windows), mode 0600. It is read only
-  as a private regular file of this user, opened without following a link, at most 2 MiB, with a
-  strict schema: version 1, at most 100 jobs, no two of one name. A file that cannot be read is
-  named in the error, with what to do, and is never written over. Jobs are not shared with other
-  devices. `cns task rm NAME` forgets one.
+  are kept in one file on this device: `daemon-tasks.json` in the configuration folder that peers
+  and queued commands use (`configDirectory()`: `~/.cns`, or `CNS_CONFIG_DIR`), or for `--state
+  FILE`, beside it as kept forwards are (ADR 0020): `FILE` without `.json` plus `-tasks.json`.
+  - On write: the folder is made if it is missing (mode 0700; on Windows with a private ACL), then
+    `checkPrivateDirectory` must pass (owner and mode 0700 on POSIX; on Windows, an ACL that lets in
+    only this user, SYSTEM and Administrators). The file is written through a temporary file, mode
+    0600, that is synced and renamed over it.
+  - On read: the file is opened without following a link or waiting, must be a regular file of at
+    most 2 MiB, and on POSIX owned by this user with mode 0600 or narrower (`readPrivateFile`). On
+    Windows a file's mode says nothing, so once the file exists its folder must pass the same
+    `checkPrivateDirectory` as on write, on every platform, before anything in it is used. Then
+    the strict schema: version 1, at most 100 jobs, no two of one name.
+  A file that cannot be read is named in the error, with what to do, and is never written over.
+  Jobs are not shared with other devices. `cns task rm NAME` forgets one.
 - **The job's name is the session's name.** `cns task NAME` starts the job as the named session
   NAME, so every command that knows sessions (`cns sessions`, `screen`, `keys`, `kill`, `shell
   --attach`, `ui`) reaches it without anything new, and `cns task` learns whether a job runs from
