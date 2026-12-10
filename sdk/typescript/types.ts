@@ -978,6 +978,54 @@ export interface AttachFlags extends GlobalFlags {
   state?: string;
 }
 
+export interface TaskArgs {
+  /** A saved job's name; without one, every job is listed */
+  name?: string;
+}
+
+export interface TaskFlags extends GlobalFlags {
+  /** Start the job if it does not run, and return without joining it */
+  detached?: boolean;
+  /** Without a name: print the jobs as JSON */
+  json?: boolean;
+  /** When the device does not answer, do not wake it as cns wake would and wait up to 30 s for it */
+  noWake?: boolean;
+  /** The local daemon's state file; the jobs are kept beside it */
+  state?: string;
+}
+
+export interface TaskAddArgs {
+  /** The job's name, which is also its session's */
+  name: string;
+  /** The paired device that runs it */
+  device: string;
+  command?: string[];
+}
+
+export interface TaskAddFlags extends GlobalFlags {
+  /** Absolute folder on the device the job starts in, kept as typed (default: the home there) */
+  cwd?: string;
+  /** The local daemon's state file; the jobs are kept beside it */
+  state?: string;
+}
+
+export interface TaskRmArgs {
+  /** The saved job's name */
+  name: string;
+}
+
+export interface TaskRmFlags extends GlobalFlags {
+  /** The local daemon's state file; the jobs are kept beside it */
+  state?: string;
+}
+
+export interface TaskListFlags extends GlobalFlags {
+  /** Print the jobs as JSON */
+  json?: boolean;
+  /** The local daemon's state file; the jobs are kept beside it */
+  state?: string;
+}
+
 export interface StopFlags extends GlobalFlags {
   /** Local daemon state file */
   state?: string;

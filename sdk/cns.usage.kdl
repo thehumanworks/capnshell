@@ -877,6 +877,43 @@ cmd "attach" help="Attach an interactive console to a local daemon" {
         arg "<path>"
     }
 }
+cmd "task" help="Start a saved job on its paired device by name, or list the saved jobs" {
+    long_help "Start a saved job on its paired device by name, or list the saved jobs\n\nA job is a command in a folder on one paired device, saved on this device under a name. The\nname is also the name of the session the job runs as, so cns sessions, screen, keys, kill and\nshell --attach reach it by that name too.\n  cns task add watch beelink --cwd /home/me/code/app -- bun run watch\n  cns task watch           (starts it on beelink, or joins it when it runs)\n  cns task                 (lists every job, with its device and whether it runs now)\n  cns task rm watch        (forgets the job; a session that runs keeps running)\ncns task NAME starts the job as the named session NAME on its device, with the saved folder and\ncommand, as cns shell DEVICE --name NAME -- COMMAND starts one, and needs the same sessions grant\nthere. When the session NAME runs there already, it is left as it is. When its program has ended,\nthe device still holds the session, with its final screen, and refuses a new one by that name, as\ncns shell --name does: cns task removes it first, as cns kill does, and starts the job again.\nAt a terminal it then joins the session as cns shell DEVICE --attach NAME does: Ctrl-] (or\nCNS_KEY) detaches and leaves it running. Without a terminal, or with -d, it returns once the job\nruns, and says how to look at it: cns screen DEVICE NAME, or cns shell DEVICE --attach NAME.\nThe job keeps the device's key, and starts only on the device paired under it; if the name now\nbelongs to another device, save the job again. cns task asks each device for its sessions, at once\nand within 10 seconds, as cns sessions does; a device that cannot be asked is named on stderr, its\njobs show as unknown, and cns task exits 1. --json prints [{ name, device, cwd, command, state,\nstatus, reason? }], state being running, ended, not-started or unknown.\nThe jobs are kept in a private file on this device, beside the daemon's state: ~/.cns/daemon-tasks.json,\nor beside --state. The command is kept as typed, so a secret's value does not belong in it: read it\non the device instead, for example with cns secret run there."
+    flag "-d --detached" help="Start the job if it does not run, and return without joining it"
+    flag "-j --json" help="Without a name: print the jobs as JSON"
+    flag "-z --no-wake" help="When the device does not answer, do not wake it as cns wake would and wait up to 30 s for it"
+    flag "-S --state" help="The local daemon's state file; the jobs are kept beside it" {
+        arg "<path>"
+    }
+    arg "[name]" help="A saved job's name; without one, every job is listed" required=#false
+    cmd "add" help="Save a job: a command to start in a folder on a paired device, under a name" {
+        long_help "Save a job: a command to start in a folder on a paired device, under a name\n\nEverything after -- is the command, in the device's shell syntax, as cns shell takes it; several\nwords are joined with spaces. It is kept as typed in a private file on this device, so a secret's\nvalue does not belong in it. The name cannot be add, rm, list or help.\nExample: cns task add watch beelink --cwd /home/me/code/app -- bun run watch"
+        flag "-w --cwd" help="Absolute folder on the device the job starts in, kept as typed (default: the home there)" {
+            arg "<path>"
+        }
+        flag "-S --state" help="The local daemon's state file; the jobs are kept beside it" {
+            arg "<path>"
+        }
+        arg "<name>" help="The job's name, which is also its session's"
+        arg "<device>" help="The paired device that runs it"
+        arg "[command]…" required=#false var=#true double_dash="required"
+    }
+    cmd "rm" help="Forget a saved job; a session it runs as keeps running, and cns kill DEVICE NAME ends it" {
+        flag "-S --state" help="The local daemon's state file; the jobs are kept beside it" {
+            arg "<path>"
+        }
+        arg "<name>" help="The saved job's name"
+    }
+    cmd "list" help="List the saved jobs, with their devices and whether each runs now (also cns task)" {
+        flag "-j --json" help="Print the jobs as JSON"
+        flag "-S --state" help="The local daemon's state file; the jobs are kept beside it" {
+            arg "<path>"
+        }
+    }
+    cmd "help" help="display help for command" hide=#true {
+        arg "[command]…" required=#false var=#true
+    }
+}
 cmd "stop" help="Stop the local daemon and its peer connections; named sessions keep running (also cns daemon stop)" {
     long_help "Stop the local daemon and its peer connections; named sessions keep running (also cns daemon stop)\n\nNamed sessions keep running once the daemon stops, and the next daemon adopts them. cns stop names\neach with its holder's pid; --end-sessions ends them, also when no daemon runs, as after a crash."
     flag "-S --state" help="Local daemon state file" {
