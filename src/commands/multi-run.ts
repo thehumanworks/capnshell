@@ -1,14 +1,12 @@
 import { RpcTarget } from "capnweb";
-import { authExitCode } from "../auth.js";
 import { filterFor, secretsOf, type OutputFilter } from "../concealed-output.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
-import { errorMessage, strictlyPrintable } from "../errors.js";
+import { strictlyPrintable } from "../errors.js";
 import { ensureIdentity, type Identity } from "../identity.js";
 import type { ExpectedPeer, PeerConfig } from "../options.js";
-import { explainDenial } from "../peers.js";
 import { secureReady } from "../secure.js";
 import { describeExit } from "../session-text.js";
-import type { ExecResult, ExecSink } from "../shell.js";
+import type { ExecSink } from "../shell.js";
 import { plain } from "../terminal.js";
 import { AT_ONCE, atOnce, failure, type Outcome } from "../at-once.js";
 import { beforeSecrets, commandExitCode, StdioSink } from "./one-shot.js";
