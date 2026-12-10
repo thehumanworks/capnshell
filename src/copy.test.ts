@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { AuthError } from "./auth.js";
-import { strictlyPrintable } from "./errors.js";
+import { shorten, strictlyPrintable } from "./errors.js";
 import { clock, copiesLine, copyFailure, deviceCopyLine, kept, lasting, Meter, meterFor, REDRAW_MS, size, type DeviceCopy } from "./commands/copy-cli.js";
 import { continuesCopies, copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions, type Side } from "./commands/copy.js";
 import type { RemoteFiles } from "./console.js";
@@ -930,10 +930,12 @@ test("a listed name no file system holds, too long or not text, is skipped, show
   assert.equal(skipped.length, 22);
   for (const [entry, reason] of skipped) {
     assert.equal(reason, `a name no file system holds (longer than ${MAX_NAME_LENGTH} characters, or not text)`);
-    assert.ok(entry.length <= `studio:${path.join(home, "tree")}/`.length + MAX_NAME_LENGTH + 3, `${entry.length} characters`);
+    assert.ok(entry.length <= `studio:${path.join(home, "tree")}${path.sep}`.length + MAX_NAME_LENGTH + 3, `${entry.length} characters`);
   }
   assert.equal(skipped.filter(([entry]) => /A\.\.\.$/.test(entry)).length, 20);
-  assert.deepEqual(skipped.filter(([entry]) => /\/(42|null)$/.test(entry)).length, 2);
+  // Shown in the device's own syntax: studio runs where this test does, so with \ on Windows.
+  assert.deepEqual(skipped.filter(([entry]) => entry.startsWith(`studio:${path.join(home, "tree")}${path.sep}`)).length, 22);
+  assert.deepEqual(skipped.filter(([entry]) => /[\\/](42|null)$/.test(entry)).length, 2);
 });
 
 test("a name at the limit, in UTF-16 units, is copied between Linux and Windows; one unit more is skipped", async () => {
@@ -946,10 +948,14 @@ test("a name at the limit, in UTF-16 units, is copied between Linux and Windows;
     for (const name of [...fits, ...over]) held.set(fromPaths.join(source, name), bytes);
     const written = new Map<string, Uint8Array>();
     const skipped: string[] = [];
+    const entries: string[] = [];
     const count = await copy(heldSide(fromPaths, held, new Set([source])), source, heldSide(toPaths, written, new Set([target])), target,
-      { recursive: true, noTargetDirectory: true, skipped: (_, reason) => skipped.push(reason) });
+      { recursive: true, noTargetDirectory: true, skipped: (entry, reason) => { entries.push(entry); skipped.push(reason); } });
     assert.equal(count, 2);
     assert.deepEqual(skipped, Array(2).fill(`a name no file system holds (longer than ${MAX_NAME_LENGTH} characters, or not text)`));
+    // Each is shown cut, with the source device's own separator.
+    const prefix = fromPaths === path.win32 ? "pc:" : "nas:";
+    assert.deepEqual(entries.sort(), over.map((name) => `${prefix}${source}${fromPaths.sep}${shorten(name, MAX_NAME_LENGTH)}`).sort());
     assert.deepEqual([...written.keys()].sort(), fits.map((name) => toPaths.join(target, name)).sort());
   }
 });
