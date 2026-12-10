@@ -55,7 +55,7 @@ export async function queueRun(config: PeerConfig): Promise<number> {
       const { job, queued } = await ask(() => control.remote.queueAddJob(request));
       process.stdout.write(`${job}\n`);
       console.error([
-        `cns: queued job ${job}, one command for each of ${queued.length} devices:`,
+        `cns: queued job ${job}, one command for ${queued.length === 1 ? "its one device" : `each of ${queued.length} devices`}:`,
         ...queued.map(({ id, device, online }) => `cns:   ${id} ${runs(strictlyPrintable(device), online)}.`),
         `cns: cns queue ${job} shows how each went; cns queue cancel ${job} cancels those that have not ended.`,
       ].join("\n"));

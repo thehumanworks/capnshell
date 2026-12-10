@@ -216,6 +216,17 @@ test("run takes several devices, DEVICE,DEVICE or --all, each of which must be p
   assert.throws(() => parseOptions(["run", "--all", "studio", "--", "uptime"]), /Name the devices or give --all, not both/);
   assert.throws(() => parseOptions(["run", "--all", "-D", "studio", "--", "uptime"]), /not both/);
   assert.throws(() => parseOptions(["run", "--all", "--secret", "KEY", "--", "uptime"]), /name them, as in cns run studio,nas --secret NAME -- command, rather than --all/);
+  // --when-online and --at queue it once for each, as one job; what a queued command refuses, they refuse too.
+  const queued = parseOptions(["run", "studio,pi", "-n", "--when-online", "--", "uptime"]);
+  assert.deepEqual([names(queued), queued.queue], [["studio", "pi"], {}]);
+  const at = parseOptions(["run", "--all", "-n", "--at", "2099-01-01T00:00", "--", "uptime"]);
+  assert.deepEqual([names(at), typeof at.queue?.at], [["pi", "studio"], "number"]);
+  for (const devices of [["studio,pi"], ["--all"]]) {
+    assert.throws(() => parseOptions(["run", ...devices, "-n", "--when-online", "--secret", "KEY", "--", "uptime"]), /^Error: --secret does not go with --when-online or --at: a queued command is kept on this device's disk/);
+    assert.throws(() => parseOptions(["run", ...devices, "-n", "--at", "18:30", "--env", "A=b", "--", "uptime"]), /^Error: --env does not go with --when-online or --at/);
+    assert.throws(() => parseOptions(["run", ...devices, "-n", "--when-online", "--env-file", ".env.tpl", "--", "uptime"]), /^Error: --env-file does not go with --when-online or --at/);
+    assert.throws(() => parseOptions(["run", ...devices, "-n", "--when-online", "--broker", "a=https://example.com,bearer=cns://home/K", "--", "uptime"]), /^Error: --broker runs one command on one device/);
+  }
   for (const args of [["run", "--all"], ["run", "--all", "--", " "], ["run", "--all", "--all", "--", "uptime"], ["shell", "--all"], ["shell", "studio,pi"]]) {
     assert.throws(() => parseOptions(args), `Expected rejection: ${args.join(" ")}`);
   }
