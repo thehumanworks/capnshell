@@ -1,6 +1,6 @@
 ---
 name: cns-remote
-description: Run commands, find and copy files, reach ports and home networks and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns mount, cns forward, cns proxy, cns shell -d, cns screen, cns keys), keep a forwarded port up without a terminal (cns forward --keep), and queue commands for a device that is offline (cns run --when-online, cns queue). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
+description: Run commands, find and copy files, reach ports and home networks and drive terminal programs on the user's other devices with cns (cns run, cns find, cns cp, cns mount, cns forward, cns proxy, cns shell -d, cns screen, cns keys), keep a forwarded port up without a terminal (cns forward --keep), and queue commands for a device that is offline (cns run --when-online, cns queue), and start the user's saved jobs by name (cns task). Use when a task needs another machine, such as building or testing on another OS, reading a server's logs or using a GPU box, or when the user names one of their devices.
 ---
 
 # Working on another device with cns
@@ -328,6 +328,28 @@ cns kill studio repl
 
 Do not run bare `cns shell DEVICE`, `cns shell --attach` or `cns ui` yourself: they are for
 a person at a terminal.
+
+## Saved jobs: cns task
+
+The user may have saved the jobs they start often, each a command in a folder on one device:
+
+```sh
+cns task                                             # NAME, DEVICE, STATUS, FOLDER, COMMAND
+cns task --json                                      # state: running, ended, not-started or unknown
+cns task watch -d                                    # start it on its device; returns at once
+cns screen beelink watch --until 'ready'             # the job runs as the session of its name
+cns task add watch beelink --cwd /home/me/app -- 'bun run watch'
+cns task rm watch                                    # forgets it; a running session keeps running
+```
+
+- Always pass `-d` (or run without a terminal): `cns task NAME` at a terminal joins the session,
+  as `cns shell --attach` does, which is for a person.
+- It starts the job as the named session NAME with the device's sessions grant, or leaves it
+  when it runs. The job's own ended run is removed (its final screen is lost) and started again:
+  read it first with `cns screen DEVICE NAME` if it matters. Another ended session of that name
+  is left alone and `cns task` exits 1; do not `cns kill` it without asking the user.
+- The command is kept as typed in a private file on this device: never save a secret's value in
+  it. Ask the user before adding or removing their saved jobs.
 
 ## MCP tools
 
