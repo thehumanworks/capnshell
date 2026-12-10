@@ -1,6 +1,6 @@
 import readline from "node:readline";
 import type { RpcStub } from "capnweb";
-import { formatSessions } from "./commands/one-shot.js";
+import { formatSessions } from "./session-text.js";
 import { errorMessage } from "./errors.js";
 import {
   MAX_TIMEOUT_MS, type ExecInput, type ExecOptions, type ExecResult, type ExecSink, type PtyOptions, type PtySessionInfo, type PtySessionOptions, type PtySink, type RunOptions, type RunResult, type ShellApi, type ShellInfo,
