@@ -138,9 +138,10 @@ test("cns run --when-online and --at queue a command on the daemon, which runs i
   const piped = await cli(laptop, ["run", "studio", "--when-online", "--", "cat"], "input");
   assert.equal(piped.code, 1);
   assert.match(piped.stderr, /cns keeps nothing piped to it\. Pass -n to queue it without input/);
-  const several = await cli(laptop, ["run", "--all", "-n", "--when-online", "--", "true"]);
+  // Nor for several devices at once.
+  const several = await cli(laptop, ["run", "--all", "-n", "--when-online", "--env", "A=b", "--", "true"]);
   assert.equal(several.code, 1);
-  assert.match(several.stderr, /--when-online and --at queue a command for one device: run it once for each, as in cns run studio -n --when-online -- command\./);
+  assert.match(several.stderr, /--env does not go with --when-online or --at: a queued command is kept on this device's disk until it runs/);
   const vague = await cli(laptop, ["run", "studio", "-n", "--at", "6pm", "--", "true"]);
   assert.equal(vague.code, 1);
   assert.match(vague.stderr, /--at takes HH:MM, the next time this device's clock shows it, or a date and time, such as --at 18:30 or --at \d{4}-\d\d-\d\dT18:30/);
@@ -204,6 +205,65 @@ test("cns run --when-online and --at queue a command on the daemon, which runs i
   const gone = (await cli(laptop, ["queue", orphan])).stdout;
   assert.match(gone, /^Status: {2}cancelled$/m);
   assert.match(gone, /^Note: {4}studio was removed here, or paired again as another device, since this was queued, so it was not sent\.$/m);
+});
+
+test("cns run DEVICE,DEVICE --when-online queues one job: each device runs the command over its own link, one now and one once it is online", { skip: !posix, timeout: 180000 }, async (t) => {
+  const { cli, device, pair, up, stop } = await devices(t);
+  const laptop = await device("laptop");
+  const studio = await device("studio");
+  const nas = await device("nas");
+  pair(laptop, studio);
+  pair(laptop, nas);
+  await up(laptop);
+  await up(studio);
+
+  // All or nothing: a device that is not paired queues nothing anywhere, and piped input goes with none.
+  const stranger = await cli(laptop, ["run", "studio,pi", "-n", "--when-online", "--", "true"]);
+  assert.deepEqual([stranger.code, stranger.stdout], [1, ""]);
+  assert.match(stranger.stderr, /No paired device is saved as pi\. Pair with it first: cns pair\./);
+  const piped = await cli(laptop, ["run", "studio,nas", "--when-online", "--", "cat"], "input");
+  assert.equal(piped.code, 1);
+  assert.match(piped.stderr, /cns keeps nothing piped to it\. Pass -n to queue it without input/);
+  assert.match((await cli(laptop, ["queue"])).stderr, /^Nothing is queued\./);
+
+  // nas is offline: the job is queued for both, and its ID alone is printed on stdout.
+  const queued = await cli(laptop, ["run", "studio,nas", "-n", "--when-online", "--", 'echo "ran on ${HOME##*/}"']);
+  assert.equal(queued.code, 0, queued.stderr);
+  const job = queued.stdout.trim();
+  assert.match(job, /^j[0-9a-f]{7}$/);
+  assert.match(queued.stderr, new RegExp(`^cns: queued job ${job}, one command for each of 2 devices:\\ncns: {3}[0-9a-f]{8} runs on studio (now, over this device's link to it|once it is online)\\.\\ncns: {3}[0-9a-f]{8} runs on nas once it is online\\.\\ncns: cns queue ${job} shows how each went; cns queue cancel ${job} cancels those that have not ended\\.\\n$`));
+  const shown = async () => (await cli(laptop, ["queue", job])).stdout;
+  await eventually(async () => /^studio +exit 0 /m.test(await shown()), "studio runs it", 60000);
+  assert.match(await shown(), new RegExp(`^${job}: echo "ran on \\$\\{HOME##\\*/\\}"\\nDEVICE +STATUS +ID +WHEN\\nnas +waiting +[0-9a-f]{8} +when online\\nstudio +exit 0 +[0-9a-f]{8} +ran `));
+  // cns queue shows which commands are the job's; cns queue ID still shows one, with its output.
+  const listed = (await cli(laptop, ["queue"])).stdout;
+  assert.match(listed, new RegExp(`^ID +JOB +STATUS +DEVICE +WHEN +COMMAND\\n[0-9a-f]{8} +${job} +(exit 0|waiting) +(studio|nas) .+\\n[0-9a-f]{8} +${job} +(exit 0|waiting) +(studio|nas) .+\\n$`));
+  const onStudio = /^studio +exit 0 +([0-9a-f]{8})/m.exec(await shown())![1]!;
+  assert.match((await cli(laptop, ["queue", onStudio])).stdout, new RegExp(`^Job: {5}${job}, with the same command for other devices \\(cns queue ${job}\\)\\nDevice: {2}studio\\n[\\s\\S]*\\n--- stdout\\nran on studio\\n`, "m"));
+
+  // nas comes online and runs its own, over its own link, with what it grants then.
+  await up(nas);
+  await eventually(async () => /^nas +exit 0 /m.test(await shown()), "nas runs it once online", 60000);
+  const onNas = /^nas +exit 0 +([0-9a-f]{8})/m.exec(await shown())![1]!;
+  assert.match((await cli(laptop, ["queue", onNas])).stdout, /\n--- stdout\nran on nas\n/);
+  const audit = JSON.parse((await cli(nas, ["audit", "--json"])).stdout) as Array<{ peer: string; action: string; target: string }>;
+  assert.ok(audit.some((entry) => entry.peer === "laptop" && entry.action === "run" && entry.target.startsWith("echo")), JSON.stringify(audit));
+
+  // Cancelling a job ends what runs on its device and cancels what waits.
+  await stop(nas);
+  const stopped = path.join(studio.dir, "not-reached");
+  const long = (await cli(laptop, ["run", "studio,nas", "-n", "--when-online", "--", `echo started; sleep 5; touch ${stopped}`])).stdout.trim();
+  await eventually(async () => /^studio +running /m.test((await cli(laptop, ["queue", long])).stdout), "it runs on studio");
+  const cancel = await cli(laptop, ["queue", "cancel", long]);
+  assert.equal(cancel.code, 0, cancel.stderr);
+  assert.match(cancel.stdout, /^nas: cancelled [0-9a-f]{8}; it did not run\.\nstudio: cancelled [0-9a-f]{8}, which was running: cns ended it on studio\.\n$/);
+  await new Promise((resolve) => setTimeout(resolve, 6000));
+  assert.equal(existsSync(stopped), false, "the command was ended on studio");
+  // Nothing is left to cancel: each is left as it is, and cns says so.
+  const again = await cli(laptop, ["queue", "cancel", long]);
+  assert.equal(again.code, 1);
+  assert.match(again.stdout, /^nas: [0-9a-f]{8} had ended already \(cancelled\), so it was left as it is\.\nstudio: [0-9a-f]{8} had ended already \(cancelled\), so it was left as it is\.\n$/);
+  assert.equal(again.stderr, `Nothing was left to cancel in job ${long}: each of its commands had ended. cns queue ${long} shows how each ended.\n`);
 });
 
 /**
