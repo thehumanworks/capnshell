@@ -1,7 +1,7 @@
 import { RpcTarget } from "capnweb";
 import { filterFor, secretsOf, type OutputFilter } from "../concealed-output.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
-import { strictlyPrintable } from "../errors.js";
+import { sentence, strictlyPrintable } from "../errors.js";
 import { ensureIdentity, type Identity } from "../identity.js";
 import type { ExpectedPeer, PeerConfig } from "../options.js";
 import { secureReady } from "../secure.js";
@@ -75,7 +75,7 @@ class DeviceSink extends RpcTarget implements ExecSink {
 export function summaryLine(outcome: Outcome): string {
   const { device } = outcome;
   const said = outcome.state === "exited" ? describeExit(outcome.exit)
-    : outcome.state === "unreachable" ? `unreachable: ${outcome.reason.replace(/[.\s]*$/, ".")} Run cns doctor ${device} to see why.`
+    : outcome.state === "unreachable" ? `unreachable: ${sentence(outcome.reason)} Run cns doctor ${device} to see why.`
     : `${outcome.state}: ${outcome.reason}`;
   // Devices chose much of it: each character shows as itself.
   return strictlyPrintable(`cns: ${device}: ${said}`);
