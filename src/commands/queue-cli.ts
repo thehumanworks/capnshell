@@ -2,7 +2,7 @@ import { fstatSync } from "node:fs";
 import { errorMessage, printable, strictlyPrintable } from "../errors.js";
 import { columns, paint } from "../color.js";
 import { localDay, localTime, type PeerConfig } from "../options.js";
-import { isJobId, lateBy, MAX_OUTPUT_BYTES, outcome, type QueuedCommand, type QueueJobRequest, type QueueRequest } from "../queue.js";
+import { isJobId, lateBy, MAX_OUTPUT_BYTES, MAX_QUEUED, outcome, type QueuedCommand, type QueueJobRequest, type QueueRequest } from "../queue.js";
 import { connectControl, type ControlConnection } from "./daemon.js";
 
 /** The local daemon, which keeps the queue and runs it, or an error that says to start it. */
@@ -14,6 +14,8 @@ async function daemon(state?: string): Promise<ControlConnection> {
   }
 }
 
+const BEFORE_JOBS = "before cns run queued one command for several devices";
+
 /** A call to the daemon's queue, or an error that says to restart a daemon from before it. */
 async function ask<T>(call: () => Promise<T>): Promise<T> {
   try { return await call(); }
@@ -21,7 +23,7 @@ async function ask<T>(call: () => Promise<T>): Promise<T> {
     const missing = /'(queue\w*)' is not a function/.exec(errorMessage(error))?.[1];
     if (missing === undefined) throw error;
     // Jobs came later than the queue: a daemon may have the one and not the other.
-    const before = /Job$/.test(missing) ? "before cns run queued one command for several devices" : "before cns queue";
+    const before = /Job$/.test(missing) ? BEFORE_JOBS : "before cns queue";
     throw new Error(`This device's daemon runs a cns from ${before}. Restart it on this cns with cns daemon restart, then run this again.`, { cause: error });
   }
 }
@@ -47,12 +49,19 @@ export async function queueRun(config: PeerConfig): Promise<number> {
   };
   const runs = (device: string, online: boolean) => at !== undefined ? `runs on ${device} at ${when(at)}, or once it is online after that`
     : online ? `runs on ${device} now, over this device's link to it` : `runs on ${device} once it is online`;
+  if (config.fleet && config.fleet.length > MAX_QUEUED) {
+    throw new Error(`At most ${MAX_QUEUED} commands wait at once, and this names ${config.fleet.length} devices, so nothing was queued. Name at most ${MAX_QUEUED} devices, as in cns run studio,nas -n --when-online -- command.`);
+  }
   const control = await daemon();
   try {
     if (config.fleet) {
       // Several devices: one command for each, as one job, which the daemon queues all or none of.
       const request: QueueJobRequest = { publicKeys: config.fleet.map((device) => device.publicKey), ...fields };
-      const { job, queued } = await ask(() => control.remote.queueAddJob(request));
+      const { job, queued } = await ask(() => control.remote.queueAddJob(request)).catch((error: unknown) => {
+        // The daemon may have queued some or all of it before the connection was lost.
+        if (!/^(Peer closed WebSocket|WebSocket connection failed)/.test(errorMessage(error))) throw error;
+        throw new Error(`The connection to this device's daemon was lost while it queued the job (${errorMessage(error)}). Run cns queue to see what was queued before running the command again.`, { cause: error });
+      });
       process.stdout.write(`${job}\n`);
       console.error([
         `cns: queued job ${job}, one command for ${queued.length === 1 ? "its one device" : `each of ${queued.length} devices`}:`,
@@ -86,8 +95,15 @@ function timing(entry: QueuedCommand): string {
 export async function queueList(id: string | undefined, options: { state?: string }): Promise<void> {
   const control = await daemon(options.state);
   let entries: QueuedCommand[];
-  try { entries = await ask(() => control.remote.queueList(id)); }
-  finally { control.close(); }
+  try {
+    entries = await ask(() => control.remote.queueList(id)).catch((error: unknown) => {
+      // A daemon from before jobs takes a job's ID for a command's it does not have.
+      if (id !== undefined && isJobId(id) && errorMessage(error).startsWith(`No queued command has the ID ${id}.`)) {
+        throw new Error(`This device's daemon runs a cns from ${BEFORE_JOBS}. Restart it on this cns with cns daemon restart, then run this again.`, { cause: error });
+      }
+      throw error;
+    });
+  } finally { control.close(); }
   if (id !== undefined && isJobId(id)) { console.log(jobTable(id, entries)); return; }
   if (id !== undefined) { process.stdout.write(details(entries[0]!)); return; }
   if (!entries.length) { console.error("Nothing is queued. cns run DEVICE --when-online -- COMMAND queues a command for a device that is offline."); return; }

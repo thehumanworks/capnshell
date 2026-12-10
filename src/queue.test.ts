@@ -6,12 +6,12 @@ import test, { type TestContext } from "node:test";
 import { newBunWebSocketRpcSession, RpcTarget, type BunWebSocketTransport } from "capnweb";
 import { makePrivateDirectory } from "./config.js";
 import { generateIdentity } from "./identity.js";
-import { parseAt } from "./options.js";
+import { parseAt, type PeerConfig } from "./options.js";
 import { queueFiles } from "./peer-files.js";
 import { savePairedPeer } from "./peers.js";
 import { launchCli } from "./test-support.js";
 import { plain } from "./color.js";
-import { cancelLines, details, jobTable, queueCancel } from "./commands/queue-cli.js";
+import { cancelLines, details, jobTable, queueCancel, queueRun } from "./commands/queue-cli.js";
 import { CommandQueue, isJobId, lateBy, MAX_QUEUED, type QueuedCommand, type QueuedShell, type QueueHost } from "./queue.js";
 import type { ExecResult, ExecSink, RunOptions } from "./shell.js";
 
@@ -605,8 +605,15 @@ test("a daemon from before jobs is told to restart when given a job, and nothing
   const restart = "This device's daemon runs a cns from before cns run queued one command for several devices. Restart it on this cns with cns daemon restart, then run this again.\n";
   assert.deepEqual(await cli(["run", "studio,nas", "-n", "--when-online", "--", "true"]), { code: 1, stdout: "", stderr: restart });
   assert.deepEqual(await cli(["queue", "cancel", "j1234567", "--state", state]), { code: 1, stdout: "", stderr: restart });
+  assert.deepEqual(await cli(["queue", "j1234567", "--state", state]), { code: 1, stdout: "", stderr: restart });
   const one = await cli(["run", "studio", "-n", "--when-online", "--", "true"]);
   assert.deepEqual([one.code, one.stdout], [0, "0123abcd\n"], one.stderr);
+});
+
+test("a job for more devices than the queue holds is refused before the daemon is asked", async () => {
+  const fleet = Array.from({ length: MAX_QUEUED + 1 }, (_, index) => ({ name: `d${index}`, publicKey: generateIdentity().publicKey, addresses: [], outgoing: [] }));
+  await assert.rejects(queueRun({ role: "run", expect: fleet[0]!, fleet, command: "true", stdin: false, queue: {} } as PeerConfig),
+    /^Error: At most 100 commands wait at once, and this names 101 devices, so nothing was queued\. Name at most 100 devices, as in cns run studio,nas -n --when-online -- command\.$/);
 });
 
 test("a daemon from before the queue is told to restart", async (t) => {
