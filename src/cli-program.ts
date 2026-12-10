@@ -1,6 +1,7 @@
 import { actionFlag, choice, choiceOperand, Command, commandLine, describe, handler, helpCommand, hidden, list, operand, operands, optionalOperand, run, setting, text, toggle, usageSpec as specOf, versionFlag, type AnyCommand, type Invocation, type Output } from "./cli-kit.js";
 import { deviceAndRest, oneDevice } from "./options.js";
 import { daemonCommand, deviceFlag, mcpCommand, missingValue, noWakeFlag, peerCommands, stateFlag, type Act } from "./peer-commands.js";
+import { taskCommand } from "./task-command.js";
 import { CNS_VERSION } from "./version.js";
 
 /** -f, --token-file: read before or after any command's name. cns up and cns daemon start also list it as their own. */
@@ -1069,6 +1070,7 @@ export function createCli(): AnyCommand {
       ...peer, find, daemon, mcp, peers, mesh, secret, skills, gateway,
       start("up", "Run this device as a paired peer: start its daemon, or report the running one (also cns daemon start)"),
       pair, serve, devices, audit, queue, status, doctor, upgrade, wake, forward, proxy, mount, identity, ui, attach,
+      taskCommand(act),
       stop("stop", `Stop the local daemon and its peer connections${keeps} (also cns daemon stop)`),
       completion, helpCommand(["cns"]),
     ]),

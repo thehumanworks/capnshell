@@ -22,7 +22,7 @@ import { Links, type UiDevice } from "./ui.js";
  * reached as any command reaches it, through the local daemon's standing link when it has one; a
  * device that may not be listed is reported without being dialed.
  */
-async function listAll(peers = reachablePeers()): Promise<DeviceSessions[]> {
+export async function listAll(peers = reachablePeers()): Promise<DeviceSessions[]> {
   const { identity } = ensureIdentity();
   await secureReady();
   const devices = peers.map((peer) => ({ name: peer.name, publicKey: peer.publicKey, addresses: peer.addresses, outgoing: peer.grants.outgoing }));
