@@ -468,9 +468,36 @@ test("a job whose command cannot be saved for every device leaves none of them b
   let created = 0;
   queueFiles.create = (name, data) => { if (++created === 2) throw new Error("The disk is full."); create(name, data); };
   t.after(() => { queueFiles.create = create; });
-  assert.throws(() => queue.addJob({ publicKeys: [studio, nas], command: "true" }), /^Error: The disk is full\.$/);
+  assert.throws(() => queue.addJob({ publicKeys: [studio, nas], command: "true" }),
+    /^Error: The command could not be saved, so nothing was queued: The disk is full\. This device's daemon writes the queue in ~\/\.cns\/queue; once it can, run the command again\.$/);
   assert.deepEqual(queue.list(), []);
   assert.deepEqual(queueFiles.names(), []);
+});
+
+test("a command of a job that failed to queue and could not be removed stays listed, and can be cancelled", async (t) => {
+  const { daemon, start } = setup(t);
+  const studio = daemon.device("studio");
+  const nas = daemon.device("nas");
+  const queue = start();
+  const { create, remove } = queueFiles;
+  let created = 0;
+  queueFiles.create = (name, data) => { if (++created === 2) throw new Error("The disk is full."); create(name, data); };
+  queueFiles.remove = () => { throw new Error("EPERM: operation not permitted"); };
+  t.after(() => { queueFiles.create = create; queueFiles.remove = remove; });
+  let message = "";
+  assert.throws(() => queue.addJob({ publicKeys: [studio, nas], command: "true" }), (error: Error) => { message = error.message; return true; });
+  queueFiles.remove = remove;
+  const job = /job (j[0-9a-f]{7})/.exec(message)?.[1];
+  assert.ok(job, message);
+  assert.equal(message, `The command could not be saved for every device (The disk is full.) and 1 command of job ${job} written before that could not be removed. They wait and run unless cancelled: cns queue ${job} lists them; cns queue cancel ${job} cancels them.`);
+  assert.deepEqual(queue.list(job).map((entry) => [entry.device, entry.state]), [["studio", "waiting"]]);
+  const [result] = await queue.cancelJob(job);
+  assert.deepEqual([result!.cancelled, result!.entry.state], [true, "cancelled"]);
+  // Nothing of it runs, also after a restart.
+  daemon.linked.add(studio);
+  start().linked(studio);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(daemon.ran, []);
 });
 
 test("cancelling a job cancels what waits, ends what runs on its device, and leaves what has ended alone", async (t) => {

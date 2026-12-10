@@ -254,11 +254,19 @@ export class CommandQueue {
         entries.push(entry);
       });
     } catch (error) {
-      for (const entry of entries) {
-        try { queueFiles.remove(entry.id); }
-        catch (removing) { this.#host.say(`Queued command ${entry.id}: cannot remove it after its job failed to queue: ${errorMessage(removing)}`); }
+      // An entry written and not removed would load at the next start and run: it stays in the
+      // queue, where it is listed and can be cancelled, and the error says so.
+      const left = entries.filter((entry) => {
+        try { queueFiles.remove(entry.id); return false; }
+        catch (removing) { this.#host.say(`Queued command ${entry.id}: cannot remove it after its job ${job} failed to queue: ${errorMessage(removing)}`); return true; }
+      });
+      const why = errorMessage(error).replace(/\.?$/, ".");
+      if (left.length) {
+        for (const entry of left) this.#entries.set(entry.id, entry);
+        this.#arm();
+        throw new Error(`The command could not be saved for every device (${why}) and ${left.length === 1 ? "1 command" : `${left.length} commands`} of job ${job} written before that could not be removed. They wait and run unless cancelled: cns queue ${job} lists them; cns queue cancel ${job} cancels them.`, { cause: error });
       }
-      throw error;
+      throw new Error(`The command could not be saved, so nothing was queued: ${why} This device's daemon writes the queue in ~/.cns/queue; once it can, run the command again.`, { cause: error });
     }
     for (const entry of entries) {
       this.#entries.set(entry.id, entry);

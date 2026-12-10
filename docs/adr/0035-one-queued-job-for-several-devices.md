@@ -25,7 +25,12 @@ that are asleep or away, a user had to queue it once per device, and `cns run st
   The daemon then checks that it has every key paired, that no key is named twice and that the
   queue has room for all of them (`MAX_QUEUED` counts the waiting and running ones), and writes
   the files; if one cannot be written, it removes those it wrote. Only then do the entries join
-  the queue. Each error says why and what to run.
+  the queue. Each error says why and what to run: that nothing was queued, or, when a file written
+  could not be removed either, that those commands of the job stay queued, are listed by `cns queue
+  JOB` and run unless `cns queue cancel JOB` cancels them. A daemon that stops between two writes
+  loads, at its next start, the commands written so far, as part of the job, and they run unless
+  cancelled; so after a failed or interrupted `cns run`, look at `cns queue` before queueing the
+  job again.
 - **What shows.** `cns run` prints the job's ID alone on stdout, as a single queued run prints its
   ID, and a line per device on stderr. `cns queue` adds a JOB column when a job is listed, so the
   table is unchanged without one. `cns queue JOB` prints the command, then one line per device with
@@ -45,7 +50,8 @@ that are asleep or away, a user had to queue it once per device, and `cns run st
   load as commands queued alone. A file a job wrote loads in an older daemon too: its schema drops
   fields it does not know, so the entry runs as a command queued alone, and the job's ID is lost
   from its file the next time that daemon saves it (when it runs or is cancelled). An older daemon
-  then lists the entries one by one and does not know the job's ID.
+  then lists the entries one by one and does not know the job's ID. An older CLI with a newer
+  daemon shows one entry for `cns queue JOB`, as its own `queueList` reads only the first.
 
 ## Not done
 
