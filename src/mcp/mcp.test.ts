@@ -873,25 +873,20 @@ test("copy_files cuts what a device chose, its names, notes and errors, and keep
   assert.ok(JSON.stringify(failing).length < 10_000, `${JSON.stringify(failing).length} characters`);
   assert.match(text(failing), /To copy the rest, call copy_files again/);
 
-  // An honest error with source and destination paths of 1,700 characters each: the cause and the whole command to run next are kept.
-  const long = (name: string, last: string) => {
-    let at = path.join(root, name);
-    while (at.length < 1_700 - 200) at = path.join(at, "e".repeat(200));
-    return path.join(at, last.repeat(1_700 - at.length - 1));
-  };
-  const [from, to] = [long("long-src", "x"), long("long-dst", "y")];
-  assert.deepEqual([from.length, to.length], [1_700, 1_700]);
-  await mkdir(from, { recursive: true });
-  for (let i = 0; i < 3; i++) await writeFile(path.join(from, `f${i}`), `file ${i}`);
-  await mkdir(path.dirname(to), { recursive: true });
-  let moves = 0;
-  const far = await (await copier((inner) => ({
-    renameFile: async (...args: unknown[]) => { if (++moves > 2) throw new Error("EBUSY: resource busy or locked, rename"); return inner.renameFile!(...args); },
-  }))).callTool({ name: "copy_files", arguments: { sourcePeer: "alpha", source: from, destinationPeer: "beta", destination: to, recursive: true } }) as CallToolResult;
-  assert.equal(far.isError, true);
-  assert.ok(text(far).length > 8192, `${text(far).length} characters`);
-  assert.match(text(far), /^Cannot put the copy in place at beta:.+EBUSY: resource busy or locked, rename/);
-  assert.ok(text(far).endsWith(` run cns cp -r -T 'alpha:${from}' 'beta:${to}' in a shell on a device paired with both.`), text(far).slice(-300));
+  // beta, as both ends, lists a tree 100 folders deep, each named with 1,024 characters, and cannot put the copy in place:
+  // the partial copy's path, which it chose, grows with each level, and the whole result still stays small.
+  const level = `${path.sep}${"Z".repeat(1024)}`;
+  const real = (value: unknown) => typeof value === "string" ? value.replaceAll(level, "") : value;
+  const deepSource = await source("deep-tree", 1);
+  const deepTree = await (await copier((inner) => ({
+    ...Object.fromEntries(["stat", "mkdir", "readFile", "writeFileAt", "hashFile"].map((key) => [key, (...args: unknown[]) => inner[key]!(...args.map(real))])),
+    readdir: async (directory: string) => directory.startsWith(deepSource) && directory.split(level).length <= 100
+      ? [{ name: level.slice(1), kind: "directory" }] : inner.readdir!(real(directory)),
+    renameFile: async () => { throw new Error("EBUSY: resource busy or locked, rename"); },
+  }))).callTool({ name: "copy_files", arguments: { sourcePeer: "beta", source: deepSource, destinationPeer: "beta", destination: path.join(root, "deep-out"), recursive: true } });
+  assert.equal((deepTree as CallToolResult).isError, true);
+  assert.match(text(deepTree), /^Cannot put the copy in place at beta:.+ No file was copied; the partial copy at beta:/);
+  assert.ok(JSON.stringify(deepTree).length < 10_000, `${JSON.stringify(deepTree).length} characters`);
 });
 
 test("a name in a device's listing longer than any file system holds is left out of list_directory and skipped by copy_files, which say so", { timeout: 60000 }, async (t) => {

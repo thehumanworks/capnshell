@@ -263,8 +263,6 @@ function reportProgress(ctx: ServerContext, activity: string | ((seconds: number
  * the calls and commands to run next or a device per line, are far shorter, so none is cut.
  */
 const MAX_ERROR_CHARS = 8192;
-/** An error whose message this server has kept within bounds itself, with any device's part cut: invoke shows it whole. */
-class Bounded extends Error {}
 
 /**
  * Run one tool call on its own connection. Cancelling the call closes the
@@ -288,7 +286,7 @@ async function invoke(target: McpTarget, ctx: ServerContext, activity: string | 
     // The SDK sends nothing for a cancelled request.
     if (signal.aborted) throw error;
     // Cut before the hint is worked out, so an over-long message gets none.
-    const said = error instanceof Bounded ? error.message : shorten(errorMessage(error), MAX_ERROR_CHARS);
+    const said = shorten(errorMessage(error), MAX_ERROR_CHARS);
     const message = link?.lost ? `Lost the connection to ${target.label}: ${said}` : explainDenial(said, target.device);
     return { content: [{ type: "text", text: message }], isError: true };
   } finally {
@@ -1486,8 +1484,8 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
           const failure = target.olderDaemon?.(error) ?? error;
           if (!done.length && !parts.size) throw failure;
           const next = again();
-          // The device's message within is cut to half of what the catch-all keeps; the rest, the agent's own paths and what to run next, is kept whole.
-          throw new Bounded(`${shorten(errorMessage(failure), MAX_ERROR_CHARS / 2)} ${inPlace()}${kept()}. To copy the rest, ${next.call}, or ${next.shell}.`, { cause: failure });
+          // The copy's own words, with the device's message within, cut to half of what the catch-all keeps, so what to run next is kept whole.
+          throw new Error(`${shorten(errorMessage(failure), MAX_ERROR_CHARS / 2)} ${inPlace()}${kept()}. To copy the rest, ${next.call}, or ${next.shell}.`, { cause: failure });
         }
         done.sort((a, b) => a.target < b.target ? -1 : a.target > b.target ? 1 : 0);
         const listed = done.slice(0, MAX_HASHED_FILES);
