@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -748,22 +748,27 @@ test("a device's error is cut, between code points, before an agent reads it; a 
   const client = new Client({ name: "cns-tests", version: "1" });
   await client.connect(clientSide);
   t.after(async () => { await client.close(); await server.close(); });
+  // A call on one peer fails with the catch-all's 8192 characters; one that asks several reports each peer's reason, cut to 1024.
   const calls = [
-    ["run_command", { command: "x", peer: "studio" }], ["run_command", { command: "x", peers: ["studio"] }],
-    ["read_screen", { name: "build", peer: "studio" }], ["send_keys", { name: "build", peer: "studio", keys: ["x"] }],
-    ["read_file", { path: "/etc/hosts", peer: "studio" }],
+    ["run_command", { command: "x", peer: "studio" }, 10_000], ["read_screen", { name: "build", peer: "studio" }, 10_000],
+    ["send_keys", { name: "build", peer: "studio", keys: ["x"] }, 10_000], ["read_file", { path: "/etc/hosts", peer: "studio" }, 10_000],
+    ["run_command", { command: "x", peers: ["studio"] }, 3_000], ["find_files", { pattern: "*.txt" }, 3_000], ["list_skills", {}, 3_000],
   ] as const;
   const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
   // Megabytes of error, and of emoji, whose pairs fall across every cut: the whole result stays small, and no pair is split.
   for (const huge of [`Permission denied: ${"A".repeat(2_000_000)}`, `x${"😀".repeat(1_000_000)}`]) {
     says = huge;
-    for (const [name, args] of calls) {
+    for (const [name, args, bound] of calls) {
       const result = await client.callTool({ name, arguments: args });
       const whole = JSON.stringify(result);
-      assert.ok(whole.length < 10_000, `${name}: ${whole.length} characters`);
+      assert.ok(whole.length < bound, `${name}: ${whole.length} characters`);
       assert.doesNotMatch(whole, /cns peer grant/, name);
       assert.doesNotMatch(text(result), loneSurrogate, name);
+      // A reason that a sentence of this server's follows still shows where it was cut.
+      if (name === "find_files" || "peers" in args) {
+        assert.match(text(result), huge.startsWith("Permission denied") ? /\.\.\.\]/ : /\.\.\. Run cns doctor studio to see why\./, name);
+      }
     }
   }
 
@@ -777,6 +782,96 @@ test("a device's error is cut, between code points, before an agent reads it; a 
   const both = await fleetClient(t, { alpha: [listedSession("build")], beta: [listedSession("build")] });
   assert.equal(text(await both.callTool({ name: "read_screen", arguments: { name: "build" } })),
     '2 peers have a session named build. Name the one you mean:\n  read_screen with peer "alpha"\n  read_screen with peer "beta"');
+});
+
+test("copy_files cuts what a device chose, its names, notes and errors, and keeps an honest error's cause and what to run next", { timeout: 60000 }, async (t) => {
+  const huge = `x${"A".repeat(2_000_000)}`;
+  const root = await realpath(await temporaryDirectory(t));
+  /** A source folder of `count` files under root. */
+  const source = async (name: string, count: number) => {
+    await mkdir(path.join(root, name));
+    for (let i = 0; i < count; i++) await writeFile(path.join(root, name, `f${i}`), `file ${i}`);
+    return path.join(root, name);
+  };
+  /** Two peers on this machine's files; beta's calls are `beta`'s where it has them. */
+  const copier = async (beta: (shell: Record<string, (...args: any[]) => any>) => Record<string, (...args: any[]) => any>) => {
+    const info = new ShellApi().info();
+    const shell = (id: string) => {
+      const inner = new GrantedShell(new ShellApi(), ["files"], "mcp-host") as unknown as Record<string, (...args: any[]) => any>;
+      if (id !== "beta") return inner;
+      const over = beta(inner);
+      return new Proxy(inner, { get: (own, key: string) => over[key] ?? (typeof own[key] === "function" ? own[key].bind(own) : own[key]) });
+    };
+    const target: McpTarget = {
+      label: "test peers",
+      async open() {
+        return {
+          controller: {
+            peers: async () => ["alpha", "beta"].map((name) => ({ id: name, info, peer: { name, fingerprint: "test", daemon: true, via: "direct" as const } })),
+            files: async (id: string) => shell(id) as unknown as PeerFiles,
+          } as unknown as ToolController,
+          peer: async (requested) => requested!,
+          lost: false,
+          close() {},
+        };
+      },
+    };
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const server = createMcpServer(target);
+    await server.connect(serverSide);
+    const client = new Client({ name: "cns-tests", version: "1" });
+    await client.connect(clientSide);
+    t.after(async () => { await client.close(); await server.close(); });
+    return client;
+  };
+  const copied = async (client: Client, sourcePeer: string, from: string, to: string) => await client.callTool({ name: "copy_files", arguments: {
+    sourcePeer, source: from, destinationPeer: sourcePeer === "alpha" ? "beta" : "alpha", destination: path.join(root, to), recursive: true,
+  } }) as CallToolResult;
+
+  // beta may not make a partial copy, and says why at length: each of the 20 notes kept is cut.
+  const noPart = await copied(await copier((inner) => ({
+    writeFileAt: async (file: string, data: unknown, options: { part?: boolean }) => {
+      if (options?.part) throw new Error(`EACCES: ${huge}`);
+      return inner.writeFileAt!(file, data, options);
+    },
+  })), "alpha", await source("parts", 25), "parts-out");
+  assert.equal(noPart.isError, undefined, text(noPart));
+  assert.ok(structured(noPart).notes.length > 0);
+  assert.ok(JSON.stringify(noPart).length < 60_000, `${JSON.stringify(noPart).length} characters`);
+
+  // beta, the source, lists names that are not one entry's: each of the 20 kept is cut.
+  const names = await copied(await copier((inner) => ({
+    readdir: async (directory: string) => [...await inner.readdir!(directory), ...Array.from({ length: 20 }, (_, i) => ({ name: `${i}/${huge}`, kind: "file" }))],
+  })), "beta", await source("names", 1), "names-out");
+  assert.equal(structured(names).skipped.length, 20);
+  assert.ok(JSON.stringify(names).length < 60_000, `${JSON.stringify(names).length} characters`);
+
+  // beta cannot hash any of 100 copies: each note is cut to a line, of 300 characters of the device's.
+  const hashes = await copied(await copier(() => ({ hashFile: async () => { throw new Error(huge); } })), "alpha", await source("hashes", 100), "hashes-out");
+  assert.equal(structured(hashes).hashed.length, 100);
+  assert.ok(structured(hashes).hashed.every((file: { note: string }) => file.note.length < 400));
+  assert.ok(JSON.stringify(hashes).length < 100_000, `${JSON.stringify(hashes).length} characters`);
+
+  // An honest error after 2 files are in place, at a destination 1,200 characters deep: its cause and what to run next are kept.
+  let deep = path.join(root, "deep");
+  for (let i = 0; i < 6; i++) deep = path.join(deep, `${"d".repeat(200)}${i}`);
+  await mkdir(deep, { recursive: true });
+  let renames = 0;
+  const busy = await copied(await copier((inner) => ({
+    renameFile: async (...args: unknown[]) => { if (++renames > 2) throw new Error("EBUSY: resource busy or locked, rename"); return inner.renameFile!(...args); },
+  })), "alpha", await source("busy", 3), path.relative(root, path.join(deep, "dst")));
+  assert.equal(busy.isError, true);
+  assert.match(text(busy), /EBUSY: resource busy or locked, rename/);
+  assert.match(text(busy), /To copy the rest, call copy_files again/);
+
+  // A device's error that long after files are in place: cut, and what to run next still kept.
+  let writes = 0;
+  const failing = await copied(await copier((inner) => ({
+    writeFileAt: async (...args: unknown[]) => { if (++writes > 2) throw new Error(`EIO: ${huge}`); return inner.writeFileAt!(...args); },
+  })), "alpha", await source("failing", 5), "failing-out");
+  assert.equal(failing.isError, true);
+  assert.ok(JSON.stringify(failing).length < 10_000, `${JSON.stringify(failing).length} characters`);
+  assert.match(text(failing), /To copy the rest, call copy_files again/);
 });
 
 /** The control surface of a daemon started by a cns from before the file tools: it lists a peer but offers no files. */
