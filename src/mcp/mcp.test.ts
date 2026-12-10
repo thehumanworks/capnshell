@@ -11,7 +11,7 @@ import { AuthError } from "../auth.js";
 import { connectControl } from "../commands/daemon.js";
 import { shorten } from "../errors.js";
 import { GrantedShell, type SecretsHere } from "../granted-shell.js";
-import type { Permission } from "../peers.js";
+import { explainDenial, type Permission } from "../peers.js";
 import { ShellApi, type FileChunk, type ShellInfo } from "../shell.js";
 import { plain } from "../terminal.js";
 import { listSkillFiles, listSkills, readSkillFile } from "../skills.js";
@@ -717,6 +717,66 @@ test("a peer's refusal is cut to a line, and only a refusal of sessions:list get
   const error = text(await (await refusing("Permission denied: sessions:list not granted to studio.")).callTool({ name: "send_keys", arguments: { name: "build", keys: ["x"] } }));
   assert.equal(error.split("\n").at(-1), "For send_keys without peer, let alpha list its sessions: run on alpha: cns peer grant NAME sessions:list, NAME being its name for this server.");
   assert.doesNotMatch(error, /studio/);
+});
+
+test("a device's error is cut, between code points, before an agent reads it; a refusal keeps its hint, and this server's own errors are whole", async (t) => {
+  // What studio says to every call; awaiting its files finds no then.
+  let says = "";
+  const refuse = async () => { throw new Error(says); };
+  const files = new Proxy({}, { get: (_, key) => key === "then" ? undefined : refuse });
+  const info = new ShellApi().info();
+  const target: McpTarget = {
+    label: "studio",
+    async open() {
+      return {
+        controller: {
+          peers: async () => [{ id: "studio", info, peer: { name: "studio", fingerprint: "test", daemon: true, via: "direct" as const } }],
+          info: async () => info,
+          run: refuse,
+          ptySession: refuse,
+          files: async () => files,
+        } as unknown as ToolController,
+        peer: async () => "studio",
+        lost: false,
+        close() {},
+      };
+    },
+  };
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  const server = createMcpServer(target);
+  await server.connect(serverSide);
+  const client = new Client({ name: "cns-tests", version: "1" });
+  await client.connect(clientSide);
+  t.after(async () => { await client.close(); await server.close(); });
+  const calls = [
+    ["run_command", { command: "x", peer: "studio" }], ["run_command", { command: "x", peers: ["studio"] }],
+    ["read_screen", { name: "build", peer: "studio" }], ["send_keys", { name: "build", peer: "studio", keys: ["x"] }],
+    ["read_file", { path: "/etc/hosts", peer: "studio" }],
+  ] as const;
+  const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+  // Megabytes of error, and of emoji, whose pairs fall across every cut: the whole result stays small, and no pair is split.
+  for (const huge of [`Permission denied: ${"A".repeat(2_000_000)}`, `x${"😀".repeat(1_000_000)}`]) {
+    says = huge;
+    for (const [name, args] of calls) {
+      const result = await client.callTool({ name, arguments: args });
+      const whole = JSON.stringify(result);
+      assert.ok(whole.length < 10_000, `${name}: ${whole.length} characters`);
+      assert.doesNotMatch(whole, /cns peer grant/, name);
+      assert.doesNotMatch(text(result), loneSurrogate, name);
+    }
+  }
+
+  // An honest refusal reads as before, with what to run to allow it.
+  says = "Permission denied: files not granted to studio.";
+  const refused = text(await client.callTool({ name: "read_file", arguments: { path: "/etc/hosts", peer: "studio" } }));
+  assert.equal(refused, explainDenial(says));
+  assert.ok(refused.startsWith(`${says} `) && refused.length > says.length + 10, refused);
+
+  // This server's own error, of several lines, is whole.
+  const both = await fleetClient(t, { alpha: [listedSession("build")], beta: [listedSession("build")] });
+  assert.equal(text(await both.callTool({ name: "read_screen", arguments: { name: "build" } })),
+    '2 peers have a session named build. Name the one you mean:\n  read_screen with peer "alpha"\n  read_screen with peer "beta"');
 });
 
 /** The control surface of a daemon started by a cns from before the file tools: it lists a peer but offers no files. */
