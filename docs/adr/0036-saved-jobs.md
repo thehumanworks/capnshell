@@ -1,0 +1,64 @@
+# ADR 0036: Saved jobs
+
+- Status: proposed
+- Date: 2026-12-10
+
+## Context
+
+The jobs a person starts again and again, such as an agent in a repository on studio, a build
+watcher on beelink or a dev server on lf, each need the device, the folder and the command typed
+out, and the person must remember which device runs which. Named sessions (`cns shell DEVICE
+--name NAME`) already keep such a job running on its device, and `cns sessions` already asks
+every device for its sessions at once.
+
+## Decision
+
+- **What is saved, and where.** `cns task add NAME DEVICE [--cwd DIR] -- COMMAND` saves the
+  job's name, the device's name and public key, the folder as typed and the command as typed. They
+  are kept in one file on this device, beside the daemon's state, as kept forwards are (ADR 0020):
+  `~/.cns/daemon-tasks.json`, or for `--state FILE`, `FILE` without `.json` plus `-tasks.json`.
+  It is written through a private temporary file that is synced and renamed over it, into a folder
+  that must be private (checked on every platform, the ACL on Windows), mode 0600. It is read only
+  as a private regular file of this user, opened without following a link, at most 2 MiB, with a
+  strict schema: version 1, at most 100 jobs, no two of one name. A file that cannot be read is
+  named in the error, with what to do, and is never written over. Jobs are not shared with other
+  devices. `cns task rm NAME` forgets one.
+- **The job's name is the session's name.** `cns task NAME` starts the job as the named session
+  NAME, so every command that knows sessions (`cns sessions`, `screen`, `keys`, `kill`, `shell
+  --attach`, `ui`) reaches it without anything new, and `cns task` learns whether a job runs from
+  the session list alone. So a job's name must be a session's name, and may not be `add`, `rm`,
+  `list` or `help`, the subcommands of `cns task`.
+- **Starting, and joining.** `cns task NAME` makes the calls `cns shell DEVICE --name NAME --
+  COMMAND` makes (`startPtySession`) over the link any command uses, waking the device unless
+  `--no-wake`. At a terminal, without `-d`, it then joins the session with the code of `cns shell
+  DEVICE --attach NAME` (`attachPaired`), with its detach key and reconnects; detaching leaves the
+  job running. Without a terminal, or with `-d`, it returns once the job runs and prints the
+  commands that show it.
+- **Running already, or ended.** When a session NAME runs, it is left as it is; when its command
+  is not the saved one, cns says so. A session whose program has ended keeps its name and final
+  screen for an hour, and the device refuses a new session by that name, as `cns shell --name`
+  finds. `cns task NAME` removes that session first, as `cns kill` does, and starts the job again,
+  which is what a person asking to start the job means; help says the final screen goes with it.
+- **Grants and the device's key.** Starting, joining, removing an ended session and listing are
+  today's session calls under the device's existing `sessions` grants: no new grant, no new call
+  between devices, and nothing changes in what a device accepts. A refusal keeps the device's
+  words with the hint that says which grant to give there. A job starts only on the device paired
+  here under the key it was saved with; when its name now belongs to another key, or it is no
+  longer paired, `cns task` refuses and says how to save the job again.
+- **Listing.** `cns task` asks only the devices its jobs name, all at once, within the 10 seconds
+  `cns sessions` gives each, through `listAll` in `sessions-everywhere.ts`. A device that cannot be
+  asked is named on stderr with the reason, and its jobs are shown as unknown; the exit status is
+  then 1. Names, folders, commands and what devices say are cleaned before they are printed.
+- **No secrets yet.** The command is kept as typed in a file on disk, so it must not hold a
+  secret's value, and help and the README say so. There is no `--secret` or `--env`: saving a
+  secret's name to resolve as the job starts is a possible follow-up, which would need to say
+  what a job that starts without a person does when the secrets are locked.
+
+## Consequences
+
+- A job is one line of a private file and one named session: no daemon state, no schedule, no
+  stop or restart command (`cns kill DEVICE NAME` ends one).
+- Removing an ended session to start again loses its final screen; `cns screen DEVICE NAME` reads
+  it first.
+- Two `cns task add` at the same moment can lose one of the two jobs: the file is read and
+  written whole, without a lock.

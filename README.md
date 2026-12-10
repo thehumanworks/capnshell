@@ -67,6 +67,7 @@ laptop $ cns shell studio
 | `screen DEVICE NAME` | Print a named session's screen, optionally once it shows some text. |
 | `kill DEVICE NAME` | End a named session and remove it. |
 | `screen NAME`, `keys --to NAME KEY...`, `shell --attach NAME` | The same without the device: on the paired device that runs the session NAME; when two do, list the command for each (see [A session without its device](#a-session-without-its-device)). |
+| `task add NAME DEVICE -- '<command>'`, `task NAME`, `task` | Save a job for a device, start it there by name as the session NAME (or join it when it runs), and list every saved job and whether it runs (see [Saved jobs](#saved-jobs)). |
 | `mesh create/add/join/token/remove/leave/delete NAME` | Group paired devices so each reaches the others (see [Meshes](#meshes)). |
 | `secret set/get/list/rm [MESH:]NAME` | Share secrets, such as API keys, with a mesh's members. |
 | `secret run -- '<command>'` | Run a command on this device with those secrets as environment variables. |
@@ -873,6 +874,25 @@ cns shell --attach claude
 - **Finding the device.** cns asks every paired device for its sessions, as `cns sessions` does: each under the `sessions` grant it gives this device, through the local daemon's link when there is one, within 10 seconds. A device that is offline or refuses is left out, after those 10 seconds at most. When one device runs the session, that one is used, as if it were named. A session that has ended counts only when no device runs one by that name. A device that does not let this one list its sessions, but lets it do what the command does (`sessions:control` for `keys`, `sessions:view` for `screen` and `--attach`), may have one too: `keys`, and `--attach` with its input piped, then do nothing and list the command for each device, and `screen`, and `--attach` from a terminal, use the one listed. cns says on stderr which it used when one has ended, when a device could not be listed, or when one may have the session too. When two devices have the session, nothing is done anywhere, and the command for each is listed: the command as typed, with the device, such as `cns shell studio --attach claude`. When none has it, the devices that could not be asked are named, with what to run. Both exit 1. Nothing new is asked of a device, and no grant is added.
 - **Telling the device from the session.** `cns screen` takes one argument as the session's name and two as `DEVICE NAME`, so a device and a session may have the same name: `cns screen studio` is the session `studio`, wherever it runs. `--session NAME` alone is the same as one argument. `cns keys` always takes the device first, as what it types follows the name; `--to NAME` takes the place of both, and every argument is then typed. A device's name first with `--to`, as in `cns keys studio --to claude Enter`, is refused rather than typed. `cns shell --attach NAME` without a device is the same as `cns shell DEVICE --attach NAME`.
 - **`kill`** needs the device, as it ends work: `cns kill claude` ends nothing and prints the command with the device, or with each device.
+
+### Saved jobs
+
+The jobs you start again and again, such as an agent in a repository on studio or a build watcher on beelink, can be saved once and started by name, without typing the device, the folder and the command each time:
+
+```sh
+cns task add watch beelink --cwd /home/me/code/app -- 'bun run watch'
+cns task add agent studio --cwd /srv/app -- claude
+cns task watch        # starts watch on beelink, or joins it when it runs; Ctrl-] detaches
+cns task agent -d     # starts it and returns
+cns task              # NAME, DEVICE, STATUS (running, exited N, not started, unknown), FOLDER, COMMAND
+cns task rm watch     # forgets the job; a session watch keeps running until cns kill beelink watch
+```
+
+- **A job is a named session.** `cns task NAME` starts the job as the named session NAME on its device, with the saved folder and command, as `cns shell DEVICE --name NAME -- COMMAND` does, under the `sessions` grant the device gives this one; nothing new is asked of the device. So `cns sessions`, `cns screen`, `cns keys`, `cns kill` and `cns shell --attach` reach it by its name too. At a terminal `cns task NAME` then joins the session as `cns shell DEVICE --attach NAME` does, with the same detach key. Without a terminal, or with `-d`, it returns once the job runs and says how to look at it.
+- **Running or ended.** A session NAME that runs is left as it is, and joined. One whose program has ended still holds its name, with its final screen, and the device refuses a new session by that name, as `cns shell --name` is refused then. `cns task NAME` removes it, as `cns kill` does, and starts the job again; read it first with `cns screen DEVICE NAME` if its last screen matters.
+- **Listing.** `cns task` asks each device that has a saved job for its sessions, at once, within 10 seconds, as `cns sessions` does. A device that cannot be asked (offline, refusing, or not letting this device list its sessions) is named on stderr with the reason, its jobs show as `unknown`, and `cns task` exits 1. `--json` prints the same as `[{ name, device, cwd, command, state, status, reason? }]`.
+- **Where jobs are kept.** In one private file on this device, beside the daemon's state: `~/.cns/daemon-tasks.json`, or beside the file `--state` names. It is written whole or not at all and read with a strict schema; a damaged one is named, with what to do. Jobs are not shared with other devices. Each job keeps the device's key and starts only on the device paired under it: when its name now belongs to another device, `cns task` refuses and says how to save the job again.
+- **No secrets in it.** The command is kept as typed, so a secret's value does not belong in it. Read secrets on the device instead, for example `cns task add deploy studio -- 'cns secret run --only DEPLOY_KEY -- ./deploy.sh'`.
 
 ### Running commands in a shell that stays
 
