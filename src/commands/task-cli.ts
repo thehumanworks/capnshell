@@ -5,12 +5,14 @@ import { errorMessage, printable, shorten, strictlyPrintable } from "../errors.j
 import { ensureIdentity } from "../identity.js";
 import type { PeerConfig } from "../options.js";
 import { parseOptions } from "../peer-commands.js";
+import { peerNames } from "../peer-files.js";
 import { explainDenial, getPeer, resolvePeer } from "../peers.js";
 import { addJob, findJob, jobNameProblem, pairingProblem, readJobs, removeJob, savedJobsFile, type SavedJob } from "../saved-jobs.js";
 import { secureReady } from "../secure.js";
 import { describeExit } from "../session-text.js";
 import type { PtySessionInfo } from "../shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
+import type { DeviceSessions } from "../fleet-sessions.js";
 import { listAll } from "./sessions-everywhere.js";
 import { openOrWake } from "./wake.js";
 
@@ -26,13 +28,31 @@ const shown = (command: string) => {
   return line.length > 60 ? `${line.slice(0, 59)}…` : line;
 };
 
+/** Text a device chose, as one short line: each character as itself, at most 200 of them. */
+const said = (text: unknown) => strictlyPrintable(shorten(String(text), 200));
+/** How a session's program ended, as a device said it, as one short line. */
+const exitText = (exit: PtySessionInfo["exit"]) => {
+  try { return exit ? said(describeExit(exit)) : "ended"; } catch { return "ended"; }
+};
+
+/**
+ * The paired device's name as its record has it, for `typed`: on a file system that ignores case,
+ * Studio finds the record of studio, and the job must name studio, as the list asks it.
+ */
+function pairedAs(typed: string): { name: string; publicKey: string } {
+  const peer = resolvePeer(typed);
+  const names = peerNames();
+  const name = names.includes(typed) ? typed : names.find((each) => each.toLowerCase() === typed.toLowerCase()) ?? typed;
+  return { name, publicKey: peer.publicKey };
+}
+
 /** `cns task add NAME DEVICE [--cwd DIR] -- COMMAND`. */
 export function taskAdd(name: string, device: string, command: string | undefined, { cwd, state }: { cwd?: string; state?: string }): void {
   const problem = jobNameProblem(name);
   if (problem) throw new Error(problem);
   if (command === undefined || !command.trim()) throw new Error(`task add needs the job's command after --: cns task add ${printable(name)} ${printable(device)} -- COMMAND.`);
   // A paired device, not one removed here (resolvePeer): the job keeps its key, and starts only on it.
-  const job = addJob(savedJobsFile(state), { name, device, ...cwd === undefined ? {} : { cwd }, command }, resolvePeer);
+  const job = addJob(savedJobsFile(state), { name, device, ...cwd === undefined ? {} : { cwd }, command }, pairedAs);
   console.error(`cns: saved the job ${job.name} for ${job.device}. cns task ${job.name} starts it, or joins it when it runs.`);
 }
 
@@ -42,7 +62,7 @@ export function taskRemove(name: string, { state }: { state?: string }): void {
   console.error(`cns: removed the saved job ${job.name}. A session ${job.name} that runs on ${job.device} keeps running: cns kill ${job.device} ${job.name} ends it.`);
 }
 
-type Listed = { name: string; device: string; cwd: string | null; command: string; state: "running" | "ended" | "not-started" | "unknown"; status: string; reason?: string };
+export type Listed = { name: string; device: string; cwd: string | null; command: string; state: "running" | "ended" | "not-started" | "unknown"; status: string; reason?: string };
 
 /**
  * `cns task` and `cns task list`: every saved job, with its device and whether it runs now, asked
@@ -60,29 +80,41 @@ export async function taskList({ json = false, state }: { json?: boolean; state?
   const problems = new Map(jobs.map((job) => [job.name, problemOf(job)]));
   const asked = [...new Set(jobs.filter((job) => problems.get(job.name) === undefined).map((job) => job.device))];
   const results = asked.length ? await listAll(asked.map((device) => getPeer(device)!)) : [];
-  const listed: Listed[] = jobs.map((job) => {
-    const base = { name: job.name, device: job.device, cwd: job.cwd ?? null, command: job.command };
-    const problem = problems.get(job.name);
-    if (problem) return { ...base, state: "unknown", status: "unknown", reason: problem };
-    const result = results.find((each) => each.device === job.device)!;
-    if (result.state !== "listed") return { ...base, state: "unknown", status: "unknown", reason: strictlyPrintable(result.reason) };
-    const session = result.sessions.find((each) => each.name === job.name);
-    if (!session) return { ...base, state: "not-started", status: "not started" };
-    if (session.running) return { ...base, state: "running", status: "running" };
-    return { ...base, state: "ended", status: session.exit ? strictlyPrintable(describeExit(session.exit)) : "ended" };
-  });
+  const { listed, unknown } = jobStates(jobs, problems, results);
   if (json) process.stdout.write(JSON.stringify(listed, null, 2) + "\n");
   else {
     const p = paint(process.stdout);
     const rows = listed.map((job) => [job.name, job.device, job.status, job.cwd === null ? "-" : strictlyPrintable(job.cwd), shown(job.command)].map((cell, column) => column < 3 ? strictlyPrintable(cell) : cell));
     console.log(columns([["NAME", "DEVICE", "STATUS", "FOLDER", "COMMAND"], ...rows], p, (cell, column) => column === 2 && cell === "running" ? "green" : undefined));
     // Once for each device that could not be asked, and once for each job whose pairing changed.
-    for (const result of results) {
-      if (result.state !== "listed") console.error(`cns: ${result.device}: ${result.state === "not-granted" ? "not listed" : result.state}: ${strictlyPrintable(result.reason)}; its jobs are shown as unknown.`);
-    }
+    for (const [device, reason] of unknown) console.error(`cns: ${device}: ${reason}; its jobs are shown as unknown.`);
     for (const [, problem] of problems) if (problem) console.error(`cns: ${problem}`);
   }
   return listed.some((job) => job.state === "unknown") ? 1 : 0;
+}
+
+/**
+ * Each job's state from what its device answered (`results`, as listAll gives them), or unknown
+ * for its `problems` here; `unknown` says why for each device whose jobs are unknown: it could
+ * not be asked, or its answer was no list of sessions.
+ */
+export function jobStates(jobs: readonly SavedJob[], problems: ReadonlyMap<string, string | undefined>, results: readonly DeviceSessions[]): { listed: Listed[]; unknown: Map<string, string> } {
+  const unknown = new Map<string, string>(results.flatMap((result): Array<[string, string]> => {
+    if (result.state !== "listed") return [[result.device, `${result.state === "not-granted" ? "not listed" : result.state}: ${said(result.reason)}`]];
+    const sessions: unknown = result.sessions;
+    return Array.isArray(sessions) && sessions.every((session) => session !== null && typeof session === "object") ? [] : [[result.device, "its answer was not a list of sessions"]];
+  }));
+  const listed: Listed[] = jobs.map((job) => {
+    const base = { name: job.name, device: job.device, cwd: job.cwd ?? null, command: job.command };
+    const problem = problems.get(job.name) ?? unknown.get(job.device);
+    if (problem) return { ...base, state: "unknown", status: "unknown", reason: problem };
+    const result = results.find((each) => each.device === job.device) as Extract<(typeof results)[number], { state: "listed" }>;
+    const session = result.sessions.find((each) => each.name === job.name);
+    if (!session) return { ...base, state: "not-started", status: "not started" };
+    if (session.running === true) return { ...base, state: "running", status: "running" };
+    return { ...base, state: "ended", status: session.exit ? exitText(session.exit) : "ended" };
+  });
+  return { listed, unknown };
 }
 
 /** Why the job may not start on its device as paired here now (pairingProblem), also when the device's record cannot be read. */
@@ -107,7 +139,7 @@ export async function taskStart(name: string, { detached = false, state, wake = 
   const started = await ensureRunning(job, expect, terminal, wake);
   const device = job.device;
   if (started.state === "running" && started.info.command !== job.command) {
-    console.error(`cns: the session ${job.name} on ${device} runs ${JSON.stringify(strictlyPrintable(started.info.command ?? "a login shell"))}, not the saved command; cns kill ${device} ${job.name} ends it, so that cns task ${job.name} starts the job.`);
+    console.error(`cns: the session ${job.name} on ${device} runs ${started.info.command == null ? "a login shell" : JSON.stringify(said(started.info.command))}, not the saved command; cns kill ${device} ${job.name} ends it, so that cns task ${job.name} starts the job.`);
   }
   if (!terminal || detached) {
     const what = started.state === "running" ? `${job.name} already runs on ${device}`
@@ -124,11 +156,45 @@ export async function taskStart(name: string, { detached = false, state, wake = 
   return typeof outcome === "number" ? outcome : 1;
 }
 
+/** The job's session on its device, as startJob uses it. */
+export interface JobSessions {
+  /** Start the job as its session; rejects with the device's "already exists" when the name is taken. */
+  start(): Promise<void>;
+  /** The session that has the job's name. */
+  open(): Promise<{ info(): Promise<PtySessionInfo>; kill(): Promise<unknown>; close(): void }>;
+}
+
+/** The session that has the job's name is not the job's own ended run, so nothing was changed. */
+export class LeftAsItIs extends Error {}
+
 /**
- * Start the job as its session on the device, as cns shell DEVICE --name NAME starts one. A
- * session of that name that runs is left as it is. One whose program has ended is removed first,
- * as cns kill removes it, its final screen with it, since the device starts no session under a
- * name it still holds. Refusals keep the device's words and the grant to give there.
+ * Start the job as its session, or find it running. A session of its name that has ended is
+ * removed and the job started again only when the device says plainly that it ended, how, and
+ * that it ran the job's own command: an earlier run of this job. Any other session of that name,
+ * or an answer that says less, is left as it is, with what to run.
+ */
+export async function startJob(sessions: JobSessions, job: SavedJob, device: string): Promise<Started> {
+  try { await sessions.start(); return { state: "started" }; }
+  catch (error) { if (!/already exists/.test(errorMessage(error))) throw error; }
+  const handle = await sessions.open();
+  try {
+    const info = await handle.info();
+    if (info.running === true) return { state: "running", info };
+    const next = `cns screen ${device} ${job.name} shows it, and cns kill ${device} ${job.name} ends it; then cns task ${job.name} starts the job.`;
+    if (info.running !== false) throw new LeftAsItIs(`${device} did not say whether the session ${job.name} runs, so it was left as it is. ${next}`);
+    if (!info.exit || info.command !== job.command) {
+      const what = info.command == null ? "a login shell" : info.command === job.command ? "this job's command, but did not say how it ended" : JSON.stringify(said(info.command));
+      throw new LeftAsItIs(`The session ${job.name} on ${device} has ended, but it ran ${what}${info.command === job.command ? "" : ", not this job"}, so it was left as it is. ${next}`);
+    }
+    await handle.kill();
+    await sessions.start();
+    return { state: "restarted", ended: exitText(info.exit) };
+  } finally { handle.close(); }
+}
+
+/**
+ * Start the job as its session on the device, as cns shell DEVICE --name NAME starts one
+ * (startJob). Refusals keep the device's words and the grant to give there.
  */
 async function ensureRunning(job: SavedJob, expect: ReturnType<typeof resolvePeer>, terminal: boolean, wake: boolean): Promise<Started> {
   const { identity } = ensureIdentity();
@@ -148,24 +214,20 @@ async function ensureRunning(job: SavedJob, expect: ReturnType<typeof resolvePee
   }
   const { remote } = link;
   const options = { command: job.command, ...job.cwd === undefined ? {} : { cwd: job.cwd }, ...terminal ? { cols: process.stdout.columns, rows: process.stdout.rows } : {} };
-  const start = async () => {
-    using session = await remote.startPtySession(job.name, options);
-    void session;
-  };
   try {
-    try { await start(); return { state: "started" }; }
-    catch (error) { if (!/already exists/.test(errorMessage(error))) throw error; }
-    const handle = await remote.ptySession(job.name) as unknown as RemoteNamedPty;
-    try {
-      const info = await plain(handle.info());
-      if (info.running) return { state: "running", info };
-      await plain(handle.kill());
-      await start();
-      return { state: "restarted", ended: info.exit ? strictlyPrintable(describeExit(info.exit)) : "ended" };
-    } finally { handle[Symbol.dispose](); }
+    return await startJob({
+      async start() {
+        using session = await remote.startPtySession(job.name, options);
+        void session;
+      },
+      async open() {
+        const handle = await remote.ptySession(job.name) as unknown as RemoteNamedPty;
+        return { info: () => plain(handle.info()), kill: () => plain(handle.kill()), close: () => handle[Symbol.dispose]() };
+      },
+    }, job, expect.name);
   } catch (error) {
     if (stopped.signal.aborted) throw new Error(`Stopped while ${expect.name} was starting the job, which may have started: cns task shows whether it runs.`);
-    if (error instanceof AuthError) throw error;
+    if (error instanceof AuthError || error instanceof LeftAsItIs) throw error;
     // The device's words, made safe to print, with the grant to give there when it refused.
     throw new Error(explainDenial(printable(shorten(errorMessage(error), 1000)), expect.name), { cause: error });
   } finally {

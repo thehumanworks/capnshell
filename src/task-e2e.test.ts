@@ -101,6 +101,19 @@ test("cns task saves a job, starts it on its device, lists it, joins it at a ter
   assert.doesNotMatch(screen, /got:hello/);
   assert.deepEqual((await listed()).map(({ state }) => state), ["running"]);
 
+  // An ended session of the job's name that ran another command is not the job's: it is left as it is.
+  await ok("shell", "studio", "--name", "other", "--", "true");
+  await ok("task", "add", "other", "studio", "--", "sleep 600");
+  for (let tries = 0; (await listed()).find((job) => job.name === "other")!.state !== "ended"; tries++) {
+    if (tries > 50) assert.fail("other did not end");
+    await pause(100);
+  }
+  const foreign = await cns("task", "other");
+  assert.deepEqual([foreign.code, foreign.stderr], [1, "The session other on studio has ended, but it ran \"true\", not this job, so it was left as it is. cns screen studio other shows it, and cns kill studio other ends it; then cns task other starts the job.\n"], foreign.output);
+  assert.equal(JSON.parse((await ok("sessions", "studio", "--json")).stdout).find((session: { name: string }) => session.name === "other").running, false);
+  await ok("kill", "studio", "other");
+  await ok("task", "rm", "other");
+
   // A job removed is forgotten; its session keeps running, and cns says how to end it.
   await ok("task", "add", "spare", "studio", "--", "sleep 600");
   const removed = await ok("task", "rm", "watch");
