@@ -32,7 +32,7 @@ export type PeekedSession = PtySessionInfo & { lines?: string[]; error?: string 
 /** A device's sessions with their screens; `hint` says what to run on the device to let this one view them. */
 export type PeekedDevice =
   | Exclude<DeviceSessions, { state: "listed" }>
-  | (Extract<DeviceSessions, { state: "listed" }> & { sessions: PeekedSession[]; hint?: string });
+  | (Omit<Extract<DeviceSessions, { state: "listed" }>, "sessions"> & { sessions: PeekedSession[]; hint?: string });
 
 /**
  * `text` cleaned and cut to at most `width` columns, ending in … when cut. Only a bounded start
