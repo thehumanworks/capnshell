@@ -72,12 +72,17 @@ cns run nas -n --at 02:00 -- './backup.sh'                      # not before 02:
 cns queue                                                       # ID, STATUS, DEVICE, WHEN, COMMAND
 cns queue list 3f9a0c1d                                         # one, with its output
 cns queue cancel 3f9a0c1d
+cns run studio,nas,pi -n --when-online -- 'sudo apt-get upgrade -y'   # one job: prints its ID, j5c81e07
+cns queue j5c81e07                                              # one line per device: how each ended
+cns queue cancel j5c81e07                                       # cancels those that have not ended
 ```
 
 - The daemon here (`cns up`) runs it once its link to the device has been up 20 seconds (a
   minute through the relay), as `cns run` would, with the device's grants as they are then; one at a
-  time per device. A device that is only busy is asked again 15 seconds later. The ID is on stdout. It
-  takes one device: queue once per device rather than `studio,nas` or `--all`.
+  time per device. A device that is only busy is asked again 15 seconds later. The ID is on stdout.
+- With several devices (`studio,nas` or `--all`) it is one job: one command per device, each run as
+  above, under one job ID that starts with `j`. All or none are queued: a device that is not paired,
+  or a full queue, queues nothing. A daemon from before jobs says to run `cns daemon restart`.
 - `--at` takes `HH:MM` (the next one) or `YYYY-MM-DDTHH:MM`, this device's local time, or that
   with `Z` or `+01:00`. It refuses other forms and times the clocks skip or repeat: use what the
   error shows.

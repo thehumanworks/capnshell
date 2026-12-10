@@ -27,9 +27,18 @@ export const BUSY_RETRY_MS = 15_000;
 const CLOCK_CHECK_MS = 60_000;
 
 const idSchema = z.string().regex(/^[0-9a-f]{8}$/);
+/**
+ * A job is one command queued for several devices at once: an entry for each, under one job ID.
+ * A job's ID starts with j, which is not a hex digit, so no command's ID is ever a job's.
+ */
+const jobSchema = z.string().regex(/^j[0-9a-f]{7}$/);
+/** Whether `id` is shaped as a job's ID rather than a command's. */
+export const isJobId = (id: string) => jobSchema.safeParse(id).success;
 const states = ["waiting", "running", "exited", "failed", "interrupted", "cancelled"] as const;
 const queuedSchema = z.object({
   id: idSchema,
+  /** The job it was queued in, with the same command for other devices; none when queued alone. */
+  job: jobSchema.optional(),
   /** The device's name here when it was queued. */
   device: z.string().regex(peerNamePattern),
   /** The key it was queued for: only a link that authenticated as this key gets it. */
@@ -62,6 +71,15 @@ const requestSchema = z.strictObject({
   at: z.int().positive().optional(),
 });
 export type QueueRequest = z.infer<typeof requestSchema>;
+
+/** What cns run DEVICE,DEVICE (or --all) --when-online and --at ask the daemon: one command for each device, as one job. */
+const jobRequestSchema = z.strictObject({
+  ...requestSchema.omit({ publicKey: true }).shape,
+  publicKeys: z.array(publicKeySchema).min(1).max(MAX_QUEUED),
+});
+export type QueueJobRequest = z.infer<typeof jobRequestSchema>;
+/** A queued command as cns queue lists it: without its output. */
+export type ListedCommand = Omit<QueuedCommand, "stdout" | "stderr">;
 
 /** The device's shell, forked on the daemon's link for one command: releasing it ends the command there. */
 export interface QueuedShell extends Disposable {
@@ -109,6 +127,8 @@ class TailSink extends RpcTarget implements ExecSink {
 /** Why the device refused or failed a command, safe to keep and show, with what to do about a missing grant. */
 const refusal = (error: unknown, device: string) => explainDenial(strictlyPrintable(errorMessage(error)).slice(0, 1024), device);
 
+/** A command without its output. */
+const bare = ({ stdout: _stdout, stderr: _stderr, ...entry }: QueuedCommand): ListedCommand => entry;
 const finished = (entry: QueuedCommand) => entry.state !== "waiting" && entry.state !== "running";
 const STOPPED = "The daemon here stopped while it ran. A queued command runs at most once, so it was not run again.";
 const CANCELLED = "Cancelled with cns queue cancel while it ran, which ended it on the device.";
@@ -189,34 +209,83 @@ export class CommandQueue {
 
   /** Queue a command; it runs at once when the device is online and its time has come. */
   add(request: unknown): { id: string; device: string; online: boolean } {
-    const { publicKey, command, cwd, timeoutMs, at } = requestSchema.parse(request);
-    const device = this.#host.paired(publicKey);
-    if (device === undefined) throw new Error("This device's daemon has no pairing with that device, or it was removed here. cns peers lists the paired devices.");
-    if ([...this.#entries.values()].filter((entry) => !finished(entry)).length >= MAX_QUEUED) {
-      throw new Error(`${MAX_QUEUED} commands are queued already. cns queue lists them; cns queue cancel ID cancels one.`);
-    }
-    let id: string;
-    do id = randomBytes(4).toString("hex"); while (this.#entries.has(id) || queueFiles.exists(id));
-    const entry: QueuedCommand = {
-      id, device, publicKey, command, ...cwd === undefined ? {} : { cwd }, ...timeoutMs === undefined ? {} : { timeoutMs },
-      ...at === undefined ? {} : { at }, queuedAt: Date.now(), state: "waiting",
-    };
-    queueFiles.create(id, JSON.stringify(entry) + "\n");
-    this.#entries.set(id, entry);
-    this.#host.say(`Queued command ${id} for ${device}, to run ${at === undefined ? "once it is online" : `at ${new Date(at).toISOString()}, or once it is online after that`}.`);
-    this.#arm();
-    void this.#pump(publicKey);
-    return { id, device, online: this.#online(publicKey) };
+    const { publicKey, ...fields } = requestSchema.parse(request);
+    const [entry] = this.#queue([publicKey], fields);
+    return { id: entry!.id, device: entry!.device, online: this.#online(publicKey) };
   }
 
-  /** Every command, oldest first, without output; or the one with `id`, with its output. */
+  /**
+   * Queue one command for each of several devices, as one job: all of them, or, when a device is
+   * not paired here or the queue has no room for every one, none.
+   */
+  addJob(request: unknown): { job: string; queued: Array<{ id: string; device: string; online: boolean }> } {
+    const { publicKeys, ...fields } = jobRequestSchema.parse(request);
+    let job: string;
+    do job = `j${randomBytes(4).toString("hex").slice(1)}`; while ([...this.#entries.values()].some((entry) => entry.job === job));
+    const entries = this.#queue(publicKeys, fields, job);
+    return { job, queued: entries.map((entry) => ({ id: entry.id, device: entry.device, online: this.#online(entry.publicKey) })) };
+  }
+
+  /** Save an entry for each device, or none: when a file cannot be written, those written before it are removed. */
+  #queue(publicKeys: string[], fields: Omit<QueueRequest, "publicKey">, job?: string): QueuedCommand[] {
+    if (new Set(publicKeys).size !== publicKeys.length) throw new Error("A device is named twice, so nothing was queued. Name each device once.");
+    const devices = publicKeys.map((publicKey) => this.#host.paired(publicKey));
+    if (devices.includes(undefined)) {
+      throw new Error(`This device's daemon has no pairing with ${job ? "one of those devices" : "that device"}, or it was removed here${job ? ", so nothing was queued" : ""}. cns peers lists the paired devices.`);
+    }
+    const waiting = [...this.#entries.values()].filter((entry) => !finished(entry)).length;
+    if (waiting + publicKeys.length > MAX_QUEUED) {
+      throw new Error(job
+        ? `${waiting} commands are queued already and at most ${MAX_QUEUED} wait at once, so there is no room for one on each of these ${publicKeys.length} devices, and nothing was queued. cns queue lists them; cns queue cancel ID cancels one.`
+        : `${MAX_QUEUED} commands are queued already. cns queue lists them; cns queue cancel ID cancels one.`);
+    }
+    const { command, cwd, timeoutMs, at } = fields;
+    const queuedAt = Date.now();
+    const entries: QueuedCommand[] = [];
+    try {
+      publicKeys.forEach((publicKey, index) => {
+        let id: string;
+        do id = randomBytes(4).toString("hex"); while (this.#entries.has(id) || queueFiles.exists(id));
+        const entry: QueuedCommand = {
+          id, ...job === undefined ? {} : { job }, device: devices[index]!, publicKey, command, ...cwd === undefined ? {} : { cwd },
+          ...timeoutMs === undefined ? {} : { timeoutMs }, ...at === undefined ? {} : { at }, queuedAt, state: "waiting",
+        };
+        queueFiles.create(id, JSON.stringify(entry) + "\n");
+        entries.push(entry);
+      });
+    } catch (error) {
+      // An entry written and not removed would load at the next start and run: it stays in the
+      // queue, where it is listed and can be cancelled, and the error says so.
+      const left = entries.filter((entry) => {
+        try { queueFiles.remove(entry.id); return false; }
+        catch (removing) { this.#host.say(`Queued command ${entry.id}: cannot remove it after its job ${job} failed to queue: ${errorMessage(removing)}`); return true; }
+      });
+      const why = errorMessage(error).replace(/\.?$/, ".");
+      if (left.length) {
+        for (const entry of left) this.#entries.set(entry.id, entry);
+        this.#arm();
+        throw new Error(`The command could not be saved for every device (${why}) and ${left.length === 1 ? "1 command" : `${left.length} commands`} of job ${job} written before that could not be removed. They wait and run unless cancelled: cns queue ${job} lists them; cns queue cancel ${job} cancels them.`, { cause: error });
+      }
+      throw new Error(`The command could not be saved, so nothing was queued: ${why} This device's daemon writes the queue in ~/.cns/queue; once it can, run the command again.`, { cause: error });
+    }
+    for (const entry of entries) {
+      this.#entries.set(entry.id, entry);
+      this.#host.say(`Queued command ${entry.id}${job ? ` in job ${job}` : ""} for ${entry.device}, to run ${at === undefined ? "once it is online" : `at ${new Date(at).toISOString()}, or once it is online after that`}.`);
+    }
+    this.#arm();
+    for (const publicKey of publicKeys) void this.#pump(publicKey);
+    return entries;
+  }
+
+  /** Every command, oldest first, without output; the one with `id`, with its output; or a job's commands, by device, without it. */
   list(id?: string): QueuedCommand[] {
+    if (typeof id === "string" && isJobId(id)) return this.#job(id).map(bare);
     if (id !== undefined) return [{ ...this.#get(id) }];
-    return [...this.#entries.values()].sort((a, b) => a.queuedAt - b.queuedAt).map(({ stdout: _stdout, stderr: _stderr, ...entry }) => entry);
+    return [...this.#entries.values()].sort((a, b) => a.queuedAt - b.queuedAt).map(bare);
   }
 
   /** Cancel a waiting command, or end a running one on its device. */
-  async cancel(id: string): Promise<QueuedCommand> {
+  async cancel(id: string): Promise<ListedCommand> {
     const entry = this.#get(id);
     const running = this.#running.get(entry.id);
     if (running) {
@@ -228,14 +297,32 @@ export class CommandQueue {
     } else {
       throw new Error(`${entry.id} has ended already (${outcome(entry)}), so there is nothing to cancel.`);
     }
-    const { stdout: _stdout, stderr: _stderr, ...rest } = entry;
-    return rest;
+    return bare(entry);
+  }
+
+  /**
+   * Cancel each of a job's commands that has not ended, as cancel() does one; those that have
+   * ended are left alone. Says for each, by device, whether it was cancelled, or why not.
+   */
+  async cancelJob(job: string): Promise<Array<{ entry: ListedCommand; cancelled: boolean; error?: string }>> {
+    return Promise.all(this.#job(job).map(async (entry) => {
+      if (finished(entry)) return { entry: bare(entry), cancelled: false };
+      try { return { entry: await this.cancel(entry.id), cancelled: true }; }
+      catch (error) { return { entry: bare(entry), cancelled: false, error: errorMessage(error) }; }
+    }));
   }
 
   #get(id: string): QueuedCommand {
     const entry = typeof id === "string" && idSchema.safeParse(id).success ? this.#entries.get(id) : undefined;
     if (!entry) throw new Error(`No queued command has the ID ${printable(String(id)).slice(0, 64)}. cns queue lists them.`);
     return entry;
+  }
+
+  /** A job's commands, by device. */
+  #job(job: string): QueuedCommand[] {
+    const entries = typeof job === "string" && isJobId(job) ? [...this.#entries.values()].filter((entry) => entry.job === job) : [];
+    if (!entries.length) throw new Error(`No queued job has the ID ${printable(String(job)).slice(0, 64)}. cns queue lists them.`);
+    return entries.sort((a, b) => a.device.localeCompare(b.device));
   }
 
   #online(publicKey: string): boolean { return this.#host.settledAt(publicKey) !== undefined; }

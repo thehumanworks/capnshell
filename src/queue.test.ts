@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
+import { newBunWebSocketRpcSession, RpcTarget, type BunWebSocketTransport } from "capnweb";
 import { makePrivateDirectory } from "./config.js";
 import { generateIdentity } from "./identity.js";
-import { parseAt } from "./options.js";
+import { parseAt, type PeerConfig } from "./options.js";
 import { queueFiles } from "./peer-files.js";
-import { details } from "./commands/queue-cli.js";
-import { CommandQueue, lateBy, MAX_QUEUED, type QueuedCommand, type QueuedShell, type QueueHost } from "./queue.js";
+import { savePairedPeer } from "./peers.js";
+import { launchCli } from "./test-support.js";
+import { plain } from "./color.js";
+import { cancelLines, details, jobTable, queueCancel, queueRun } from "./commands/queue-cli.js";
+import { CommandQueue, isJobId, lateBy, MAX_QUEUED, type QueuedCommand, type QueuedShell, type QueueHost } from "./queue.js";
 import type { ExecResult, ExecSink, RunOptions } from "./shell.js";
 
 const encoder = new TextEncoder();
@@ -400,4 +404,227 @@ test("--at takes HH:MM, the next one, or a date and time, local or with its zone
   } finally {
     if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
   }
+});
+
+test("a job queues one command for each device under one job ID, and each runs as a command queued alone does", async (t) => {
+  const { daemon, start } = setup(t);
+  const studio = daemon.device("studio");
+  const nas = daemon.device("nas");
+  daemon.linked.add(studio);
+  const queue = start();
+  const { job, queued } = queue.addJob({ publicKeys: [studio, nas], command: "make test", cwd: "/srv/app", timeoutMs: 5000 });
+  assert.match(job, /^j[0-9a-f]{7}$/);
+  assert.deepEqual(queued.map((entry) => [entry.device, entry.online]), [["studio", true], ["nas", false]]);
+  for (const { id } of queued) assert.match(id, /^[0-9a-f]{8}$/);
+  // Each is an ordinary entry, with its own file and its device's key, marked with the job.
+  assert.deepEqual(queue.list().map((entry) => [entry.id, entry.job, entry.device, entry.publicKey]), [[queued[0]!.id, job, "studio", studio], [queued[1]!.id, job, "nas", nas]]);
+  assert.ok(queueFiles.exists(queued[0]!.id) && queueFiles.exists(queued[1]!.id));
+  assert.ok(daemon.said.includes(`Queued command ${queued[1]!.id} in job ${job} for nas, to run once it is online.`), daemon.said.join("\n"));
+
+  // studio is online and runs its own at once; nas's waits for its link.
+  await eventually(() => stateOf(queue, queued[0]!.id) === "exited", "studio runs it");
+  assert.equal(stateOf(queue, queued[1]!.id), "waiting");
+  assert.deepEqual(daemon.ran, [{ command: "make test", options: { cwd: "/srv/app", timeoutMs: 5000 } }]);
+  // The job lists its commands by device, without their output.
+  const listed = queue.list(job);
+  assert.deepEqual(listed.map((entry) => [entry.device, entry.state]), [["nas", "waiting"], ["studio", "exited"]]);
+  assert.equal("stdout" in listed[1]!, false);
+  assert.equal(queue.list(queued[0]!.id)[0]!.stdout, "ran make test\n", "one entry still shows with its output");
+  daemon.linked.add(nas);
+  queue.linked(nas);
+  await eventually(() => stateOf(queue, queued[1]!.id) === "exited", "nas runs it once online");
+  assert.equal(daemon.ran.length, 2);
+});
+
+test("a job is all or nothing: a device not paired here, one named twice, or no room for every command queues none", (t) => {
+  const { daemon, start } = setup(t);
+  const studio = daemon.device("studio");
+  const nas = daemon.device("nas");
+  const queue = start();
+  const { publicKey: stranger } = generateIdentity();
+  assert.throws(() => queue.addJob({ publicKeys: [studio, stranger], command: "true" }),
+    /^Error: This device's daemon has no pairing with one of those devices, or it was removed here, so nothing was queued\. cns peers lists the paired devices\.$/);
+  assert.throws(() => queue.addJob({ publicKeys: [studio, studio], command: "true" }), /^Error: A device is named twice, so nothing was queued\. Name each device once\.$/);
+  // A job takes no variables, as a single queued command takes none.
+  assert.throws(() => queue.addJob({ publicKeys: [studio, nas], command: "true", env: { A: "b" } }), /Unrecognized key/);
+  assert.deepEqual(queue.list(), []);
+  assert.deepEqual(queueFiles.names(), []);
+
+  for (let index = 0; index < MAX_QUEUED - 1; index++) queue.add({ publicKey: nas, command: `job ${index}` });
+  assert.throws(() => queue.addJob({ publicKeys: [studio, nas], command: "one more" }),
+    /^Error: 99 commands are queued already and at most 100 wait at once, so there is no room for one on each of these 2 devices, and nothing was queued\. cns queue lists them; cns queue cancel ID cancels one\.$/);
+  assert.equal(queue.list().length, MAX_QUEUED - 1);
+  assert.equal(queueFiles.names().length, MAX_QUEUED - 1);
+  // There is room for one: a job of one device still goes in.
+  assert.equal(queue.addJob({ publicKeys: [studio], command: "fits" }).queued.length, 1);
+});
+
+test("a job whose command cannot be saved for every device leaves none of them behind", (t) => {
+  const { daemon, start } = setup(t);
+  const studio = daemon.device("studio");
+  const nas = daemon.device("nas");
+  const queue = start();
+  const create = queueFiles.create;
+  let created = 0;
+  queueFiles.create = (name, data) => { if (++created === 2) throw new Error("The disk is full."); create(name, data); };
+  t.after(() => { queueFiles.create = create; });
+  assert.throws(() => queue.addJob({ publicKeys: [studio, nas], command: "true" }),
+    /^Error: The command could not be saved, so nothing was queued: The disk is full\. This device's daemon writes the queue in ~\/\.cns\/queue; once it can, run the command again\.$/);
+  assert.deepEqual(queue.list(), []);
+  assert.deepEqual(queueFiles.names(), []);
+});
+
+test("a command of a job that failed to queue and could not be removed stays listed, and can be cancelled", async (t) => {
+  const { daemon, start } = setup(t);
+  const studio = daemon.device("studio");
+  const nas = daemon.device("nas");
+  const queue = start();
+  const { create, remove } = queueFiles;
+  let created = 0;
+  queueFiles.create = (name, data) => { if (++created === 2) throw new Error("The disk is full."); create(name, data); };
+  queueFiles.remove = () => { throw new Error("EPERM: operation not permitted"); };
+  t.after(() => { queueFiles.create = create; queueFiles.remove = remove; });
+  let message = "";
+  assert.throws(() => queue.addJob({ publicKeys: [studio, nas], command: "true" }), (error: Error) => { message = error.message; return true; });
+  queueFiles.remove = remove;
+  const job = /job (j[0-9a-f]{7})/.exec(message)?.[1];
+  assert.ok(job, message);
+  assert.equal(message, `The command could not be saved for every device (The disk is full.) and 1 command of job ${job} written before that could not be removed. They wait and run unless cancelled: cns queue ${job} lists them; cns queue cancel ${job} cancels them.`);
+  assert.deepEqual(queue.list(job).map((entry) => [entry.device, entry.state]), [["studio", "waiting"]]);
+  const [result] = await queue.cancelJob(job);
+  assert.deepEqual([result!.cancelled, result!.entry.state], [true, "cancelled"]);
+  // Nothing of it runs, also after a restart.
+  daemon.linked.add(studio);
+  start().linked(studio);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(daemon.ran, []);
+});
+
+test("cancelling a job cancels what waits, ends what runs on its device, and leaves what has ended alone", async (t) => {
+  const { daemon, start } = setup(t);
+  const studio = daemon.device("studio");
+  const nas = daemon.device("nas");
+  const pi = daemon.device("pi");
+  daemon.linked.add(studio);
+  daemon.linked.add(pi);
+  const queue = start();
+  const { job: quick } = queue.addJob({ publicKeys: [pi], command: "true" });
+  await eventually(() => queue.list(quick)[0]!.state === "exited", "pi runs the first job");
+  const { job, queued } = queue.addJob({ publicKeys: [studio, nas, pi], command: "hang" });
+  const [onStudio, onNas, onPi] = queued.map((entry) => entry.id);
+  await eventually(() => stateOf(queue, onStudio!) === "running" && stateOf(queue, onPi!) === "running", "it runs on studio and pi");
+  // pi's ends on its own before the job is cancelled.
+  daemon.drop(pi);
+  await eventually(() => stateOf(queue, onPi!) === "interrupted", "pi's link drops");
+
+  const results = await queue.cancelJob(job);
+  assert.deepEqual(results.map(({ entry, cancelled }) => [entry.device, entry.id, entry.state, cancelled, entry.startedAt !== undefined]),
+    [["nas", onNas, "cancelled", true, false], ["pi", onPi, "interrupted", false, true], ["studio", onStudio, "cancelled", true, true]]);
+  assert.equal(queue.list(onNas)[0]!.note, "Cancelled with cns queue cancel before it ran.");
+  assert.match(queue.list(onStudio)[0]!.note!, /ended it on the device/);
+  assert.ok(results.every(({ entry }) => !("stdout" in entry)));
+  // Nothing is left to cancel: each says so, and nothing changes.
+  const again = await queue.cancelJob(job);
+  assert.ok(again.every(({ cancelled, error }) => !cancelled && error === undefined));
+  assert.deepEqual(queue.list(job).map((entry) => entry.state), ["cancelled", "interrupted", "cancelled"]);
+  assert.deepEqual(cancelLines(results), [
+    `nas: cancelled ${onNas}; it did not run.`,
+    `pi: ${onPi} had ended already (interrupted), so it was left as it is.`,
+    `studio: cancelled ${onStudio}, which was running: cns ended it on studio.`,
+  ]);
+});
+
+test("an ID names one command or one job, never both, and a job's ID is refused where a command's is meant", async (t) => {
+  const { daemon, start } = setup(t);
+  const studio = daemon.device("studio");
+  const queue = start();
+  const { job, queued } = queue.addJob({ publicKeys: [studio], command: "true" });
+  assert.equal(isJobId(job), true);
+  assert.equal(isJobId(queued[0]!.id), false);
+  for (const id of ["3f9a0c1d", "j3f9a0c1d", "J3f9a0c1", "jzzzzzzz", "j3f9a0c"]) assert.equal(isJobId(id), false, id);
+  await assert.rejects(queue.cancel(job), /^Error: No queued command has the ID j[0-9a-f]{7}\. cns queue lists them\.$/);
+  await assert.rejects(queue.cancelJob(queued[0]!.id), /^Error: No queued job has the ID [0-9a-f]{8}\. cns queue lists them\.$/);
+  assert.throws(() => queue.list("j0000000"), /^Error: No queued job has the ID j0000000\. cns queue lists them\.$/);
+});
+
+test("queue files from before jobs load as commands queued alone, and a job's entries load with their job", (t) => {
+  const { daemon, start } = setup(t);
+  const studio = daemon.device("studio");
+  const nas = daemon.device("nas");
+  const saved = { device: "studio", publicKey: studio, command: "true", queuedAt: Date.now(), state: "waiting" };
+  queueFiles.create("0123abcd", JSON.stringify({ id: "0123abcd", ...saved }));
+  queueFiles.create("89abcdef", JSON.stringify({ id: "89abcdef", job: "j1234567", ...saved }));
+  queueFiles.create("fedcba98", JSON.stringify({ id: "fedcba98", job: "j1234567", ...saved, device: "nas", publicKey: nas }));
+  const queue = start();
+  assert.deepEqual(queue.list().map((entry) => [entry.id, entry.job]).sort(), [["0123abcd", undefined], ["89abcdef", "j1234567"], ["fedcba98", "j1234567"]]);
+  assert.deepEqual(queue.list("j1234567").map((entry) => entry.device), ["nas", "studio"]);
+  // A job's ID that is not one is not loaded, as any other field that is not one.
+  queueFiles.create("aaaabbbb", JSON.stringify({ id: "aaaabbbb", job: "3f9a0c1d", ...saved }));
+  start();
+  assert.ok(daemon.said.some((line) => line.startsWith("Queued command aaaabbbb cannot be read")), daemon.said.join("\n"));
+});
+
+/** The queue calls of a daemon from before jobs: one command for one device. */
+class QueueBeforeJobs extends RpcTarget {
+  queueAdd() { return { id: "0123abcd", device: "studio", online: false }; }
+  queueList(id?: string) { if (id !== undefined) throw new Error(`No queued command has the ID ${id}. cns queue lists them.`); return []; }
+  queueCancel(id: string) { throw new Error(`No queued command has the ID ${id}. cns queue lists them.`); }
+}
+
+/** A daemon that answers its control calls with `api`, its state at .cns/daemon.json in a new home, which the CLI is given. */
+function olderDaemon(t: TestContext, api: RpcTarget): { home: string; state: string } {
+  const home = mkdtempSync(path.join(os.tmpdir(), "cns-queue-old-"));
+  makePrivateDirectory(path.join(home, ".cns"));
+  const server = Bun.serve<{ transport?: BunWebSocketTransport<unknown> }>({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) { return server.upgrade(request, { data: {} }) ? undefined : new Response("upgrade", { status: 400 }); },
+    websocket: {
+      open(ws) { ws.data.transport = newBunWebSocketRpcSession(ws, api).transport as BunWebSocketTransport<unknown>; },
+      message(ws, message) { ws.data.transport?.dispatchMessage(message); },
+      close(ws, code, reason) { ws.data.transport?.dispatchClose(code, reason); },
+    },
+  });
+  const state = path.join(home, ".cns", "daemon.json");
+  writeFileSync(state, JSON.stringify({ version: 1, pid: process.pid, port: server.port, token: "a".repeat(64) }), { mode: 0o600 });
+  t.after(() => { server.stop(true); rmSync(home, { recursive: true, force: true }); });
+  return { home, state };
+}
+
+test("a daemon from before jobs is told to restart when given a job, and nothing is queued; one device still queues as before", async (t) => {
+  const { dir } = setup(t);
+  for (const name of ["studio", "nas"]) {
+    savePairedPeer(name, { publicKey: generateIdentity().publicKey, addresses: ["ws://127.0.0.1:9"], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: ["shell"] } });
+  }
+  const { home, state } = olderDaemon(t, new QueueBeforeJobs());
+  const cli = async (args: string[]) => {
+    const child = launchCli(t, args, { env: { CNS_CONFIG_DIR: dir, HOME: home, USERPROFILE: home } });
+    child.child.stdin.end();
+    return { code: await child.exited, stdout: child.stdout, stderr: child.stderr };
+  };
+  const restart = "This device's daemon runs a cns from before cns run queued one command for several devices. Restart it on this cns with cns daemon restart, then run this again.\n";
+  assert.deepEqual(await cli(["run", "studio,nas", "-n", "--when-online", "--", "true"]), { code: 1, stdout: "", stderr: restart });
+  assert.deepEqual(await cli(["queue", "cancel", "j1234567", "--state", state]), { code: 1, stdout: "", stderr: restart });
+  assert.deepEqual(await cli(["queue", "j1234567", "--state", state]), { code: 1, stdout: "", stderr: restart });
+  const one = await cli(["run", "studio", "-n", "--when-online", "--", "true"]);
+  assert.deepEqual([one.code, one.stdout], [0, "0123abcd\n"], one.stderr);
+});
+
+test("a job for more devices than the queue holds is refused before the daemon is asked", async () => {
+  const fleet = Array.from({ length: MAX_QUEUED + 1 }, (_, index) => ({ name: `d${index}`, publicKey: generateIdentity().publicKey, addresses: [], outgoing: [] }));
+  await assert.rejects(queueRun({ role: "run", expect: fleet[0]!, fleet, command: "true", stdin: false, queue: {} } as PeerConfig),
+    /^Error: At most 100 commands wait at once, and this names 101 devices, so nothing was queued\. Name at most 100 devices, as in cns run studio,nas -n --when-online -- command\.$/);
+});
+
+test("a daemon from before the queue is told to restart", async (t) => {
+  const { state } = olderDaemon(t, new (class extends RpcTarget {})());
+  await assert.rejects(queueCancel("0123abcd", { state }), /^Error: This device's daemon runs a cns from before cns queue\. Restart it on this cns with cns daemon restart, then run this again\.$/);
+});
+
+test("cns queue JOB shows one line per device, with how each ended", () => {
+  const entry = (device: string, fields: Partial<QueuedCommand>): QueuedCommand =>
+    ({ id: "0123abcd", job: "j1234567", device, publicKey: "", command: "make\u0007 test", queuedAt: 0, state: "waiting", ...fields });
+  const shown = jobTable("j1234567", [entry("nas", { state: "exited", exitCode: 2, startedAt: 0, endedAt: 1 }), entry("stu‮dio", {})], plain);
+  assert.match(shown, /^j1234567: make\? test\nDEVICE +STATUS +ID +WHEN\nnas +exit 2 +0123abcd +ran .+\nstu\?dio +waiting +0123abcd +when online$/);
+  assert.match(details(entry("studio", {})), /^Job: {5}j1234567, with the same command for other devices \(cns queue j1234567\)$/m);
 });
