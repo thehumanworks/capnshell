@@ -47,7 +47,7 @@ export interface PairingController {
   /** End a code nobody will decide on, and its command if it runs. */
   cancelOneOff(id: string): void;
   /** The commands queued with cns run --when-online or --at, which the daemon runs (queue.ts). */
-  queue: Pick<CommandQueue, "add" | "list" | "cancel">;
+  queue: Pick<CommandQueue, "add" | "addJob" | "list" | "cancel" | "cancelJob">;
   /** The forwards cns forward --keep hands the daemon, which it keeps (kept-forwards.ts). */
   forwards: Pick<KeptForwards, "keep" | "list" | "stop">;
   /** This device's second key for secrets, which the daemon holds while unlocked (secrets-at-rest.ts). */
@@ -148,9 +148,13 @@ export class ControlApi extends RpcTarget {
   meshChanged() { return this.#paired().meshChanged(); }
   /** Queue a command for a paired device, to run once it is online (cns run --when-online, --at); the daemon validates the request. */
   queueAdd(request: unknown) { return this.#paired().queue.add(request); }
-  /** Every queued command without its output, or the one with `id` with it. */
+  /** Queue one command for each of several paired devices, as one job, all or none (cns run DEVICE,DEVICE --when-online, --at). */
+  queueAddJob(request: unknown) { return this.#paired().queue.addJob(request); }
+  /** Every queued command without its output, the one with `id` with it, or a job's commands without it. */
   queueList(id?: string) { return this.#paired().queue.list(id); }
   queueCancel(id: string) { return this.#paired().queue.cancel(id); }
+  /** Cancel each of a job's commands that has not ended. */
+  queueCancelJob(job: string) { return this.#paired().queue.cancelJob(job); }
   /** Keep a forward on this device (cns forward --keep): the daemon validates the request, and listens on 127.0.0.1 only. */
   forwardKeep(request: unknown) { return this.#paired().forwards.keep(request); }
   /** The forwards the daemon keeps, with what each does now. */

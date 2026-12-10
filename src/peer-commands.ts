@@ -268,11 +268,12 @@ export function peerCommands(
     const shellCommand = delimited ? words.join(" ") : commandOption;
     if (shellCommand !== undefined && (!shellCommand.trim() || shellCommand.length > 8192)) throw new Error("Command must contain 1-8192 characters.");
     const valued = options.secret !== undefined ? "--secret" : options.env !== undefined ? "--env" : options.envFile !== undefined ? "--env-file" : undefined;
-    const fleet = role === "run" ? runFleet(name, valued) : undefined;
+    // A queued command takes no secret's value at all, which resolveOptions says, for one device or several.
+    const queued = options.whenOnline === true || options.at !== undefined;
+    const fleet = role === "run" ? runFleet(name, queued ? undefined : valued) : undefined;
     const config = resolveOptions(role, options, fleet ? fleet[0]!.name : name);
     if (config.attach && shellCommand !== undefined) throw new Error("--attach joins a running session; it does not take a command.");
     if (config.detached && config.screen && shellCommand === undefined) throw new Error("-d --screen prints what a command shows: give the command after --, or with --command.");
-    if (config.queue && fleet) throw new Error(`--when-online and --at queue a command for one device: run it once for each, as in cns run ${fleet[0]!.name} -n --when-online -- command.`);
     if (!config.expect) return run({ ...config, command: shellCommand, argv: invocation.argv });
     return run({ ...config, command: shellCommand, ...fleet ? { fleet } : {} });
   };
