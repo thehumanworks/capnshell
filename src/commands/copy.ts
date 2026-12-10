@@ -2,9 +2,9 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { RemoteFiles } from "../console.js";
-import { errorMessage, strictlyPrintable } from "../errors.js";
+import { errorMessage, shorten, strictlyPrintable } from "../errors.js";
 import {
-  hashFile, MAX_DIRECTORY_ENTRIES, openRegular, partName, partOfPath, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
+  hashFile, listedName, MAX_DIRECTORY_ENTRIES, MAX_NAME_LENGTH, NAME_RULE, openRegular, partName, partOfPath, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "../files.js";
 import { isConfigRefusal } from "../files-grant-rules.js";
 import { pasteWord } from "../paste.js";
@@ -806,6 +806,11 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
       throw new Error(`${from.prefix}${directory} has ${MAX_DIRECTORY_ENTRIES} entries or more; cns cp -r copies directories with fewer.`);
     }
     for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      // A name no file system holds is a device's own making: skipped, and shown cut, never used as a path.
+      if (!listedName(entry.name)) {
+        skip(`${directory}${from.paths.sep}${shorten(String(entry.name), MAX_NAME_LENGTH)}`, `a name no file system holds (${NAME_RULE})`);
+        continue;
+      }
       const child = from.paths.join(directory, entry.name);
       if (!oneName(entry.name)) {
         skip(`${directory}${from.paths.sep}${entry.name}`, unstorable(entry.name) ? `a name Windows cannot store as given (${WINDOWS_NAMES})` : "not the name of one entry");

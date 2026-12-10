@@ -2,7 +2,7 @@ import path from "node:path";
 import type { RpcStub } from "capnweb";
 import { errorMessage } from "./errors.js";
 import { isConfigRefusal } from "./files-grant-rules.js";
-import { MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_WRITE_BYTES, partName, partOfPath, type DirectoryEntry, type FileChunk, type FileStat } from "./files.js";
+import { listedName, MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_WRITE_BYTES, partName, partOfPath, type DirectoryEntry, type FileChunk, type FileStat } from "./files.js";
 import type { ShellApi, ShellInfo } from "./shell.js";
 import { plain } from "./terminal.js";
 import { describeVersion } from "./version.js";
@@ -336,8 +336,8 @@ export function mountStore({ device, root, platform, use, say, keepMs = KEEP_MS 
         checked(names);
         const entries = await cached(`list:${key(names)}`, () => call<DirectoryEntry[]>((files) => plain(files.readdir(at(names))), true));
         if (entries.length >= MAX_DIRECTORY_ENTRIES) once(`full:${key(names)}`, `${at(names)} on ${device} holds ${MAX_DIRECTORY_ENTRIES} entries or more: the drive shows the first ${MAX_DIRECTORY_ENTRIES} that ${device} lists.`);
-        // Links, pipes and devices are left out, and so are partial copies and, from Finder, the device's own ._ and .DS_Store files.
-        const shown = entries.filter((each) => (each.kind === "file" || each.kind === "directory") && !isPart(each.name) && !(finder && finderName(each.name, folds)) && partOfPath(each.name, platform));
+        // Links, pipes and devices are left out, and so are partial copies, names no file system holds and, from Finder, the device's own ._ and .DS_Store files.
+        const shown = entries.filter((each) => listedName(each.name) && (each.kind === "file" || each.kind === "directory") && !isPart(each.name) && !(finder && finderName(each.name, folds)) && partOfPath(each.name, platform));
         const found: Resource[] = [];
         for (let index = 0; index < shown.length; index += STATS_AT_ONCE) {
           // What the device does not describe, as its cns configuration folder in a home folder, is not shown.

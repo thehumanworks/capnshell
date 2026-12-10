@@ -872,6 +872,104 @@ test("copy_files cuts what a device chose, its names, notes and errors, and keep
   assert.equal(failing.isError, true);
   assert.ok(JSON.stringify(failing).length < 10_000, `${JSON.stringify(failing).length} characters`);
   assert.match(text(failing), /To copy the rest, call copy_files again/);
+
+  // beta, as both ends, lists a tree 100 folders deep, each named with 1,024 characters, and cannot put the copy in place:
+  // the partial copy's path, which it chose, grows with each level, and the whole result still stays small.
+  const level = `${path.sep}${"Z".repeat(1024)}`;
+  const real = (value: unknown) => typeof value === "string" ? value.replaceAll(level, "") : value;
+  const deepSource = await source("deep-tree", 1);
+  const deepTree = await (await copier((inner) => ({
+    ...Object.fromEntries(["stat", "mkdir", "readFile", "writeFileAt", "hashFile"].map((key) => [key, (...args: unknown[]) => inner[key]!(...args.map(real))])),
+    readdir: async (directory: string) => directory.startsWith(deepSource) && directory.split(level).length <= 100
+      ? [{ name: level.slice(1), kind: "directory" }] : inner.readdir!(real(directory)),
+    renameFile: async () => { throw new Error("EBUSY: resource busy or locked, rename"); },
+  }))).callTool({ name: "copy_files", arguments: { sourcePeer: "beta", source: deepSource, destinationPeer: "beta", destination: path.join(root, "deep-out"), recursive: true } });
+  assert.equal((deepTree as CallToolResult).isError, true);
+  assert.match(text(deepTree), /^Cannot put the copy in place at beta:.+ No file was copied; the partial copy at beta:/);
+  assert.ok(JSON.stringify(deepTree).length < 10_000, `${JSON.stringify(deepTree).length} characters`);
+});
+
+test("a name in a device's listing longer than any file system holds is left out of list_directory and skipped by copy_files, which say so", { timeout: 60000 }, async (t) => {
+  const root = await realpath(await temporaryDirectory(t));
+  await mkdir(path.join(root, "tree"));
+  await writeFile(path.join(root, "tree", "real.txt"), "real");
+  // 20 names of 2,000,000 characters; names at the limit of 1,024 UTF-16 units, ASCII and emoji, and each one unit longer; and 2 that are not text.
+  const huge = Array.from({ length: 20 }, (_, i) => `${i}${"A".repeat(2_000_000)}`);
+  const fits = ["B".repeat(1024), "😀".repeat(512)];
+  const over = ["B".repeat(1025), `${"😀".repeat(512)}x`];
+  const listed = [...huge, ...fits, ...over, 42, null].map((name) => ({ name, kind: "file" }));
+  // Too long for this file system, so beta answers for them itself, as a device whose own could would; it records what it wrote.
+  const made = (file: string) => path.basename(file).length > 255;
+  const wrote: string[] = [];
+  const info = new ShellApi().info();
+  const beta = new Proxy(new GrantedShell(new ShellApi(), ["files"], "mcp-host") as unknown as Record<string, (...args: any[]) => any>, {
+    get: (inner, key: string) => ({
+      readdir: async (directory: string) => directory === path.join(root, "tree") ? [...listed, ...await inner.readdir!(directory)] : inner.readdir!(directory),
+      stat: async (file: string) => made(file) ? { kind: "file", symlink: false, size: 3, mtimeMs: 1, mode: 0o644 } : inner.stat!(file),
+      readFile: async (file: string, options: unknown) => made(file) ? { data: new Uint8Array([1, 2, 3]), size: 3, eof: true } : inner.readFile!(file, options),
+      writeFileAt: async (file: string, ...rest: unknown[]) => { wrote.push(file); return made(file) ? undefined : inner.writeFileAt!(file, ...rest); },
+      renameFile: async (part: string, file: string, ...rest: unknown[]) => { wrote.push(file); return made(file) ? undefined : inner.renameFile!(part, file, ...rest); },
+      hashFile: async (file: string, ...rest: unknown[]) => made(file) ? { sha256: "a".repeat(64), bytes: 3 } : inner.hashFile!(file, ...rest),
+    } as Record<string, unknown>)[key] ?? (typeof inner[key] === "function" ? inner[key].bind(inner) : inner[key]),
+  });
+  const target: McpTarget = {
+    label: "beta",
+    async open() {
+      return {
+        controller: {
+          peers: async () => [{ id: "beta", info, peer: { name: "beta", fingerprint: "test", daemon: true, via: "direct" as const } }],
+          files: async () => beta as unknown as PeerFiles,
+        } as unknown as ToolController,
+        peer: async () => "beta",
+        lost: false,
+        close() {},
+      };
+    },
+  };
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  const server = createMcpServer(target);
+  await server.connect(serverSide);
+  const client = new Client({ name: "cns-tests", version: "1" });
+  await client.connect(clientSide);
+  t.after(async () => { await client.close(); await server.close(); });
+
+  // list_directory: the real entry and those at the limit, and how many were left out, in under 10,000 characters in all.
+  const list = await client.callTool({ name: "list_directory", arguments: { path: path.join(root, "tree") } });
+  assert.equal((list as CallToolResult).isError, undefined, text(list));
+  assert.ok(JSON.stringify(list).length < 10_000, `${JSON.stringify(list).length} characters`);
+  assert.deepEqual(structured(list).entries.map((entry: { name: string }) => entry.name), [...fits, "real.txt"].sort());
+  assert.equal(structured(list).truncated, true);
+  assert.equal(text(list).split("\n")[0], `[${path.join(root, "tree")}: 3 entries; beta also listed 24 names no file system holds (longer than 1024 characters, or not text), left out]`);
+
+  // copy_files from beta to beta: the 24 are skipped, each named cut, and nothing is written for them; the rest is copied, in under 60,000 characters.
+  const copied = await client.callTool({ name: "copy_files", arguments: {
+    sourcePeer: "beta", source: path.join(root, "tree"), destinationPeer: "beta", destination: path.join(root, "out"), recursive: true,
+  } });
+  assert.equal((copied as CallToolResult).isError, undefined, text(copied));
+  assert.ok(JSON.stringify(copied).length < 60_000, `${JSON.stringify(copied).length} characters`);
+  assert.equal(structured(copied).skipped.length, 20);
+  assert.match(text(copied), /^\[4 more entries skipped\]$/m);
+  assert.ok(structured(copied).skipped.every((entry: { reason: string }) => entry.reason === "a name no file system holds (longer than 1024 characters, or not text)"));
+  assert.deepEqual(structured(copied).hashed.map((file: { path: string }) => path.basename(file.path)), [...fits, "real.txt"].sort());
+  assert.ok(wrote.every((file) => path.basename(file).length <= 1024 + 20), "wrote a name over the limit");
+  assert.match(text(copied), /\[skipped beta:.+A\.\.\.: a name no file system holds \(longer than 1024 characters, or not text\)\]/);
+
+  // A hash that is not a SHA-256 in hex is not shown as one.
+  const strange = new Proxy(beta, { get: (inner, key: string) => key === "hashFile" ? async () => ({ sha256: "H".repeat(2_000_000), bytes: 4 }) : inner[key] });
+  target.open = async () => ({
+    controller: {
+      peers: async () => [{ id: "beta", info, peer: { name: "beta", fingerprint: "test", daemon: true, via: "direct" as const } }],
+      files: async () => strange as unknown as PeerFiles,
+    } as unknown as ToolController,
+    peer: async () => "beta",
+    lost: false,
+    close() {},
+  });
+  const hashed = await client.callTool({ name: "copy_files", arguments: {
+    sourcePeer: "beta", source: path.join(root, "tree", "real.txt"), destinationPeer: "beta", destination: path.join(root, "one.txt"),
+  } });
+  assert.ok(JSON.stringify(hashed).length < 2_000, `${JSON.stringify(hashed).length} characters`);
+  assert.deepEqual(structured(hashed).hashed.map((file: { sha256: unknown; note: string }) => [file.sha256, file.note]), [[null, "hash not available: beta sent no SHA-256 in hex"]]);
 });
 
 /** The control surface of a daemon started by a cns from before the file tools: it lists a peer but offers no files. */

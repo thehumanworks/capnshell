@@ -22,7 +22,7 @@ import {
 
 export { MAX_TIMEOUT_MS, type RunOptions } from "./platform.js";
 export {
-  MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_GLOB_RESULTS, MAX_WRITE_BYTES,
+  listedName, MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_GLOB_RESULTS, MAX_NAME_LENGTH, MAX_WRITE_BYTES, NAME_RULE,
   type AccessOptions, type DirectoryEntry, type FileChunk, type FileHash, type FileKind, type FileStat, type GlobOptions, type MoveOptions,
   type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "./files.js";
