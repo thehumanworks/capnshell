@@ -16,7 +16,7 @@ import { MAX_KEYS } from "../keys.js";
 import { commandSchema, MAX_ENV_VARIABLES } from "../platform.js";
 import { byNewest, mainFile, type SkillFile } from "../skills.js";
 import {
-  listedName, MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_GLOB_RESULTS, MAX_NAME_LENGTH, MAX_SCREEN_HISTORY, MAX_TIMEOUT_MS, MAX_WRITE_BYTES, sessionNameSchema,
+  listedName, MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_GLOB_RESULTS, MAX_SCREEN_HISTORY, NAME_RULE, MAX_TIMEOUT_MS, MAX_WRITE_BYTES, sessionNameSchema,
   type PtyExit, type PtyScreen, type PtySessionInfo, type RunResult, type ShellApi, type ShellInfo,
 } from "../shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
@@ -1291,12 +1291,13 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     const leftOut = listed.length - all.length;
     all.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     const entries = all.slice(0, limit);
-    const truncated = all.length > limit || listed.length >= MAX_DIRECTORY_ENTRIES || leftOut > 0;
+    const more = all.length > limit || listed.length >= MAX_DIRECTORY_ENTRIES;
     const listing = entries.map((entry) => entry.kind === "directory" ? `${entry.name}/` : entry.name).join("\n");
-    const lines = [`[${directory}: ${entries.length} ${entries.length === 1 ? "entry" : "entries"}${truncated ? ", more not shown" : ""}` +
-      `${leftOut ? `; ${call.label} listed ${leftOut} more with ${leftOut === 1 ? "a name" : "names"} longer than ${MAX_NAME_LENGTH} characters, which no file system holds, so ${leftOut === 1 ? "it was" : "they were"} left out` : ""}]`];
+    const lines = [`[${directory}: ${entries.length} ${entries.length === 1 ? "entry" : "entries"}${more ? ", more not shown" : ""}` +
+      `${leftOut ? `; ${call.label} also listed ${leftOut} ${leftOut === 1 ? "name" : "names"} no file system holds (${NAME_RULE}), left out` : ""}]`];
     if (listing) lines.push(clip(listing).text);
-    return { text: lines.join("\n"), structured: { peer: call.peerId, path: directory, entries, truncated } };
+    // truncated: the list is incomplete, also when only names no file system holds were left out.
+    return { text: lines.join("\n"), structured: { peer: call.peerId, path: directory, entries, truncated: more || leftOut > 0 } };
   }));
 
   server.registerTool("glob", {

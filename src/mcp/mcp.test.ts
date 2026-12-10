@@ -893,11 +893,11 @@ test("a name in a device's listing longer than any file system holds is left out
   const root = await realpath(await temporaryDirectory(t));
   await mkdir(path.join(root, "tree"));
   await writeFile(path.join(root, "tree", "real.txt"), "real");
-  // 20 names of 2,000,000 characters; names at the limit of 1,024 UTF-16 units, ASCII and emoji, and each one unit longer.
+  // 20 names of 2,000,000 characters; names at the limit of 1,024 UTF-16 units, ASCII and emoji, and each one unit longer; and 2 that are not text.
   const huge = Array.from({ length: 20 }, (_, i) => `${i}${"A".repeat(2_000_000)}`);
   const fits = ["B".repeat(1024), "😀".repeat(512)];
   const over = ["B".repeat(1025), `${"😀".repeat(512)}x`];
-  const listed = [...huge, ...fits, ...over].map((name) => ({ name, kind: "file" }));
+  const listed = [...huge, ...fits, ...over, 42, null].map((name) => ({ name, kind: "file" }));
   // Too long for this file system, so beta answers for them itself, as a device whose own could would; it records what it wrote.
   const made = (file: string) => path.basename(file).length > 255;
   const wrote: string[] = [];
@@ -939,20 +939,20 @@ test("a name in a device's listing longer than any file system holds is left out
   assert.ok(JSON.stringify(list).length < 10_000, `${JSON.stringify(list).length} characters`);
   assert.deepEqual(structured(list).entries.map((entry: { name: string }) => entry.name), [...fits, "real.txt"].sort());
   assert.equal(structured(list).truncated, true);
-  assert.match(text(list), /beta listed 22 more with names longer than 1024 characters, which no file system holds, so they were left out\]$/m);
+  assert.equal(text(list).split("\n")[0], `[${path.join(root, "tree")}: 3 entries; beta also listed 24 names no file system holds (longer than 1024 characters, or not text), left out]`);
 
-  // copy_files from beta to beta: the 22 are skipped, each named cut, and nothing is written for them; the rest is copied, in under 60,000 characters.
+  // copy_files from beta to beta: the 24 are skipped, each named cut, and nothing is written for them; the rest is copied, in under 60,000 characters.
   const copied = await client.callTool({ name: "copy_files", arguments: {
     sourcePeer: "beta", source: path.join(root, "tree"), destinationPeer: "beta", destination: path.join(root, "out"), recursive: true,
   } });
   assert.equal((copied as CallToolResult).isError, undefined, text(copied));
   assert.ok(JSON.stringify(copied).length < 60_000, `${JSON.stringify(copied).length} characters`);
   assert.equal(structured(copied).skipped.length, 20);
-  assert.match(text(copied), /^\[2 more entries skipped\]$/m);
-  assert.ok(structured(copied).skipped.every((entry: { reason: string }) => entry.reason === "a name longer than 1024 characters, which no file system holds"));
+  assert.match(text(copied), /^\[4 more entries skipped\]$/m);
+  assert.ok(structured(copied).skipped.every((entry: { reason: string }) => entry.reason === "a name no file system holds (longer than 1024 characters, or not text)"));
   assert.deepEqual(structured(copied).hashed.map((file: { path: string }) => path.basename(file.path)), [...fits, "real.txt"].sort());
   assert.ok(wrote.every((file) => path.basename(file).length <= 1024 + 20), "wrote a name over the limit");
-  assert.match(text(copied), /\[skipped beta:.+A\.\.\.: a name longer than 1024 characters, which no file system holds\]/);
+  assert.match(text(copied), /\[skipped beta:.+A\.\.\.: a name no file system holds \(longer than 1024 characters, or not text\)\]/);
 
   // A hash that is not a SHA-256 in hex is not shown as one.
   const strange = new Proxy(beta, { get: (inner, key: string) => key === "hashFile" ? async () => ({ sha256: "H".repeat(2_000_000), bytes: 4 }) : inner[key] });

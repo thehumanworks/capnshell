@@ -20,6 +20,8 @@ export const MAX_DIRECTORY_ENTRIES = 10_000;
 export const MAX_NAME_LENGTH = 1024;
 /** Whether `name`, from a device's listing, is a name a file system could hold that long: anything else is left out. */
 export const listedName = (name: unknown): name is string => typeof name === "string" && name.length <= MAX_NAME_LENGTH;
+/** What listedName leaves out, for messages. */
+export const NAME_RULE = `longer than ${MAX_NAME_LENGTH} characters, or not text`;
 /** Paths glob returns at most. */
 export const MAX_GLOB_RESULTS = 10_000;
 /** Entries one glob looks at, at most: many times a large project, so that only a search of most of a disk ends early. */

@@ -4,7 +4,7 @@ import path from "node:path";
 import type { RemoteFiles } from "../console.js";
 import { errorMessage, shorten, strictlyPrintable } from "../errors.js";
 import {
-  hashFile, listedName, MAX_DIRECTORY_ENTRIES, MAX_NAME_LENGTH, openRegular, partName, partOfPath, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
+  hashFile, listedName, MAX_DIRECTORY_ENTRIES, MAX_NAME_LENGTH, NAME_RULE, openRegular, partName, partOfPath, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "../files.js";
 import { isConfigRefusal } from "../files-grant-rules.js";
 import { pasteWord } from "../paste.js";
@@ -808,7 +808,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
     for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       // A name no file system holds is a device's own making: skipped, and shown cut, never used as a path.
       if (!listedName(entry.name)) {
-        skip(`${directory}${from.paths.sep}${shorten(String(entry.name), MAX_NAME_LENGTH)}`, `a name longer than ${MAX_NAME_LENGTH} characters, which no file system holds`);
+        skip(`${directory}${from.paths.sep}${shorten(String(entry.name), MAX_NAME_LENGTH)}`, `a name no file system holds (${NAME_RULE})`);
         continue;
       }
       const child = from.paths.join(directory, entry.name);

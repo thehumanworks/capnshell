@@ -910,29 +910,30 @@ test("a directory listing's name that is not one entry's is skipped, so nothing 
   assert.deepEqual(skipped, [`studio:${path.join(home, "tree")}${path.sep}..: not the name of one entry`, `studio:${path.join(home, "tree")}${path.sep}../escape: not the name of one entry`]);
 });
 
-test("a listed name longer than any file system holds is skipped, shown cut, and nothing is written for it", async () => {
+test("a listed name no file system holds, too long or not text, is skipped, shown cut, and nothing is written for it", async () => {
   const here = await folder();
   const home = await folder();
   await mkdir(path.join(home, "tree"));
   await writeFile(path.join(home, "tree", "ok.txt"), "ok");
   const huge = Array.from({ length: 20 }, (_, i) => `${i}${"A".repeat(2_000_000)}`);
   const device = studio(home, {
-    readdir: async (directory) => directory.endsWith("tree") ? [...huge.map((name) => ({ name, kind: "file" })), ...await readDirectory(directory)] : undefined,
+    readdir: async (directory) => directory.endsWith("tree") ? [...[...huge, 42, null].map((name) => ({ name, kind: "file" })), ...await readDirectory(directory)] : undefined,
   });
   const from = await relinkingSide("studio", device.connect, device.relink);
   const skipped: Array<[string, string]> = [];
   try {
-    assert.equal(await copy(from, "tree", localSide(), path.join(here, "copy"), { recursive: true, skipped: (entry, reason) => skipped.push([entry, reason]) }), 20);
+    assert.equal(await copy(from, "tree", localSide(), path.join(here, "copy"), { recursive: true, skipped: (entry, reason) => skipped.push([entry, reason]) }), 22);
   } finally { from.close(); }
   assert.deepEqual(await readdir(path.join(here, "copy")), ["ok.txt"]);
   // No call went to studio for any of them: the name was never used as a path.
   assert.ok(device.calls.every((call) => call.file.length < 1000), "a call named an over-long name");
-  assert.equal(skipped.length, 20);
+  assert.equal(skipped.length, 22);
   for (const [entry, reason] of skipped) {
-    assert.equal(reason, `a name longer than ${MAX_NAME_LENGTH} characters, which no file system holds`);
+    assert.equal(reason, `a name no file system holds (longer than ${MAX_NAME_LENGTH} characters, or not text)`);
     assert.ok(entry.length <= `studio:${path.join(home, "tree")}/`.length + MAX_NAME_LENGTH + 3, `${entry.length} characters`);
-    assert.match(entry, /A\.\.\.$/);
   }
+  assert.equal(skipped.filter(([entry]) => /A\.\.\.$/.test(entry)).length, 20);
+  assert.deepEqual(skipped.filter(([entry]) => /\/(42|null)$/.test(entry)).length, 2);
 });
 
 test("a name at the limit, in UTF-16 units, is copied between Linux and Windows; one unit more is skipped", async () => {
@@ -948,7 +949,7 @@ test("a name at the limit, in UTF-16 units, is copied between Linux and Windows;
     const count = await copy(heldSide(fromPaths, held, new Set([source])), source, heldSide(toPaths, written, new Set([target])), target,
       { recursive: true, noTargetDirectory: true, skipped: (_, reason) => skipped.push(reason) });
     assert.equal(count, 2);
-    assert.deepEqual(skipped, Array(2).fill(`a name longer than ${MAX_NAME_LENGTH} characters, which no file system holds`));
+    assert.deepEqual(skipped, Array(2).fill(`a name no file system holds (longer than ${MAX_NAME_LENGTH} characters, or not text)`));
     assert.deepEqual([...written.keys()].sort(), fits.map((name) => toPaths.join(target, name)).sort());
   }
 });
