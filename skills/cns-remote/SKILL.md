@@ -345,8 +345,9 @@ cns task rm watch                                    # forgets it; a running ses
 - Always pass `-d` (or run without a terminal): `cns task NAME` at a terminal joins the session,
   as `cns shell --attach` does, which is for a person.
 - It starts the job as the named session NAME with the device's sessions grant, or leaves it
-  when it runs. One whose program ended is removed (its final screen with it) and started again:
-  read it first with `cns screen DEVICE NAME` if it matters.
+  when it runs. The job's own ended run is removed (its final screen is lost) and started again:
+  read it first with `cns screen DEVICE NAME` if it matters. Another ended session of that name
+  is left alone and `cns task` exits 1; do not `cns kill` it without asking the user.
 - The command is kept as typed in a private file on this device: never save a secret's value in
   it. Ask the user before adding or removing their saved jobs.
 

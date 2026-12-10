@@ -43,8 +43,14 @@ every device for its sessions at once.
 - **Running already, or ended.** When a session NAME runs, it is left as it is; when its command
   is not the saved one, cns says so. A session whose program has ended keeps its name and final
   screen for an hour, and the device refuses a new session by that name, as `cns shell --name`
-  finds. `cns task NAME` removes that session first, as `cns kill` does, and starts the job again,
-  which is what a person asking to start the job means; help says the final screen goes with it.
+  finds. `cns task NAME` removes that session, as `cns kill` does, and starts the job again only
+  when the device says plainly that it is the job's own earlier run: `running` is `false`, `exit`
+  is set, and `command` is the saved command. Its final screen is lost, which help says;
+  removing a run another device started needs `sessions:kill` there. Any other session of that
+  name (another command, a login shell, or an answer without `running` or `exit`) is left as it
+  is: `cns task` changes nothing, exits 1 and says to look at it with `cns screen DEVICE NAME`
+  and end it with `cns kill DEVICE NAME` first. A session is taken as running only when
+  `running` is `true`.
 - **Grants and the device's key.** Starting, joining, removing an ended session and listing are
   today's session calls under the device's existing `sessions` grants: no new grant, no new call
   between devices, and nothing changes in what a device accepts. A refusal keeps the device's
@@ -54,7 +60,9 @@ every device for its sessions at once.
 - **Listing.** `cns task` asks only the devices its jobs name, all at once, within the 10 seconds
   `cns sessions` gives each, through `listAll` in `sessions-everywhere.ts`. A device that cannot be
   asked is named on stderr with the reason, and its jobs are shown as unknown; the exit status is
-  then 1. Names, folders, commands and what devices say are cleaned before they are printed.
+  then 1, as it is for a device whose answer is not a list of sessions. Names, folders, commands
+  and what devices say are cleaned before they are printed, and what a device says is cut to a
+  short line.
 - **No secrets yet.** The command is kept as typed in a file on disk, so it must not hold a
   secret's value, and help and the README say so. There is no `--secret` or `--env`: saving a
   secret's name to resolve as the job starts is a possible follow-up, which would need to say
@@ -64,7 +72,7 @@ every device for its sessions at once.
 
 - A job is one line of a private file and one named session: no daemon state, no schedule, no
   stop or restart command (`cns kill DEVICE NAME` ends one).
-- Removing an ended session to start again loses its final screen; `cns screen DEVICE NAME` reads
-  it first.
+- Removing the job's own ended run to start again loses its final screen; `cns screen DEVICE NAME`
+  reads it first.
 - Two `cns task add` at the same moment can lose one of the two jobs: the file is read and
   written whole, without a lock.
