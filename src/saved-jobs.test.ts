@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
+import { makePrivateDirectory } from "./config.js";
 import { generateIdentity } from "./identity.js";
 import { addJob, findJob, jobNameProblem, pairingProblem, readJobs, removeJob, savedJobsFile, type SavedJob } from "./saved-jobs.js";
 
@@ -16,7 +17,10 @@ const paired = (device: string) => {
 async function jobsFile(t: TestContext): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "cns-saved-jobs-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  return savedJobsFile(path.join(dir, "daemon.json"));
+  // A folder cns makes private, its ACL too on Windows, as ~/.cns is.
+  const home = path.join(dir, "cns");
+  makePrivateDirectory(home);
+  return savedJobsFile(path.join(home, "daemon.json"));
 }
 
 test("the jobs are kept beside the daemon's state, as --state names it", () => {
