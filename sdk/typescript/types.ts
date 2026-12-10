@@ -814,7 +814,7 @@ export interface AuditFlags extends GlobalFlags {
 }
 
 export interface QueueArgs {
-  /** A queued command's ID, as cns run printed it */
+  /** A queued command's ID, or a job's, as cns run printed it */
   id?: string;
 }
 
@@ -824,7 +824,7 @@ export interface QueueFlags extends GlobalFlags {
 }
 
 export interface QueueListArgs {
-  /** A queued command's ID, as cns run printed it */
+  /** A queued command's ID, or a job's, as cns run printed it */
   id?: string;
 }
 
@@ -834,7 +834,7 @@ export interface QueueListFlags extends GlobalFlags {
 }
 
 export interface QueueCancelArgs {
-  /** The queued command's ID, as cns run printed it */
+  /** The queued command's ID, or a job's, as cns run printed it */
   id: string;
 }
 

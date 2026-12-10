@@ -773,15 +773,15 @@ export function createCli(): AnyCommand {
       "Or as it is written there, until Ctrl-C: cns run studio -- cns audit --follow",
     ].join("\n")));
 
-  const queued = { id: optionalOperand("id", "A queued command's ID, as cns run printed it"), options: { state: stateFlag() } };
+  const queued = { id: optionalOperand("id", "A queued command's ID, or a job's, as cns run printed it"), options: { state: stateFlag() } };
   const queueList = act<{ id: string | undefined; options: { state: string | undefined } }>(async ({ id, options }) => {
     const { queueList } = await import("./commands/queue-cli.js"); await queueList(id, options);
   });
   // cns queue and cns queue ID are cns queue list and cns queue list ID.
   const queue = Command.make("queue", queued, queueList).pipe(
-    describe("List the commands cns run --when-online and --at queued on this device's daemon, and how each ended; or cancel one", "cns queue lists them, and cns queue ID shows one with its output, as cns queue list does (see its --help)."),
+    describe("List the commands cns run --when-online and --at queued on this device's daemon, and how each ended; or cancel one", "cns queue lists them, cns queue ID shows one with its output, and cns queue JOB shows a job's commands, one line per device, as cns queue list does (see its --help)."),
     Command.withSubcommands([
-      Command.make("list", queued, queueList).pipe(describe("List queued commands, waiting and finished; with an ID, show that one with its output", [
+      Command.make("list", queued, queueList).pipe(describe("List queued commands, waiting and finished; with an ID, show that one with its output, or with a job's ID, how it ended on each device", [
       "This device's daemon (cns up) keeps the commands that cns run --when-online and --at queue, in",
       "~/.cns/queue, and runs each once its link to the device is up and its time has come, one at a",
       "time per device, as the device's grants are then. STATUS is waiting, running, exit N, timed out,",
@@ -789,10 +789,13 @@ export function createCli(): AnyCommand {
       "never run twice) or cancelled (also when the device was removed, or paired again as another",
       "device). The last 64 KiB of each stream is kept. At most 100 wait at once; finished ones are",
       "kept for 7 days, at most 100. cns queue ID shows that one too.",
+      "cns run with several devices, or --all, queues the command once for each device as one job, with",
+      "an ID of its own: j and 7 more characters, which no command's ID is. The JOB column then says which",
+      "commands are in a job, and cns queue JOB prints one line per device with how each ended.",
     ].join("\n"))),
-      Command.make("cancel", { id: operand("id", "The queued command's ID, as cns run printed it"), options: { state: stateFlag() } },
+      Command.make("cancel", { id: operand("id", "The queued command's ID, or a job's, as cns run printed it"), options: { state: stateFlag() } },
         act(async ({ id, options }) => { const { queueCancel } = await import("./commands/queue-cli.js"); await queueCancel(id, options); })).pipe(
-        describe("Cancel a queued command; one that is running is ended on its device")),
+        describe("Cancel a queued command; one that is running is ended on its device", "With a job's ID, each of its commands that has not ended is cancelled as one is, and those that\nhave ended are left as they are; one line per device says which. Exit 1 when none was left to cancel.")),
       helpCommand(["cns", "queue"]),
     ]));
 

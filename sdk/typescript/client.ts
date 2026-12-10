@@ -2006,7 +2006,7 @@ export class Audit {
 /** List the commands cns run --when-online and --at queued on this device's daemon, and how each ended; or cancel one */
 export class Queue {
   private runner: CliRunner;
-  /** List queued commands, waiting and finished; with an ID, show that one with its output */
+  /** List queued commands, waiting and finished; with an ID, show that one with its output, or with a job's ID, how it ended on each device */
   readonly list: QueueList;
   /** Cancel a queued command; one that is running is ended on its device */
   readonly cancel: QueueCancel;
@@ -2033,7 +2033,7 @@ export class Queue {
   }
 }
 
-/** List queued commands, waiting and finished; with an ID, show that one with its output */
+/** List queued commands, waiting and finished; with an ID, show that one with its output, or with a job's ID, how it ended on each device */
 export class QueueList {
   private runner: CliRunner;
 
