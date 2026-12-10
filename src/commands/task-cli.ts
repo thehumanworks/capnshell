@@ -57,7 +57,7 @@ export async function taskList({ json = false, state }: { json?: boolean; state?
     return 0;
   }
   // Only the devices that jobs name, each as paired here now under the job's key.
-  const problems = new Map(jobs.map((job) => [job.name, pairingProblem(job, peerOf(job.device))]));
+  const problems = new Map(jobs.map((job) => [job.name, problemOf(job)]));
   const asked = [...new Set(jobs.filter((job) => problems.get(job.name) === undefined).map((job) => job.device))];
   const results = asked.length ? await listAll(asked.map((device) => getPeer(device)!)) : [];
   const listed: Listed[] = jobs.map((job) => {
@@ -85,9 +85,10 @@ export async function taskList({ json = false, state }: { json?: boolean; state?
   return listed.some((job) => job.state === "unknown") ? 1 : 0;
 }
 
-/** The device paired here under `name` now, or undefined; a record that cannot be read counts as none. */
-function peerOf(name: string) {
-  try { return getPeer(name); } catch { return undefined; }
+/** Why the job may not start on its device as paired here now (pairingProblem), also when the device's record cannot be read. */
+function problemOf(job: SavedJob): string | undefined {
+  try { return pairingProblem(job, getPeer(job.device)); }
+  catch (error) { return `The record of ${job.device} here cannot be read (${printable(errorMessage(error))}). cns peers says more.`; }
 }
 
 /** What starting found: the job was started, started again after its program ended, or runs already. */
@@ -99,7 +100,7 @@ type Started = { state: "started" } | { state: "restarted"; ended: string } | { 
  */
 export async function taskStart(name: string, { detached = false, state, wake = true }: { detached?: boolean; state?: string; wake?: boolean }): Promise<number> {
   const job = findJob(savedJobsFile(state), name);
-  const problem = pairingProblem(job, peerOf(job.device));
+  const problem = pairingProblem(job, getPeer(job.device));
   if (problem) throw new Error(problem);
   const expect = resolvePeer(job.device);
   const terminal = !!(process.stdin.isTTY && process.stdout.isTTY);
@@ -132,16 +133,18 @@ export async function taskStart(name: string, { detached = false, state, wake = 
 async function ensureRunning(job: SavedJob, expect: ReturnType<typeof resolvePeer>, terminal: boolean, wake: boolean): Promise<Started> {
   const { identity } = ensureIdentity();
   await secureReady();
+  // Ctrl-C stops waiting for the device: while connecting, and once connected, by closing the link under the call.
   const stopped = new AbortController();
-  const stop = () => stopped.abort();
+  let link: Awaited<ReturnType<typeof openDeviceLink>> | undefined;
+  const stop = () => { stopped.abort(); link?.close("Stopped"); };
   process.once("SIGINT", stop);
-  let link: Awaited<ReturnType<typeof openDeviceLink>>;
   try {
     link = await openOrWake(expect.name, (signal, lend) => openDeviceLink(expect, identity, signal, undefined, { lend }), stopped.signal, wake);
   } catch (error) {
     process.off("SIGINT", stop);
+    if (stopped.signal.aborted) throw new Error(`Stopped before ${expect.name} answered; nothing was started.`);
     if (error instanceof AuthError) throw error;
-    throw new Error(`Cannot connect to ${expect.name}: ${errorMessage(error)}`, { cause: error });
+    throw new Error(`Cannot connect to ${expect.name}: ${printable(errorMessage(error))}`, { cause: error });
   }
   const { remote } = link;
   const options = { command: job.command, ...job.cwd === undefined ? {} : { cwd: job.cwd }, ...terminal ? { cols: process.stdout.columns, rows: process.stdout.rows } : {} };
@@ -161,6 +164,7 @@ async function ensureRunning(job: SavedJob, expect: ReturnType<typeof resolvePee
       return { state: "restarted", ended: info.exit ? strictlyPrintable(describeExit(info.exit)) : "ended" };
     } finally { handle[Symbol.dispose](); }
   } catch (error) {
+    if (stopped.signal.aborted) throw new Error(`Stopped while ${expect.name} was starting the job, which may have started: cns task shows whether it runs.`);
     if (error instanceof AuthError) throw error;
     // The device's words, made safe to print, with the grant to give there when it refused.
     throw new Error(explainDenial(printable(shorten(errorMessage(error), 1000)), expect.name), { cause: error });
