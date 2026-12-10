@@ -222,7 +222,7 @@ test("run takes several devices, DEVICE,DEVICE or --all, each of which must be p
   const at = parseOptions(["run", "--all", "-n", "--at", "2099-01-01T00:00", "--", "uptime"]);
   assert.deepEqual([names(at), typeof at.queue?.at], [["pi", "studio"], "number"]);
   for (const devices of [["studio,pi"], ["--all"]]) {
-    assert.throws(() => parseOptions(["run", ...devices, "-n", "--when-online", "--secret", "KEY", "--", "uptime"]), /^Error: --secret does not go with --when-online or --at: a queued command is kept on this device's disk/);
+    assert.throws(() => parseOptions(["run", ...devices, "-n", "--when-online", "--secret", "KEY", "--", "uptime"]), /^Error: --secret does not go with --when-online or --at: a queued command is kept on this device's disk.* Run it with --secret once the devices are online \(cns peers shows them\)\.$/);
     assert.throws(() => parseOptions(["run", ...devices, "-n", "--at", "18:30", "--env", "A=b", "--", "uptime"]), /^Error: --env does not go with --when-online or --at/);
     assert.throws(() => parseOptions(["run", ...devices, "-n", "--when-online", "--env-file", ".env.tpl", "--", "uptime"]), /^Error: --env-file does not go with --when-online or --at/);
     assert.throws(() => parseOptions(["run", ...devices, "-n", "--when-online", "--broker", "a=https://example.com,bearer=cns://home/K", "--", "uptime"]), /^Error: --broker runs one command on one device/);

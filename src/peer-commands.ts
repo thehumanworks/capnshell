@@ -95,20 +95,22 @@ export const missingValue: MissingValue = (option) => ({
 } as Record<string, string>)[option];
 
 /** A command's options, for `device`; without one, for the device that runs the session named, once it is found. */
-function resolveOptions(role: PeerRole, flags: PeerFlags, device: string): PeerConfig;
-function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined): PeerConfig | Omit<SessionCommand, "argv">;
-function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined): PeerConfig | Omit<SessionCommand, "argv"> {
+function resolveOptions(role: PeerRole, flags: PeerFlags, device: string, several?: boolean): PeerConfig;
+function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined, several?: boolean): PeerConfig | Omit<SessionCommand, "argv">;
+function resolveOptions(role: PeerRole, flags: PeerFlags, device: string | undefined, several = false): PeerConfig | Omit<SessionCommand, "argv"> {
   // CNS_CWD stands in for --cwd, for the commands that take it.
   const fromEnvironment = (role === "run" || role === "shell") && flags.cwd === undefined && process.env.CNS_CWD !== undefined ? { cwd: process.env.CNS_CWD } : {};
   const { cwd, timeout, cols, rows, term, screen, history, name, attach, detached, session, secret, env, envFile, broker, key, kittyKeys, literal, until, json, noStdin, whenOnline, at, noWake } = peerOptionsSchema.parse({ ...flags, ...fromEnvironment });
   const queued = whenOnline || at !== undefined;
+  // When it should be run instead: once the device, or each of several (the first is `device`), is online.
+  const online = several ? "the devices are online (cns peers shows them)" : `${device} is online (cns peers shows it)`;
   // The broker's keys stay here, so this cns run must last as long as the command.
-  if (queued && broker?.length) throw new Error(`--broker does not go with --when-online or --at: the keys stay on this device, which answers the command's requests for as long as cns run runs. Run it once ${device} is online (cns peers shows it).`);
+  if (queued && broker?.length) throw new Error(`--broker does not go with --when-online or --at: the keys stay on this device, which answers the command's requests for as long as cns run runs. Run it once ${online}.`);
   // A queued command waits on this device's disk, where no secret's value goes. Refused before
   // anything else, so that nothing about the device changes the answer.
   const valued = secret?.length ? "--secret" : env?.length ? "--env" : envFile?.length ? "--env-file" : undefined;
   if (queued && valued) {
-    throw new Error(`${valued} does not go with --when-online or --at: a queued command is kept on this device's disk until it runs, and cns never writes a secret's value there. Run it with ${valued} once ${device} is online (cns peers shows it).`);
+    throw new Error(`${valued} does not go with --when-online or --at: a queued command is kept on this device's disk until it runs, and cns never writes a secret's value there. Run it with ${valued} once ${online}.`);
   }
   const expect = device === undefined ? undefined : resolvePeer(device);
   // The options typed on the command line, as each is written: not what CNS_CWD stands in for.
@@ -271,7 +273,7 @@ export function peerCommands(
     // A queued command takes no secret's value at all, which resolveOptions says, for one device or several.
     const queued = options.whenOnline === true || options.at !== undefined;
     const fleet = role === "run" ? runFleet(name, queued ? undefined : valued) : undefined;
-    const config = resolveOptions(role, options, fleet ? fleet[0]!.name : name);
+    const config = resolveOptions(role, options, fleet ? fleet[0]!.name : name, fleet !== undefined);
     if (config.attach && shellCommand !== undefined) throw new Error("--attach joins a running session; it does not take a command.");
     if (config.detached && config.screen && shellCommand === undefined) throw new Error("-d --screen prints what a command shows: give the command after --, or with --command.");
     if (!config.expect) return run({ ...config, command: shellCommand, argv: invocation.argv });
