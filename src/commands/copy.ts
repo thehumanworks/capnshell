@@ -4,7 +4,7 @@ import path from "node:path";
 import type { RemoteFiles } from "../console.js";
 import { errorMessage, strictlyPrintable } from "../errors.js";
 import {
-  hashFile, MAX_DIRECTORY_ENTRIES, openRegular, partName, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
+  hashFile, MAX_DIRECTORY_ENTRIES, openRegular, partName, partOfPath, replaceFile, setPartMode, writable, type FileKind, type ReadFileOptions, type RenameOptions, type WriteAtOptions,
 } from "../files.js";
 import { isConfigRefusal } from "../files-grant-rules.js";
 import { pasteWord } from "../paste.js";
@@ -701,6 +701,9 @@ export interface CopyOptions {
   copied?: (source: string, target: string, size: number) => void;
 }
 
+/** What a Windows destination cannot store as given (partOfPath on Windows), for messages. */
+const WINDOWS_NAMES = "a device name such as nul or aux.txt, a name ending in a dot or a space, or one holding a control character or < > \" | ? *";
+
 /**
  * The source at `value` on `from`, as copy takes it: its absolute path and what it is. Refused
  * when nothing is there, and but for a link that `links` skips, when it is a directory without
@@ -735,26 +738,39 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
   }
   // A name from a listing, or the source's own, is one entry's, never a path: on either side's separators, nor on Windows a stream's name.
   const separators = from.paths.sep === "\\" || to.paths.sep === "\\" ? /[\\/:\0]/ : /[/\0]/;
-  const oneName = (name: string) => name !== "" && name !== "." && name !== ".." && !separators.test(name);
+  // A Windows destination cannot store some other names as given: it would lose the bytes to a device or store them under another name.
+  const unstorable = (name: string) => to.paths.sep === "\\" && name !== "" && name !== "." && name !== ".." && !separators.test(name) && !partOfPath(name, "win32");
+  const oneName = (name: string) => name !== "" && name !== "." && name !== ".." && !separators.test(name) && !unstorable(name);
   let target = to.resolve(targetValue);
   const existing = await relinked(() => to.stat(target));
+  const word = (text: string) => pasteWord(text, process.platform === "win32" ? "pwsh" : "bash");
+  const r = described.kind === "directory" ? " -r" : "";
+  const there = to.prefix ? `on ${to.prefix.slice(0, -1)}` : "here";
   if (!options.noTargetDirectory && (to.directoryIntent(targetValue) || existing?.kind === "directory")) {
     const name = from.paths.basename(source);
     // No name (a root) and . name the source directory itself, whose entries then go into the destination.
     if (name !== "" && name !== "." && !oneName(name)) {
       // .., or a name a device chose that is a path here, as a Linux file named a\..\..\x.bat on Windows: the copy needs a name of its own.
-      const word = (text: string) => pasteWord(text, process.platform === "win32" ? "pwsh" : "bash");
-      const r = described.kind === "directory" ? " -r" : "";
       const named = `give the copy a name: cns cp${r} ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${to.paths.join(target, "NEWNAME")}`)}`;
       throw new Error(name === ".."
         ? `${strictlyPrintable(`${from.prefix}${source}`)} ends in .., which is no file's name. To copy what it holds into ${strictlyPrintable(`${to.prefix}${target}`)}: cns cp${r} -T ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${target}`)}; or ${named}`
-        : `${strictlyPrintable(name)} is not one file's name ${to.prefix ? `on ${to.prefix.slice(0, -1)}` : "here"}; ${named}`);
+        : unstorable(name)
+          ? `${strictlyPrintable(name)} is a name Windows cannot store as given ${there} (${WINDOWS_NAMES}); ${named}`
+          : `${strictlyPrintable(name)} is not one file's name ${there}; ${named}`);
     }
     target = to.paths.join(target, name);
-  } else if (existing && (existing.kind === "directory") !== (described.kind === "directory")) {
-    throw new Error(existing.kind === "directory"
-      ? `Cannot copy a file over the directory ${to.prefix}${target}; move it away or name another destination.`
-      : `${to.prefix}${target} exists and is not a directory.`);
+  } else {
+    // The name typed for the copy itself is written as given, so on Windows it must be one Windows stores: nul would take the bytes.
+    const typed = to.paths.basename(target);
+    if (unstorable(typed)) {
+      const T = options.noTargetDirectory ? " -T" : "";
+      throw new Error(`${strictlyPrintable(typed)} is a name Windows cannot store as given ${there} (${WINDOWS_NAMES}); give the copy another name: cns cp${r}${T} ${word(`${from.prefix}${source}`)} ${word(`${to.prefix}${to.paths.join(to.paths.dirname(target), "NEWNAME")}`)}`);
+    }
+    if (existing && (existing.kind === "directory") !== (described.kind === "directory")) {
+      throw new Error(existing.kind === "directory"
+        ? `Cannot copy a file over the directory ${to.prefix}${target}; move it away or name another destination.`
+        : `${to.prefix}${target} exists and is not a directory.`);
+    }
   }
   if (from === to) {
     const relative = from.paths.relative(source, target);
@@ -792,7 +808,7 @@ export async function copy(from: Side, sourceValue: string, to: Side, targetValu
     for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const child = from.paths.join(directory, entry.name);
       if (!oneName(entry.name)) {
-        skip(`${directory}${from.paths.sep}${entry.name}`, "not the name of one entry");
+        skip(`${directory}${from.paths.sep}${entry.name}`, unstorable(entry.name) ? `a name Windows cannot store as given (${WINDOWS_NAMES})` : "not the name of one entry");
         continue;
       }
       // An earlier copy's partial file is not copied: there it would be taken for one of this copy's own.

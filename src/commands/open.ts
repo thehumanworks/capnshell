@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { quote } from "../completion.js";
 import { strictlyPrintable } from "../errors.js";
+import { WINDOWS_DEVICE } from "../files.js";
 import { powershell } from "../platform.js";
 import { programEnv } from "../program-env.js";
 import { copy, localSide, type Side } from "./copy.js";
@@ -40,7 +41,7 @@ export const KEEP_MS = 24 * 60 * 60 * 1000;
  */
 export function copyName(name: string): string {
   const safe = name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._()-]|\p{Lm}/gu, "_").replace(/^[. ]+|[. ]+$/g, "");
-  return /^(con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³])(\.|$)/i.test(safe) ? `_${safe}` : safe || "file";
+  return WINDOWS_DEVICE.test(safe) ? `_${safe}` : safe || "file";
 }
 
 /** Whether cns open opens a file of this name: one of the types OPENS lists, by the name its copy is saved under. */
