@@ -12,7 +12,7 @@ import { clock, copiesLine, copyFailure, deviceCopyLine, kept, lasting, Meter, m
 import { continuesCopies, copy, localSide, partName, relinkingSide, type CopyProgress, type Linked, type RelinkOptions, type Side } from "./commands/copy.js";
 import type { RemoteFiles } from "./console.js";
 import {
-  hashFile, makeDirectory, openRegular, readDirectory, readFileChunk, renameFile, replaceFile, retriesRenames, statPath, writeFileAt, type RenameOptions, type WriteAtOptions,
+  hashFile, makeDirectory, MAX_NAME_LENGTH, openRegular, readDirectory, readFileChunk, renameFile, replaceFile, retriesRenames, statPath, writeFileAt, type RenameOptions, type WriteAtOptions,
 } from "./files.js";
 import { FEATURES } from "./shell.js";
 import { chooseFile } from "./commands/find.js";
@@ -908,6 +908,65 @@ test("a directory listing's name that is not one entry's is skipped, so nothing 
   assert.deepEqual(await readdir(here), ["copy"]);
   assert.deepEqual(await readdir(path.join(here, "copy")), ["ok.txt"]);
   assert.deepEqual(skipped, [`studio:${path.join(home, "tree")}${path.sep}..: not the name of one entry`, `studio:${path.join(home, "tree")}${path.sep}../escape: not the name of one entry`]);
+});
+
+test("a listed name longer than any file system holds is skipped, shown cut, and nothing is written for it", async () => {
+  const here = await folder();
+  const home = await folder();
+  await mkdir(path.join(home, "tree"));
+  await writeFile(path.join(home, "tree", "ok.txt"), "ok");
+  const huge = Array.from({ length: 20 }, (_, i) => `${i}${"A".repeat(2_000_000)}`);
+  const device = studio(home, {
+    readdir: async (directory) => directory.endsWith("tree") ? [...huge.map((name) => ({ name, kind: "file" })), ...await readDirectory(directory)] : undefined,
+  });
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  const skipped: Array<[string, string]> = [];
+  try {
+    assert.equal(await copy(from, "tree", localSide(), path.join(here, "copy"), { recursive: true, skipped: (entry, reason) => skipped.push([entry, reason]) }), 20);
+  } finally { from.close(); }
+  assert.deepEqual(await readdir(path.join(here, "copy")), ["ok.txt"]);
+  // No call went to studio for any of them: the name was never used as a path.
+  assert.ok(device.calls.every((call) => call.file.length < 1000), "a call named an over-long name");
+  assert.equal(skipped.length, 20);
+  for (const [entry, reason] of skipped) {
+    assert.equal(reason, `a name longer than ${MAX_NAME_LENGTH} characters, which no file system holds`);
+    assert.ok(entry.length <= `studio:${path.join(home, "tree")}/`.length + MAX_NAME_LENGTH + 3, `${entry.length} characters`);
+    assert.match(entry, /A\.\.\.$/);
+  }
+});
+
+test("a name at the limit, in UTF-16 units, is copied between Linux and Windows; one unit more is skipped", async () => {
+  const bytes = new TextEncoder().encode("hi");
+  // 1024 units: ASCII, and 512 emoji of two units each; then each one unit longer.
+  const fits = ["B".repeat(MAX_NAME_LENGTH), "😀".repeat(MAX_NAME_LENGTH / 2)];
+  const over = ["B".repeat(MAX_NAME_LENGTH + 1), `${"😀".repeat(MAX_NAME_LENGTH / 2)}x`];
+  for (const [fromPaths, toPaths, source, target] of [[path.posix, path.win32, "/srv/tree", "C:\\in"], [path.win32, path.posix, "C:\\tree", "/in"]] as const) {
+    const held = new Map<string, Uint8Array>();
+    for (const name of [...fits, ...over]) held.set(fromPaths.join(source, name), bytes);
+    const written = new Map<string, Uint8Array>();
+    const skipped: string[] = [];
+    const count = await copy(heldSide(fromPaths, held, new Set([source])), source, heldSide(toPaths, written, new Set([target])), target,
+      { recursive: true, noTargetDirectory: true, skipped: (_, reason) => skipped.push(reason) });
+    assert.equal(count, 2);
+    assert.deepEqual(skipped, Array(2).fill(`a name longer than ${MAX_NAME_LENGTH} characters, which no file system holds`));
+    assert.deepEqual([...written.keys()].sort(), fits.map((name) => toPaths.join(target, name)).sort());
+  }
+});
+
+test("names of 255 bytes of UTF-8, of three-byte characters and of emoji, are copied whole from a device", async () => {
+  const here = await folder();
+  const home = await folder();
+  // 85 three-byte characters, 255 bytes; 63 emoji, 252 bytes and 126 UTF-16 units.
+  const names = ["€".repeat(85), "😀".repeat(63)];
+  await mkdir(path.join(home, "tree"));
+  for (const name of names) await writeFile(path.join(home, "tree", name), name);
+  const device = studio(home);
+  const from = await relinkingSide("studio", device.connect, device.relink);
+  try {
+    assert.equal(await copy(from, "tree", localSide(), path.join(here, "copy"), { recursive: true }), 0);
+  } finally { from.close(); }
+  assert.deepEqual((await readdir(path.join(here, "copy"))).sort(), [...names].sort());
+  for (const name of names) assert.equal(await readFile(path.join(here, "copy", name), "utf8"), name);
 });
 
 test("a source whose own name is .. or a path here is refused into a folder; a root or a path ending in . still fills the folder", { skip: !posix }, async () => {

@@ -16,7 +16,7 @@ import { MAX_KEYS } from "../keys.js";
 import { commandSchema, MAX_ENV_VARIABLES } from "../platform.js";
 import { byNewest, mainFile, type SkillFile } from "../skills.js";
 import {
-  MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_GLOB_RESULTS, MAX_SCREEN_HISTORY, MAX_TIMEOUT_MS, MAX_WRITE_BYTES, sessionNameSchema,
+  listedName, MAX_DIRECTORY_ENTRIES, MAX_FILE_CHUNK_BYTES, MAX_GLOB_RESULTS, MAX_NAME_LENGTH, MAX_SCREEN_HISTORY, MAX_TIMEOUT_MS, MAX_WRITE_BYTES, sessionNameSchema,
   type PtyExit, type PtyScreen, type PtySessionInfo, type RunResult, type ShellApi, type ShellInfo,
 } from "../shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
@@ -746,8 +746,11 @@ async function hashOn(call: FileCall, file: string): Promise<{ sha256: string | 
     const version = reportedVersion(call.info.version);
     return { sha256: null, note: `hash not available: ${call.label} runs an older cns${version ? `, ${version}` : ""}` };
   }
-  try { return { sha256: (await plain(call.files.hashFile(file))).sha256 }; }
-  catch (error) { return { sha256: null, note: `hash not available on ${call.label}: ${explainDenial(shorten(errorMessage(error), MAX_HASH_NOTE_CHARS), call.label)}` }; }
+  try {
+    const { sha256 } = await plain(call.files.hashFile(file));
+    // Only a SHA-256 in hex is shown as one: a device could send anything in its place.
+    return typeof sha256 === "string" && /^[0-9a-f]{64}$/.test(sha256) ? { sha256 } : { sha256: null, note: `hash not available: ${call.label} sent no SHA-256 in hex` };
+  } catch (error) { return { sha256: null, note: `hash not available on ${call.label}: ${explainDenial(shorten(errorMessage(error), MAX_HASH_NOTE_CHARS), call.label)}` }; }
 }
 
 /**
@@ -1282,12 +1285,16 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
     const call = await fileCall(link, target, args.peer);
     const directory = call.resolve(args.path);
     const limit = args.limit ?? DEFAULT_LIST_LIMIT;
-    const all = await plain(call.files.readdir(directory));
+    const listed = await plain(call.files.readdir(directory));
+    // A name no file system holds is left out, and counted; each entry keeps only its name and kind.
+    const all = listed.filter((entry) => listedName(entry.name)).map(({ name, kind }) => ({ name, kind }));
+    const leftOut = listed.length - all.length;
     all.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     const entries = all.slice(0, limit);
-    const truncated = all.length > limit || all.length >= MAX_DIRECTORY_ENTRIES;
+    const truncated = all.length > limit || listed.length >= MAX_DIRECTORY_ENTRIES || leftOut > 0;
     const listing = entries.map((entry) => entry.kind === "directory" ? `${entry.name}/` : entry.name).join("\n");
-    const lines = [`[${directory}: ${entries.length} ${entries.length === 1 ? "entry" : "entries"}${truncated ? ", more not shown" : ""}]`];
+    const lines = [`[${directory}: ${entries.length} ${entries.length === 1 ? "entry" : "entries"}${truncated ? ", more not shown" : ""}` +
+      `${leftOut ? `; ${call.label} listed ${leftOut} more with ${leftOut === 1 ? "a name" : "names"} longer than ${MAX_NAME_LENGTH} characters, which no file system holds, so ${leftOut === 1 ? "it was" : "they were"} left out` : ""}]`];
     if (listing) lines.push(clip(listing).text);
     return { text: lines.join("\n"), structured: { peer: call.peerId, path: directory, entries, truncated } };
   }));

@@ -11,6 +11,15 @@ export const MAX_FILE_CHUNK_BYTES = 1024 * 1024;
 export const MAX_WRITE_BYTES = 4 * 1024 * 1024;
 /** Entries readdir returns at most. */
 export const MAX_DIRECTORY_ENTRIES = 10_000;
+/**
+ * The longest name a device's listing may hold, in UTF-16 units (a string's length). No file system
+ * cns runs on stores a longer one: ext4, APFS and most others hold 255 bytes of UTF-8, never more
+ * units than bytes; NTFS and HFS+ 255 units; OpenZFS with its longname feature 1023 bytes. A
+ * longer name is one a device made up, as one that would fill an agent's context could be.
+ */
+export const MAX_NAME_LENGTH = 1024;
+/** Whether `name`, from a device's listing, is a name a file system could hold that long: anything else is left out. */
+export const listedName = (name: unknown): name is string => typeof name === "string" && name.length <= MAX_NAME_LENGTH;
 /** Paths glob returns at most. */
 export const MAX_GLOB_RESULTS = 10_000;
 /** Entries one glob looks at, at most: many times a large project, so that only a search of most of a disk ends early. */

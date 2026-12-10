@@ -16,7 +16,7 @@ const FINDER = { "User-Agent": "WebDAVFS/3.0.0 (03008000) Darwin/23.6.0 (arm64)"
  * A drive over a folder here, as the device's files calls reach it: this ShellApi stands for the
  * device, which says it runs on `platform`. `calls` records each call that writes, in order.
  */
-async function drive(t: TestContext, platform: string = process.platform) {
+async function drive(t: TestContext, platform: string = process.platform, listed: Array<{ name: string; kind: string }> = []) {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "cns-drive-")));
   const api = new ShellApi();
   t.after(async () => { api[Symbol.dispose](); await rm(dir, { recursive: true, force: true }); });
@@ -28,6 +28,7 @@ async function drive(t: TestContext, platform: string = process.platform) {
       if (typeof value !== "function") return value;
       return (...args: unknown[]) => {
         if (name === "writeFileAt" || name === "renameFile") calls.push(`${String(name)} ${path.basename(String(args[0]))}`);
+        if (name === "readdir" && args[0] === dir) return (value as (...args: unknown[]) => Promise<unknown[]>).apply(target, args).then((found) => [...found, ...listed]);
         return (value as (...args: unknown[]) => unknown).apply(target, args);
       };
     },
@@ -220,6 +221,16 @@ test("Finder's ._ and .DS_Store files stay in memory; other clients' files of th
   assert.equal((await ask("GET", "/._own", FINDER)).status, 404);
   assert.equal(finderAgent("WebDAVLib/1.3"), true);
   assert.equal(finderAgent("gvfs/1.50.2"), false);
+});
+
+test("a name in the device's listing longer than any file system holds is not shown, and the rest of the folder is", async (t) => {
+  const { ask, at } = await drive(t, process.platform, [{ name: `x${"A".repeat(2_000_000)}`, kind: "file" }]);
+  await writeFile(at("a.txt"), "a");
+  const listing = await ask("PROPFIND", "/", { Depth: "1" });
+  assert.equal(listing.status, 207);
+  const body = await listing.text();
+  assert.ok(body.length < 10_000, `${body.length} characters`);
+  assert.deepEqual([...body.matchAll(/<D:href>\/([^<]*)<\/D:href>/g)].map((match) => decodeURIComponent(match[1]!)).filter(Boolean), ["a.txt"]);
 });
 
 test("a drive of several devices: a folder for each that has a link, a top level that stays as it is, a move between two devices refused and a copy made", async (t) => {
