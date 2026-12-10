@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
+import { newBunWebSocketRpcSession, RpcTarget, type BunWebSocketTransport } from "capnweb";
 import { makePrivateDirectory } from "./config.js";
 import { generateIdentity } from "./identity.js";
 import { parseAt } from "./options.js";
 import { queueFiles } from "./peer-files.js";
+import { savePairedPeer } from "./peers.js";
+import { launchCli } from "./test-support.js";
 import { plain } from "./color.js";
-import { cancelLines, details, jobTable } from "./commands/queue-cli.js";
+import { cancelLines, details, jobTable, queueCancel } from "./commands/queue-cli.js";
 import { CommandQueue, isJobId, lateBy, MAX_QUEUED, type QueuedCommand, type QueuedShell, type QueueHost } from "./queue.js";
 import type { ExecResult, ExecSink, RunOptions } from "./shell.js";
 
@@ -532,6 +535,56 @@ test("queue files from before jobs load as commands queued alone, and a job's en
   queueFiles.create("aaaabbbb", JSON.stringify({ id: "aaaabbbb", job: "3f9a0c1d", ...saved }));
   start();
   assert.ok(daemon.said.some((line) => line.startsWith("Queued command aaaabbbb cannot be read")), daemon.said.join("\n"));
+});
+
+/** The queue calls of a daemon from before jobs: one command for one device. */
+class QueueBeforeJobs extends RpcTarget {
+  queueAdd() { return { id: "0123abcd", device: "studio", online: false }; }
+  queueList(id?: string) { if (id !== undefined) throw new Error(`No queued command has the ID ${id}. cns queue lists them.`); return []; }
+  queueCancel(id: string) { throw new Error(`No queued command has the ID ${id}. cns queue lists them.`); }
+}
+
+/** A daemon that answers its control calls with `api`, its state at .cns/daemon.json in a new home, which the CLI is given. */
+function olderDaemon(t: TestContext, api: RpcTarget): { home: string; state: string } {
+  const home = mkdtempSync(path.join(os.tmpdir(), "cns-queue-old-"));
+  makePrivateDirectory(path.join(home, ".cns"));
+  const server = Bun.serve<{ transport?: BunWebSocketTransport<unknown> }>({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) { return server.upgrade(request, { data: {} }) ? undefined : new Response("upgrade", { status: 400 }); },
+    websocket: {
+      open(ws) { ws.data.transport = newBunWebSocketRpcSession(ws, api).transport as BunWebSocketTransport<unknown>; },
+      message(ws, message) { ws.data.transport?.dispatchMessage(message); },
+      close(ws, code, reason) { ws.data.transport?.dispatchClose(code, reason); },
+    },
+  });
+  const state = path.join(home, ".cns", "daemon.json");
+  writeFileSync(state, JSON.stringify({ version: 1, pid: process.pid, port: server.port, token: "a".repeat(64) }), { mode: 0o600 });
+  t.after(() => { server.stop(true); rmSync(home, { recursive: true, force: true }); });
+  return { home, state };
+}
+
+test("a daemon from before jobs is told to restart when given a job, and nothing is queued; one device still queues as before", async (t) => {
+  const { dir } = setup(t);
+  for (const name of ["studio", "nas"]) {
+    savePairedPeer(name, { publicKey: generateIdentity().publicKey, addresses: ["ws://127.0.0.1:9"], pairedAt: new Date().toISOString(), grants: { incoming: [], outgoing: ["shell"] } });
+  }
+  const { home, state } = olderDaemon(t, new QueueBeforeJobs());
+  const cli = async (args: string[]) => {
+    const child = launchCli(t, args, { env: { CNS_CONFIG_DIR: dir, HOME: home, USERPROFILE: home } });
+    child.child.stdin.end();
+    return { code: await child.exited, stdout: child.stdout, stderr: child.stderr };
+  };
+  const restart = "This device's daemon runs a cns from before cns run queued one command for several devices. Restart it on this cns with cns daemon restart, then run this again.\n";
+  assert.deepEqual(await cli(["run", "studio,nas", "-n", "--when-online", "--", "true"]), { code: 1, stdout: "", stderr: restart });
+  assert.deepEqual(await cli(["queue", "cancel", "j1234567", "--state", state]), { code: 1, stdout: "", stderr: restart });
+  const one = await cli(["run", "studio", "-n", "--when-online", "--", "true"]);
+  assert.deepEqual([one.code, one.stdout], [0, "0123abcd\n"], one.stderr);
+});
+
+test("a daemon from before the queue is told to restart", async (t) => {
+  const { state } = olderDaemon(t, new (class extends RpcTarget {})());
+  await assert.rejects(queueCancel("0123abcd", { state }), /^Error: This device's daemon runs a cns from before cns queue\. Restart it on this cns with cns daemon restart, then run this again\.$/);
 });
 
 test("cns queue JOB shows one line per device, with how each ended", () => {
