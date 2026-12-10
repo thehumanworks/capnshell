@@ -2,9 +2,9 @@ import path from "node:path";
 import { z } from "zod";
 import { infoSchema } from "./commands/connect-device.js";
 import { remotePath } from "./commands/copy.js";
-import { failure, type Outcome } from "./at-once.js";
+import { failure, MAX_REASON_CHARS, type Outcome } from "./at-once.js";
 import type { DeviceLink } from "./device-link.js";
-import { errorMessage } from "./errors.js";
+import { errorMessage, shorten } from "./errors.js";
 import { isConfigRefusal } from "./files-grant-rules.js";
 import type { ShellInfo } from "./shell.js";
 import { plain } from "./terminal.js";
@@ -360,7 +360,7 @@ export function searchFailure(device: string, error: unknown, { linked, folder, 
   }
   const outcome = failure(device, error, linked ? "failed" : "unreachable") as Failed;
   if (outcome.state !== "failed") return outcome;
-  const message = errorMessage(error);
+  const message = shorten(errorMessage(error), MAX_REASON_CHARS);
   // Only the folder searched fails the glob for what is on the disk: a folder below it that cannot be read is passed over.
   const reason = /^(ENOENT|ENOTDIR)\b/.test(message) ? `${device} has no folder ${folder}. Give ${words.folder} a folder it has.`
     : /^EACCES|^EPERM/.test(message) ? `${device} does not let cns read the folder ${folder}. Give ${words.folder} a folder it can read.`

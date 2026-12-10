@@ -4,7 +4,7 @@ import type { RpcStub } from "capnweb";
 import { z } from "zod";
 import { DEFAULT_UNTIL_MS, describeExit, formatSessions } from "../session-text.js";
 import { copy, duration, PARALLEL_FILES, remoteSide, size, type Side } from "../commands/copy.js";
-import { AT_ONCE, atOnce, failure } from "../at-once.js";
+import { AT_ONCE, atOnce, failure, MAX_REASON_CHARS } from "../at-once.js";
 import { shellWord } from "../paste.js";
 import { concealResult, variablePatterns } from "../concealed-output.js";
 import { errorMessage, shorten, strictlyPrintable } from "../errors.js";
@@ -258,6 +258,13 @@ function reportProgress(ctx: ServerContext, activity: string | ((seconds: number
 }
 
 /**
+ * The most of a failed call's message the agent reads. A device's own error passes here whole when
+ * nothing nearer cut it, and a device may send megabytes of one. This server's own messages, with
+ * the calls and commands to run next or a device per line, are far shorter, so none is cut.
+ */
+const MAX_ERROR_CHARS = 8192;
+
+/**
  * Run one tool call on its own connection. Cancelling the call closes the
  * connection, which ends the remote work it started. Failures become error
  * results the agent can read, as the MCP spec asks for tool execution errors.
@@ -278,7 +285,9 @@ async function invoke(target: McpTarget, ctx: ServerContext, activity: string | 
   } catch (error) {
     // The SDK sends nothing for a cancelled request.
     if (signal.aborted) throw error;
-    const message = link?.lost ? `Lost the connection to ${target.label}: ${errorMessage(error)}` : explainDenial(errorMessage(error), target.device);
+    // Cut before the hint is worked out, so an over-long message gets none.
+    const said = shorten(errorMessage(error), MAX_ERROR_CHARS);
+    const message = link?.lost ? `Lost the connection to ${target.label}: ${said}` : explainDenial(said, target.device);
     return { content: [{ type: "text", text: message }], isError: true };
   } finally {
     stopProgress();
@@ -559,7 +568,7 @@ async function gatherSkills(link: Link, target: McpTarget, requested: string | u
       } catch (error) { throw await older(error, link, id, "skills", SKILLS_RELEASE); }
     } catch (error) {
       if (requested !== undefined) throw error;
-      return { peer: label, reason: explainDenial(errorMessage(error), target.device ?? summary?.peer?.name) };
+      return { peer: label, reason: explainDenial(shorten(errorMessage(error), MAX_REASON_CHARS), target.device ?? summary?.peer?.name) };
     }
   }));
   return {
@@ -695,7 +704,7 @@ const count = (files: number) => `${files} ${files === 1 ? "file" : "files"}`;
 
 /** Why `name` cannot be one end of a copy, with what to run where the target knows it. */
 const unreachable = (target: McpTarget, name: string, error: unknown) =>
-  new Error(`Cannot reach ${name}: ${errorMessage(error)}${target.unreachable ? ` ${target.unreachable(name)}` : ""}`, { cause: error });
+  new Error(`Cannot reach ${name}: ${shorten(errorMessage(error), MAX_REASON_CHARS)}${target.unreachable ? ` ${target.unreachable(name)}` : ""}`, { cause: error });
 
 /** The peers `names` name, as file calls: one for a peer named twice, so a copy within it is one side. */
 async function copyEnds(link: Link, target: McpTarget, names: readonly string[]): Promise<FileCall[]> {
@@ -735,7 +744,7 @@ async function hashOn(call: FileCall, file: string): Promise<{ sha256: string | 
     return { sha256: null, note: `hash not available: ${call.label} runs an older cns${version ? `, ${version}` : ""}` };
   }
   try { return { sha256: (await plain(call.files.hashFile(file))).sha256 }; }
-  catch (error) { return { sha256: null, note: `hash not available on ${call.label}: ${explainDenial(errorMessage(error), call.label)}` }; }
+  catch (error) { return { sha256: null, note: `hash not available on ${call.label}: ${explainDenial(shorten(errorMessage(error), MAX_REASON_CHARS), call.label)}` }; }
 }
 
 /**
@@ -1464,7 +1473,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
           const failure = target.olderDaemon?.(error) ?? error;
           if (!done.length && !parts.size) throw failure;
           const next = again();
-          throw new Error(`${errorMessage(failure)} ${inPlace()}${kept()}. To copy the rest, ${next.call}, or ${next.shell}.`, { cause: failure });
+          throw new Error(`${shorten(errorMessage(failure), MAX_REASON_CHARS)} ${inPlace()}${kept()}. To copy the rest, ${next.call}, or ${next.shell}.`, { cause: failure });
         }
         done.sort((a, b) => a.target < b.target ? -1 : a.target > b.target ? 1 : 0);
         const listed = done.slice(0, MAX_HASHED_FILES);

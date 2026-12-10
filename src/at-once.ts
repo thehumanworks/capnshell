@@ -1,5 +1,5 @@
 import { authExitCode } from "./auth.js";
-import { errorMessage } from "./errors.js";
+import { errorMessage, shorten } from "./errors.js";
 import { explainDenial } from "./peers.js";
 import type { ExecResult } from "./shell.js";
 
@@ -22,9 +22,16 @@ export type Outcome =
   /** Connected, but the command did not finish there, as when the link ended. */
   | { device: string; state: "failed"; reason: string };
 
+/**
+ * The most of an error's message a device's reason keeps. A device chooses its message and may send
+ * megabytes of it; an honest one, as this side's own, is a sentence or two, well within this.
+ */
+export const MAX_REASON_CHARS = 1024;
+
 /** A refusal, with the command that allows it, or else `otherwise`: a closed connection is no refusal. */
 export function failure(device: string, error: unknown, otherwise: "unreachable" | "failed"): Exclude<Outcome, { state: "exited" }> {
-  const message = errorMessage(error);
+  // Cut before the hint is worked out, so an over-long message gets none.
+  const message = shorten(errorMessage(error), MAX_REASON_CHARS);
   if (authExitCode(error) !== 1) return { device, state: "refused", reason: explainDenial(message, device) };
   return { device, state: otherwise, reason: message };
 }
