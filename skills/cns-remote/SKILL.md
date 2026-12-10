@@ -326,6 +326,13 @@ If your tools include cns MCP tools (from `cns mcp` or the gateway connector), t
 same work: `list_peers`, `run_command` (120 s default deadline), `start_session`,
 `send_keys`, `read_screen`, `list_sessions`, `kill_session`, and `read_file`, `write_file`,
 `list_directory`, `glob`, which need the `files` grant. Pass `peer` when several are linked.
+To see what runs where, call `list_sessions` without `peer`: it lists every device's
+sessions at once, each with its `peer`, and `notes` names each device not listed. `read_screen`
+and `send_keys` with a session's `name` and no `peer` use the one device that runs it and say
+which. When several devices run it, they do nothing and give the call to make with `peer`.
+`send_keys` also does nothing while a device that may run it does not let it list sessions;
+`read_screen` then reads the one listed. Their `note` names each device that may have one
+too, or did not answer, where the name was not checked.
 To run the same command on several devices, such as to check disk space, the cns version or
 a service on each, call `run_command` once with `peers` (names, or `"all"`) rather than once
 per device: it runs on up to 8 at once, each within `timeoutMs`, and returns `results`, each

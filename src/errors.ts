@@ -17,6 +17,14 @@ function parseIssues(message: string): { path?: PropertyKey[]; message: string }
   return undefined;
 }
 
+/** `text` cut to at most `max` characters and "...", between code points, so no surrogate pair is split. */
+export function shorten(text: string, max: number): string {
+  if (text.length <= max) return text;
+  // A low surrogate at the cut would leave its high one alone at the end.
+  const end = /[\uDC00-\uDFFF]/.test(text[max]!) ? max - 1 : max;
+  return `${text.slice(0, end)}...`;
+}
+
 /** Text from another machine, made safe to print or log: no terminal control sequences. */
 export function printable(text: string): string {
   return String(text).replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
