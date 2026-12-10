@@ -25,6 +25,12 @@ export function shorten(text: string, max: number): string {
   return `${text.slice(0, end)}...`;
 }
 
+/**
+ * `text` ended as a sentence, with one ".", for more words to follow; one that ends in "...", as
+ * shorten() ends a cut one, keeps it, so what was cut still shows.
+ */
+export const sentence = (text: string) => /\.\.\.$/.test(text) ? text : text.replace(/[.\s]*$/, ".");
+
 /** Text from another machine, made safe to print or log: no terminal control sequences. */
 export function printable(text: string): string {
   return String(text).replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");

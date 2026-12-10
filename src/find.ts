@@ -4,7 +4,7 @@ import { infoSchema } from "./commands/connect-device.js";
 import { remotePath } from "./commands/copy.js";
 import { failure, MAX_REASON_CHARS, type Outcome } from "./at-once.js";
 import type { DeviceLink } from "./device-link.js";
-import { errorMessage, shorten } from "./errors.js";
+import { errorMessage, sentence, shorten } from "./errors.js";
 import { isConfigRefusal } from "./files-grant-rules.js";
 import type { ShellInfo } from "./shell.js";
 import { plain } from "./terminal.js";
@@ -366,7 +366,7 @@ export function searchFailure(device: string, error: unknown, { linked, folder, 
     : /^EACCES|^EPERM/.test(message) ? `${device} does not let cns read the folder ${folder}. Give ${words.folder} a folder it can read.`
     : /^The search stopped after looking at/.test(message) ? `the search there looked at too many files and stopped. Search one folder with ${words.oneFolder}.`
     : /is not a function|unrecognized.key/i.test(message) ? `${device} runs a cns too old to search. Run cns upgrade ${device}.`
-    : `${message.replace(/[.\s]*$/, ".")} Run cns doctor ${device} to see why.`;
+    : `${sentence(message)} Run cns doctor ${device} to see why.`;
   return { device, state: "failed", reason };
 }
 
