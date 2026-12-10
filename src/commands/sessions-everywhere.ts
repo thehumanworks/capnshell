@@ -165,7 +165,7 @@ async function watchSessions(peek: PeekOptions): Promise<number> {
     const width = viewWidth();
     const view = last ? formatPeek(last, { width, p, mark: (device, session) => idleMark(seen.get(seenKey(device, session)), session, at, started) }) : [];
     const notes = last ? notesEverywhere(last) : ["Asking every device for its sessions..."];
-    const title = `cns sessions --watch: every ${WATCH_MS / 1000} seconds, last at ${new Date(at).toLocaleTimeString()}. Ctrl-C stops.`;
+    const title = `cns sessions --watch: every ${WATCH_MS / 1000} seconds${last ? `, last at ${new Date(at).toLocaleTimeString()}` : ""}. Ctrl-C stops.`;
     const lines = watchScreen(title, view, notes, { width, rows: process.stdout.rows || 24 });
     process.stdout.write(`\x1b[H${lines.map((line) => `${line}\x1b[K`).join("\r\n")}\x1b[J`);
   };

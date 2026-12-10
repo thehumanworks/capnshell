@@ -270,7 +270,7 @@ export class Sessions {
   constructor(runner: CliRunner) {
     this.runner = runner;
   }
-  /** sessions [-D --device <name>] [-j --json] [device] */
+  /** sessions [FLAGS] [device] */
   async exec(args: SessionsArgs, flags?: SessionsFlags): Promise<CliResult> {
     const cmdArgs: string[] = ["sessions"];
     cmdArgs.push(...this.buildFlagArgs(flags));
@@ -284,6 +284,9 @@ export class Sessions {
     if (flags.tokenFile !== undefined) { result.push("--token-file", String(flags.tokenFile)); }
     if (flags.device !== undefined) { result.push("--device", String(flags.device)); }
     if (flags.json) { result.push("--json"); }
+    if (flags.peek) { result.push("--peek"); }
+    if (flags.watch) { result.push("--watch"); }
+    if (flags.lines !== undefined) { result.push("--lines", String(flags.lines)); }
     return result;
   }
 }
