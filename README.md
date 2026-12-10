@@ -49,8 +49,8 @@ laptop $ cns shell studio
 | `audit` | Show what paired devices did on this device: commands, terminals, sessions, files and skills, and each read of a secret here (`--secrets`); `--follow` as they do it. |
 | `run DEVICE -- '<command>'` | Execute one shell command and exit with its status; piped stdin is forwarded. `--secret NAME` gives it mesh secrets as variables. |
 | `run DEVICE,DEVICE -- '<command>'`, `run --all -- '<command>'` | Run it on several paired devices at once, each line of output prefixed with its device (see [Several devices at once](#several-devices-at-once)). |
-| `run DEVICE --when-online [--at TIME] -- '<command>'` | Queue the command on this device's daemon and return with its ID; it runs once DEVICE is online, not before `--at` (see [Commands for a device that is offline](#commands-for-a-device-that-is-offline)). |
-| `queue [ID]`, `queue cancel ID` | List queued commands and how each ended, show one with its output, or cancel one. |
+| `run DEVICE --when-online [--at TIME] -- '<command>'` | Queue the command on this device's daemon and return with its ID; it runs once DEVICE is online, not before `--at` (see [Commands for a device that is offline](#commands-for-a-device-that-is-offline)). With `DEVICE,DEVICE` or `--all`, it is queued once for each device as one job. |
+| `queue [ID]`, `queue cancel ID` | List queued commands and how each ended, show one with its output, or cancel one. With a job's ID, show or cancel the job's command on each device. |
 | `cp SOURCE DEST` | Copy one file to or from a paired device, with the remote side written `DEVICE:PATH`. |
 | `open DEVICE:PATH` | Open a file on a paired device with this device's default app, from a private copy here (see [Opening a file](#opening-a-file)). |
 | `find PATTERN [DEVICE...]` | Find files by name on every paired device that grants files, at once, listed as `DEVICE:PATH` newest first (see [Finding a file](#finding-a-file)). |
@@ -505,9 +505,27 @@ ID        STATUS   DEVICE  WHEN                   COMMAND
 7b2e4410  waiting  nas     at 2026-11-29 02:00    ./backup.sh
 laptop $ cns queue 3f9a0c1d                                  # how it went, with its output
 laptop $ cns queue cancel 7b2e4410
+laptop $ cns run studio,nas,pi -n --when-online -- 'sudo apt-get upgrade -y'
+j5c81e07
+cns: queued job j5c81e07, one command for each of 3 devices:
+cns:   1a2b3c4d runs on studio now, over this device's link to it.
+cns:   5e6f7a8b runs on nas once it is online.
+cns:   9c0d1e2f runs on pi once it is online.
+cns: cns queue j5c81e07 shows how each went; cns queue cancel j5c81e07 cancels those that have not ended.
+laptop $ cns queue j5c81e07
+j5c81e07: sudo apt-get upgrade -y
+DEVICE  STATUS   ID        WHEN
+nas     waiting  5e6f7a8b  when online
+pi      exit 0   9c0d1e2f  ran 2026-11-28 14:31
+studio  exit 0   1a2b3c4d  ran 2026-11-28 14:05
+laptop $ cns queue cancel j5c81e07
+nas: cancelled 5e6f7a8b; it did not run.
+pi: 9c0d1e2f had ended already (exit 0), so it was left as it is.
+studio: 1a2b3c4d had ended already (exit 0), so it was left as it is.
 ```
 
-- **Who runs it.** This device's daemon, over its standing link to the device, with the same call `cns run` makes through a lent link: the device sees an ordinary command from this one, checks the grants it gives this device as they are then, and logs it in `cns audit`. Nothing is granted or kept on its behalf. The daemon runs a device's queued commands one at a time, in the order they were queued; `--cwd` and `--timeout` apply as for `cns run`. A command is queued for one device: for several, queue it once for each.
+- **Who runs it.** This device's daemon, over its standing link to the device, with the same call `cns run` makes through a lent link: the device sees an ordinary command from this one, checks the grants it gives this device as they are then, and logs it in `cns audit`. Nothing is granted or kept on its behalf. The daemon runs a device's queued commands one at a time, in the order they were queued; `--cwd` and `--timeout` apply as for `cns run`.
+- **Several devices: one job.** `cns run studio,nas,pi` or `cns run --all`, with `--when-online` or `--at`, queues the command once for each device, as one job, and prints the job's ID: `j` and 7 more characters, so it is never a command's ID. Each device's command is an ordinary queued command, with its own ID: it runs over that device's link, with what that device grants then, and ends on its own. It is all or nothing: when a device is not paired here, or the queue has no room for one command on each, nothing is queued and the error says why. In `cns queue` the `JOB` column says which commands are in a job; `cns queue JOB` prints one line per device with how each ended, and `cns queue ID` still shows one with its output. `cns queue cancel JOB` cancels each command of the job that has not ended, as `cns queue cancel ID` would, prints a line per device, and exits 1 when none was left to cancel. A daemon still running a cns from before jobs refuses them and says to run `cns daemon restart`.
 - **When.** `--at` takes this device's local time as `HH:MM` (the next time the clock shows it: today, else tomorrow) or `YYYY-MM-DDTHH:MM` (a space will do for the `T`), each with `:SS` or without, or that date and time with `Z` or `+01:00` for another zone. Anything else, a time that has passed, and a local time the clocks skip or show twice when daylight saving time starts or ends are refused, with a form that works. Once the time has come, the command waits for the device if it is offline then. The daemon looks at the clock at least once a minute, so a sleep or a clock change delays a command by a minute at most.
 - **Kept here.** The queue survives restarts of the daemon: each command is a file in `~/.cns/queue` (`CNS_CONFIG_DIR`), private like the other state, mode 0600 in a 0700 directory, or on Windows a directory whose ACL lets in only this user, SYSTEM and Administrators. At most 100 commands wait at once. `--secret` and piped input do not go with `--when-online` and `--at`, so that no secret value is written there; pass `-n` when stdin is a pipe or a file (a terminal or `/dev/null` is fine).
 - **At most once.** A command is recorded as running before it is sent. If the link or this device's daemon stops while it runs, it is `interrupted`, also after a crash, and never run again: queue it again if it should run. So that the link does not end under it, the daemon waits until the link has been up 20 seconds, by which time any dial either daemon began before the link was made, which would replace it, has opened or given up. Through the relay it waits a minute, past the first try at a direct link from either side. That covers only the first try: a direct link that starts working later, as when a firewall opens, still replaces the relayed one, and a long command running then is `interrupted`; queue it again.
