@@ -1,6 +1,6 @@
 import { authExitCode } from "./auth.js";
 import { columns, plain, type Paint } from "./color.js";
-import { errorMessage, printable, strictlyPrintable } from "./errors.js";
+import { errorMessage, printable, shorten, strictlyPrintable } from "./errors.js";
 import { explainDenial, type Grant } from "./peers.js";
 import { describeExit } from "./session-text.js";
 import type { PtySessionInfo } from "./shell.js";
@@ -43,10 +43,14 @@ export function shouldAsk(device: FleetDevice): DeviceSessions | undefined {
   };
 }
 
+/** The most of a device's own message a reason keeps. */
+export const MAX_REASON_CHARS = 300;
+
 /** What a failed ask means: refused by the device, or no answer from it. `timedOutMs` is set when it took too long. */
 export function failure(device: string, error: unknown, timedOutMs?: number): DeviceSessions {
   if (timedOutMs !== undefined) return { device, state: "unreachable", reason: `no answer within ${timedOutMs < 1000 ? `${timedOutMs} ms` : `${Math.round(timedOutMs / 1000)} seconds`}` };
-  const message = printable(errorMessage(error));
+  // A device chose the message, and may send megabytes of it: a reason is a line.
+  const message = printable(shorten(errorMessage(error), MAX_REASON_CHARS));
   // A connection that closed, as the relay closes one to a device that does not answer, refused nothing.
   if (authExitCode(error) !== 1) return { device, state: "refused", reason: explainDenial(message, device) };
   return { device, state: "unreachable", reason: message };
@@ -114,6 +118,8 @@ export interface PickWords {
   unreachable(device: string): string;
   /** What the devices are called, in the plural: devices, or peers. */
   noun: string;
+  /** What asks: this device, or this server. */
+  asker: string;
 }
 const CLI_WORDS: PickWords = {
   none: (name) => `No paired device has a session named ${name}. cns sessions lists every device's sessions.`,
@@ -121,6 +127,7 @@ const CLI_WORDS: PickWords = {
   listAll: "cns sessions",
   unreachable: (device) => `Run cns doctor ${device} to see why.`,
   noun: "devices",
+  asker: "this device",
 };
 
 /**
@@ -139,7 +146,7 @@ export function pickDevice(results: readonly DeviceSessions[], name: string, aga
   const found = results.flatMap((result) => result.state !== "listed" ? [] : result.sessions.filter((session) => session.name === name).map((session) => ({ device: result.device, session })));
   const running = found.filter(({ session }) => session.running);
   const chosen = running.length ? running : found;
-  const maybe = hidden.map((device) => `${device} may have one too, as it does not let this device list its sessions`);
+  const maybe = hidden.map((device) => `${device} may have one too, as it does not let ${words.asker} list its sessions`);
   if (chosen.length > 1 || (chosen.length === 1 && writes && hidden.length)) {
     const head = chosen.length > 1 ? `${chosen.length} ${words.noun} have a session named ${name}` : `${chosen[0]!.device} has a session named ${name}`;
     throw new Error([[head, ...maybe].join("; ") + ". Name the one you mean:", ...[...chosen.map(({ device }) => device), ...hidden].map((device) => `  ${again(device)}`)].join("\n"));

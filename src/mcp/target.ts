@@ -48,6 +48,8 @@ export interface Reachable {
   grants?: readonly string[];
   /** Why it cannot be reached now, when that is known without asking it. */
   away?: string;
+  /** For a member of a mesh rather than a device paired directly, where that is known: the mesh, whose grants cns mesh allow sets. */
+  mesh?: string;
 }
 
 /** Where the tools' peers are: one paired device, or the devices linked to the local daemon. */

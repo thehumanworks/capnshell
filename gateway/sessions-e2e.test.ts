@@ -60,15 +60,15 @@ test("through the gateway, list_sessions lists the sessions of each device appro
   assert.deepEqual([listed.listed, listed.notes], [["alpha", "beta"], ["gamma: refused: Permission denied: sessions:list not granted to gateway. To allow it, run on gamma: cns peer grant gateway sessions:list"]]);
   // The gateway does not know gamma's grants, and gamma refused to list: it may run build. Reading uses alpha and says so; typing refuses.
   const read = await all.callTool({ name: "read_screen", arguments: { name: "build" } });
-  assert.deepEqual([succeeded(read).peer, succeeded(read).note], ["alpha", "Using build on alpha; gamma may have one too, as it does not let this device list its sessions."]);
-  assert.match(text(read), /^\[Using build on alpha; gamma may have one too, as it does not let this device list its sessions\.\]\n/);
+  assert.deepEqual([succeeded(read).peer, succeeded(read).note], ["alpha", "Using build on alpha; gamma may have one too, as it does not let this server list its sessions."]);
+  assert.match(text(read), /^\[Using build on alpha; gamma may have one too, as it does not let this server list its sessions\.\]\n/);
   const refused = await all.callTool({ name: "send_keys", arguments: { name: "build", keys: ["x"] } });
   assert.equal(refused.isError, true);
-  const allow = (tool: string) => `For ${tool} without peer, let gamma list its sessions here: Permission denied: sessions:list not granted to gateway. To allow it, run on gamma: cns peer grant gateway sessions:list`;
-  assert.equal(text(refused), 'alpha has a session named build; gamma may have one too, as it does not let this device list its sessions. Name the one you mean:\n  send_keys with peer "alpha"\n  send_keys with peer "gamma"\n' + allow("send_keys"));
+  const allow = (tool: string) => `For ${tool} without peer, let gamma list its sessions: run on gamma: cns peer grant NAME sessions:list, NAME being its name for this server.`;
+  assert.equal(text(refused), 'alpha has a session named build; gamma may have one too, as it does not let this server list its sessions. Name the one you mean:\n  send_keys with peer "alpha"\n  send_keys with peer "gamma"\n' + allow("send_keys"));
   const both = await all.callTool({ name: "read_screen", arguments: { name: "agent" } });
   assert.equal(both.isError, true);
-  assert.equal(text(both), "2 peers have a session named agent; gamma may have one too, as it does not let this device list its sessions. Name the one you mean:\n" +
+  assert.equal(text(both), "2 peers have a session named agent; gamma may have one too, as it does not let this server list its sessions. Name the one you mean:\n" +
     `  read_screen with peer "alpha"\n  read_screen with peer "beta"\n  read_screen with peer "gamma"\n${allow("read_screen")}`);
 
   // A connector approved for alpha and beta types into build on alpha; one for beta alone never reaches alpha's.

@@ -7,7 +7,7 @@ import { copy, duration, PARALLEL_FILES, remoteSide, size, type Side } from "../
 import { AT_ONCE, atOnce, failure } from "../at-once.js";
 import { shellWord } from "../paste.js";
 import { concealResult, variablePatterns } from "../concealed-output.js";
-import { errorMessage, strictlyPrintable } from "../errors.js";
+import { errorMessage, shorten, strictlyPrintable } from "../errors.js";
 import { ALL_MATCHES, DEVICE_MATCHES, FIND_TIMEOUT_MS, foundNotes, namePattern, newestFirst, searchOn, tooComplex, type Failed, type Link as SearchLink, type Narrowing, type Searched } from "../find.js";
 import { CNS_VERSION, describeVersion, reportedVersion, versionOrder } from "../version.js";
 import { explainDenial, type Grant } from "../peers.js";
@@ -792,7 +792,10 @@ async function sessionsEverywhere(link: Link, target: McpTarget, signal: AbortSi
     return { sessions: answer.data as PtySessionInfo[] };
   };
   // AT_ONCE at a time, as find_files asks peers, each within its own time.
-  const results = (await atOnce(peers, (peer) => listEverywhere([{ ...peer, outgoing: peer.grants as readonly Grant[] | undefined }], ask, { signal }), signal)).flat();
+  const results = (await atOnce(peers, (peer) => listEverywhere([{ ...peer, outgoing: peer.grants as readonly Grant[] | undefined }], ask, { signal }), signal)).flat()
+    // In this server's words, where cns sessions says "this device".
+    .map((result) => result.state !== "not-granted" ? result
+      : { ...result, reason: `${result.device} does not let this server list its sessions (sessions:list); cns doctor ${result.device} checks what it grants now` });
   return { peers, results };
 }
 
@@ -800,7 +803,7 @@ async function sessionsEverywhere(link: Link, target: McpTarget, signal: AbortSi
 const MAX_LISTED_SESSIONS = 64;
 const NOT_A_LIST = `its answer was not a list of at most ${MAX_LISTED_SESSIONS} sessions`;
 /** Text a peer sent, cut to `max` characters. */
-const cut = (max: number) => z.string().transform((value) => value.length > max ? `${value.slice(0, max)}...` : value);
+const cut = (max: number) => z.string().transform((value) => shorten(value, max));
 /** The session list a peer's ptySessions answers with; what it leaves out of a newer cns's is filled in. */
 const listedSessions = z.array(z.object({
   name: z.string().max(64), command: cut(1024).nullable(), cwd: cut(1024), pid: z.int(),
@@ -816,6 +819,9 @@ const listedSessions = z.array(z.object({
 const unlistedNote = (target: McpTarget, result: Exclude<DeviceSessions, { state: "listed" }>) => strictlyPrintable(
   result.state === "unreachable" && result.reason !== NOT_A_LIST ? failedNote(target, result)
     : `${result.device}: ${result.state === "not-granted" || result.reason === NOT_A_LIST ? "not listed" : result.state}: ${result.reason}`);
+
+/** A refusal of sessions:list alone, as a paired device words it (peers.ts allowHint matches it). */
+const SESSIONS_LIST_DENIED = /^Permission denied: sessions:list not granted to [A-Za-z0-9][A-Za-z0-9_-]{0,63}\.(?: |$)/;
 
 /** Each line of `text`, which devices chose much of, with every character showing as itself. */
 const printableLines = (text: string) => text.split("\n").map(strictlyPrintable).join("\n");
@@ -846,12 +852,15 @@ async function sessionPeer(link: Link, target: McpTarget, tool: "send_keys" | "r
       listAll: "list_sessions",
       unreachable: (device) => target.unreachable?.(device) ?? `Run cns doctor ${device} to see why.`,
       noun: "peers",
+      asker: "this server",
     } });
   } catch (error) {
-    // A peer that refused to list, where its grants are not known, stops it no more once it lets this server list them.
-    const allow = results.flatMap((result) => result.state === "refused" && hidden.includes(result.device)
-      ? [`For ${tool} without peer, let ${result.device} list its sessions here: ${result.reason}`] : []);
-    throw new Error([errorMessage(error), ...allow].map(printableLines).join("\n"), { cause: error });
+    // A peer that refused to list, where its grants are not known, stops it no more once it lets this server list them. Said only for
+    // a refusal of sessions:list itself, from a peer paired directly, and in this server's words alone: the device chose its refusal's text.
+    const allow = results.flatMap((result) => result.state === "refused" && hidden.includes(result.device) && SESSIONS_LIST_DENIED.test(result.reason)
+      && !peers.find((peer) => peer.name === result.device)?.mesh
+      ? [`For ${tool} without peer, let ${result.device} list its sessions: run on ${result.device}: cns peer grant NAME sessions:list, NAME being its name for this server.`] : []);
+    throw new Error([printableLines(errorMessage(error)), ...allow].join("\n"), { cause: error });
   }
   picks(picked.device);
   // A real note is one line: clean as one string, so a line break a device sent cannot start a line of its own.
@@ -1147,7 +1156,7 @@ export function createMcpServer(target: McpTarget, options: McpServerOptions = {
   server.registerTool("list_sessions", {
     title: "List sessions",
     description: "List named sessions with their status, size, attached terminals and command: a peer's, or without peer, when several are connected, " +
-      `every peer's at once, each session with its peer, each peer given ${LIST_TIMEOUT_MS / 1000} seconds to answer; notes then name each peer not listed, with why and what to run.`,
+      `every peer's at once, each session with its peer, asking up to ${AT_ONCE} at a time, each within ${LIST_TIMEOUT_MS / 1000} seconds; notes then name each peer not listed, with why and what to run.`,
     inputSchema: z.strictObject({ peer }),
     outputSchema: z.object({
       sessions: z.array(sessionSchema.extend({ peer: z.string().optional().describe("Without peer, when several are connected: the peer that runs it.") })),
