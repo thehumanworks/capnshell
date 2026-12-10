@@ -314,6 +314,10 @@ cns kill studio repl
   device when you know it.
 - `cns sessions [DEVICE]` lists sessions; `--json` shows each one's `owner` fingerprint.
   Kill only sessions you started. Others may belong to the user's open terminals.
+- `cns sessions --peek` prints the last 5 lines of every session's screen on every device
+  (`--lines N`, up to 50; `--json` adds `lines` or `error` to each session), to find the one
+  waiting for an answer. It reads screens only, under `sessions:view`; a device without it
+  shows the command to run there. `cns sessions --watch` is for a person at a terminal.
 - A device holds 16 sessions. They end when killed, when their program exits or the device
   reboots; they keep running when its daemon restarts (except on Windows).
 

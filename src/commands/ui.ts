@@ -22,7 +22,7 @@ const PREVIEW_MS = 120;
 // What a session may have left set, reset before the switcher draws.
 const RESET_MODES = "\x1b[0m\x1b[?25h\x1b[?1l\x1b>\x1b[?2004l\x1b[?1004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l";
 
-interface UiDevice extends FleetDevice { publicKey: string; addresses: string[]; outgoing: Grant[] }
+export interface UiDevice extends FleetDevice { publicKey: string; addresses: string[]; outgoing: Grant[] }
 
 export interface UiOptions {
   /** DEVICE to open the switcher on, or DEVICE/NAME to open that session at once. */
@@ -39,8 +39,8 @@ export function parseTarget(target: string): { device: string; name?: string } {
   return { device, name };
 }
 
-/** One standing connection per device for as long as cns ui runs, reopened when it drops. */
-class Links {
+/** One standing connection per device for as long as cns ui (or cns sessions --watch) runs, reopened when it drops. */
+export class Links {
   #links = new Map<string, Promise<DeviceLink>>();
   #identity: Identity;
   #signal: AbortSignal;

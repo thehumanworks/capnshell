@@ -38,7 +38,12 @@ export interface SessionsEverywhereConfig {
   role: "sessions";
   everywhere: true;
   json: boolean;
+  /** --peek and --watch: each session's last screen lines too, on every device or the one named. */
+  peek?: PeekOptions;
 }
+
+/** `cns sessions --peek` and `--watch`: the screen lines per session, and the one device named, if any. */
+export interface PeekOptions { lines: number; watch: boolean; device?: string }
 
 /** One command on a paired device. */
 export interface PeerConfig {

@@ -136,6 +136,12 @@ export interface SessionsFlags extends GlobalFlags {
   device?: string;
   /** Print the sessions as JSON */
   json?: boolean;
+  /** Also print the last lines of each session's screen */
+  peek?: boolean;
+  /** Show the --peek view on this terminal, redrawn every 2 seconds until Ctrl-C, and mark sessions with no new output for a minute */
+  watch?: boolean;
+  /** With --peek or --watch, the screen lines shown per session (default 5, at most 50) */
+  lines?: string;
 }
 
 export interface KeysArgs {
