@@ -215,7 +215,7 @@ const ESC = "\x1b[";
 const style = { reset: `${ESC}0m`, dim: `${ESC}2m`, inverse: `${ESC}7m` };
 
 /** Columns a character takes on a terminal: 2 for wide East Asian characters and emoji, 0 for combining marks. */
-function cellWidth(char: string): number {
+export function cellWidth(char: string): number {
   if (/\p{Mn}|\p{Me}|‍|[︀-️]/u.test(char)) return 0;
   if (/\p{Extended_Pictographic}/u.test(char) && char.codePointAt(0)! >= 0x1f000) return 2;
   const code = char.codePointAt(0)!;
