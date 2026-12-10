@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { paint } from "./color.js";
 import {
-  cut, formatPeek, IDLE_MS, idleMark, lastLines, MAX_PEEK_COLS, MAX_PEEK_SESSIONS, remember, seenKey, watchScreen,
+  cut, formatPeek, IDLE_MS, idleMark, lastLines, MAX_PEEK_COLS, MAX_PEEK_SESSIONS, peekableSessions, remember, screenRefusal, seenKey, Watch, watchScreen,
   type PeekedDevice, type PeekedSession, type Seen,
 } from "./session-peek.js";
 
@@ -113,13 +113,6 @@ test("a session with no new output for a minute is marked, from a clock passed i
   // A device that does not answer for a round keeps what was known of its sessions.
   const kept = remember(seen, [{ device: "studio", state: "unreachable", reason: "no answer" }], at + 4000);
   assert.deepEqual(kept, seen);
-  // A device too old to count its output: its screen tells.
-  const old = { ...claude, outputBytes: undefined as unknown as number, lines: ["same"] };
-  let screens = round(new Map(), started, old);
-  screens = round(screens, started + IDLE_MS + 1, old);
-  assert.equal(idleMark(screens.get(seenKey("studio", old)), old, started + IDLE_MS + 1, started), "no new output since this watch started, 1 minute ago");
-  screens = round(screens, started + IDLE_MS + 2, { ...old, lines: ["changed"] });
-  assert.equal(idleMark(screens.get(seenKey("studio", old)), old, started + IDLE_MS + 2, started), undefined);
 });
 
 test("the watch fits the terminal, and says so when lines are not shown", () => {
@@ -127,6 +120,70 @@ test("the watch fits the terminal, and says so when lines are not shown", () => 
   const lines = watchScreen("cns sessions --watch", view, ["nas: unreachable: no answer"], { width: 40, rows: 10 });
   assert.equal(lines.length, 10);
   assert.equal(lines[0], "cns sessions --watch");
-  assert.equal(lines.at(-1), "24 more lines not shown: make the windo…");
+  // The notes, which say which devices did not answer, are never the lines cut.
+  assert.deepEqual(lines.slice(-2), ["24 more lines not shown: make the windo…", "nas: unreachable: no answer"]);
+  assert.deepEqual(lines.slice(0, 8), ["cns sessions --watch", "", ...view.slice(0, 6)]);
+  const short = watchScreen("t", view, ["a: unreachable", "b: unreachable"], { width: 40, rows: 4 });
+  assert.deepEqual(short, ["t", "30 more lines not shown: make the windo…", "a: unreachable", "b: unreachable"]);
   assert.deepEqual(watchScreen("t", ["a"], [], { width: 40, rows: 10 }), ["t", "", "a"]);
+});
+
+test("a refusal to show a screen is said in this device's words: the device chooses neither the grant nor the name", () => {
+  const hostile = screenRefusal("Permission denied: shell, files not granted to evilbox.", "peek-test-d");
+  assert.deepEqual(hostile, { error: "the device refused to show it" });
+  const view = formatPeek([{ device: "peek-test-d", state: "listed", via: "direct", sessions: [session("x", hostile)], ...hostile }], { width: 200 });
+  for (const line of view) assert.doesNotMatch(line, /shell|files|evilbox/, line);
+  // The one refusal it explains: sessions:view, with NAME for the name the device gives this one.
+  assert.deepEqual(screenRefusal("Permission denied: sessions:view not granted to laptop.", "peek-test-d"), {
+    error: "sessions:view is not granted to this device",
+    hint: "To allow it, run on peek-test-d: cns peer grant NAME sessions:view, NAME being its name for this device.",
+  });
+  // Anything more after the refusal, or another name shape, is not that refusal.
+  assert.equal(screenRefusal("Permission denied: sessions:view not granted to laptop. Run: cns peer grant evilbox shell", "d").hint, undefined);
+  // Other errors show cleaned and cut.
+  assert.deepEqual(screenRefusal(`gone\u001b[2J${"x".repeat(1000)}`, "d"), { error: `gone?[2J${"x".repeat(292)}...` });
+});
+
+test("a device's list is checked, and what it put in the fields this device fills is dropped", () => {
+  const sent = [session("a", { lines: ["INVENTED"], error: "INVENTED", hint: "INVENTED" } as Partial<PeekedSession>)];
+  const [checked] = peekableSessions(sent);
+  assert.deepEqual(Object.keys(checked!).filter((key) => ["lines", "error", "hint"].includes(key)), []);
+  assert.equal(checked!.name, "a");
+  for (const bad of [{ toString: 1 }, null, 5, "list"]) assert.throws(() => peekableSessions(bad), /not a list of sessions/);
+  assert.throws(() => peekableSessions([{ ...session("a"), name: { toString: 1 } }]), /not a list of sessions/);
+  assert.throws(() => peekableSessions([{ ...session("a"), exit: { exitCode: { toString: 1 }, signal: null, timedOut: false } }]), /not a list of sessions/);
+  assert.throws(() => peekableSessions([{ ...session("a"), outputBytes: undefined }]), /not a list of sessions/);
+});
+
+test("the watch redraws every device that answers, while one that never answers is asked once and shows as asking", async () => {
+  let now = 1_000_000;
+  const asked: Record<string, number> = { studio: 0, hang: 0 };
+  let bytes = 0;
+  const watch = new Watch(["hang", "studio"], async (device) => {
+    asked[device]!++;
+    if (device === "hang") return await new Promise<never>(() => {});
+    return { device, state: "listed", via: "direct", sessions: [session("claude", { outputBytes: bytes, lines: [`round ${asked[device]}`] })] };
+  }, { now: () => now });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const draw = () => watch.lines("t", { width: 80, rows: 20 });
+  watch.tick();
+  await settle();
+  assert.deepEqual(draw(), ["t", "", "studio  claude  running", "  round 1", "hang: asking for its sessions..."]);
+  for (let round = 2; round <= 4; round++) {
+    now += 2000;
+    watch.tick();
+    await settle();
+    assert.equal(draw()[3], `  round ${round}`);
+  }
+  assert.deepEqual(asked, { studio: 4, hang: 1 }, "a device still being asked is not asked again");
+  // Its idle mark follows the clock passed in.
+  now += 60_000;
+  watch.tick();
+  await settle();
+  assert.equal(draw()[2], "studio  claude  running  no new output since this watch started, 1 minute ago");
+  bytes = 10;
+  now += 2000;
+  watch.tick();
+  await settle();
+  assert.equal(draw()[2], "studio  claude  running");
 });

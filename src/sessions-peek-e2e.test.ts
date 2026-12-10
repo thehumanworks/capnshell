@@ -41,8 +41,8 @@ test("cns sessions --peek shows the last lines of every session on every device,
   assert.equal(title, "  safe ?txt.exe red");
   assert.doesNotMatch(peek.stdout, /[\u001b‮]/);
   // nas lists its session but does not show its screen: one line says why, and one what to run on nas.
-  assert.deepEqual(block(/^nas {2}secret {2}running$/).slice(0, 1), ["  screen not shown: Permission denied: sessions:view not granted to laptop."]);
-  assert.ok(out.includes("nas: To allow it, run on nas: cns peer grant laptop sessions:view"), peek.output);
+  assert.deepEqual(block(/^nas {2}secret {2}running$/).slice(0, 1), ["  screen not shown: sessions:view is not granted to this device"]);
+  assert.ok(out.includes("nas: To allow it, run on nas: cns peer grant NAME sessions:view, NAME being its name for this device."), peek.output);
   assert.doesNotMatch(peek.stdout, /TOPSECRET/);
   assert.equal(peek.stderr, "");
 
@@ -59,8 +59,8 @@ test("cns sessions --peek shows the last lines of every session on every device,
   const byName = (device: string, name: string) => results.find((result) => result.device === device)!.sessions.find((session) => session.name === name)!;
   assert.deepEqual(byName("studio", "build").lines, ["step 8", "DONE"]);
   assert.deepEqual(byName("studio", "title").lines, ["safe ?txt.exe red"]);
-  assert.equal(byName("nas", "secret").error, "Permission denied: sessions:view not granted to laptop.");
-  assert.equal(results.find((result) => result.device === "nas")!.hint, "To allow it, run on nas: cns peer grant laptop sessions:view");
+  assert.equal(byName("nas", "secret").error, "sessions:view is not granted to this device");
+  assert.equal(results.find((result) => result.device === "nas")!.hint, "To allow it, run on nas: cns peer grant NAME sessions:view, NAME being its name for this device.");
 
   // --watch draws on a terminal only, and says what to run instead.
   const watch = await cns("sessions", "--watch");

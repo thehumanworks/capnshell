@@ -1,16 +1,16 @@
 import { paint } from "../color.js";
 import { openDeviceLink, type DeviceLink } from "../device-link.js";
-import { errorMessage, shorten, strictlyPrintable } from "../errors.js";
+import { errorMessage } from "../errors.js";
 import {
-  everywhereExitCode, formatEverywhere, LIST_TIMEOUT_MS, listEverywhere, MAX_REASON_CHARS, notesEverywhere, pickDevice, type DeviceSessions,
+  everywhereExitCode, formatEverywhere, LIST_TIMEOUT_MS, listEverywhere, notesEverywhere, pickDevice, type DeviceSessions,
 } from "../fleet-sessions.js";
 import { ensureIdentity } from "../identity.js";
 import type { PeekOptions, PeerConfig, SessionCommand } from "../options.js";
-import { allowHint, reachablePeers, resolvePeer } from "../peers.js";
+import { reachablePeers, resolvePeer } from "../peers.js";
 import { secureReady } from "../secure.js";
 import {
-  formatPeek, idleMark, lastLines, MAX_PEEK_COLS, MAX_PEEK_SESSIONS, remember, seenKey, WATCH_MS, watchScreen,
-  type PeekedDevice, type PeekedSession, type Seen,
+  formatPeek, lastLines, MAX_PEEK_COLS, MAX_PEEK_SESSIONS, peekableSessions, screenRefusal, Watch, WATCH_MS,
+  type PeekedDevice, type PeekedSession,
 } from "../session-peek.js";
 import type { PtySessionInfo } from "../shell.js";
 import { plain, type RemoteNamedPty } from "../terminal.js";
@@ -92,8 +92,7 @@ async function peekAll(devices: readonly UiDevice[], links: Links, count: number
     let link: DeviceLink | undefined;
     const [result] = await listEverywhere([device], async (one) => {
       link = await links.get(one);
-      const sessions: unknown = await plain(link.remote.ptySessions() as unknown as Promise<PtySessionInfo[]>);
-      if (!Array.isArray(sessions)) throw new Error("The device's list of sessions is not a list.");
+      const sessions = peekableSessions(await plain(link.remote.ptySessions() as unknown as Promise<object>));
       return { sessions, via: link.via };
     }, { signal });
     if (result!.state !== "listed" || !link) {
@@ -109,15 +108,15 @@ async function peekAll(devices: readonly UiDevice[], links: Links, count: number
       catch (error) {
         signal?.throwIfAborted();
         slow ||= error === late;
-        // The device chose the message: one short line, and the command that allows viewing when it refused for want of a grant.
-        const message = strictlyPrintable(shorten(errorMessage(error), MAX_REASON_CHARS));
-        hint ??= allowHint(message, device.name);
-        return { ...session, error: message };
+        // The device chose the message: screenRefusal says it in this device's own words.
+        const refusal = screenRefusal(errorMessage(error), device.name);
+        hint ??= refusal.hint;
+        return { ...session, error: refusal.error };
       }
     }));
     // A link with a screen still unread is closed, which ends the read, so a device that never answers holds nothing open.
     if (!open.open || slow) links.drop(device.name);
-    return { ...result!, sessions: [...shown, ...result!.sessions.slice(MAX_PEEK_SESSIONS)], ...hint ? { hint: strictlyPrintable(hint) } : {} };
+    return { ...result!, sessions: [...shown, ...result!.sessions.slice(MAX_PEEK_SESSIONS)], ...hint ? { hint } : {} };
   }));
 }
 
@@ -143,9 +142,11 @@ async function peekSessions(peek: PeekOptions, json: boolean): Promise<number> {
 }
 
 /**
- * `cns sessions --watch`: the --peek view on this terminal's alternate screen, asked again every
- * WATCH_MS over the same links, until Ctrl-C. A session whose output has not changed for IDLE_MS
- * is marked. It reads screens and types nothing; the terminal is left as it was.
+ * `cns sessions --watch`: the --peek view on this terminal's alternate screen, redrawn every
+ * WATCH_MS until Ctrl-C. Each device is asked again over the same link once its last ask has
+ * ended, so one that does not answer holds back no other's rows (session-peek.ts Watch). A
+ * session whose output has not changed for IDLE_MS is marked. It reads screens and types
+ * nothing; the terminal is left as it was.
  */
 async function watchSessions(peek: PeekOptions): Promise<number> {
   if (!process.stdout.isTTY) throw new Error("--watch needs a terminal to draw on. Without one, run cns sessions --peek, which prints the same view once.");
@@ -155,53 +156,46 @@ async function watchSessions(peek: PeekOptions): Promise<number> {
   await secureReady();
   const stop = new AbortController();
   let exitCode = 0;
-  // Ctrl-C is how a watch ends, so it exits 0; the terminal is not in raw mode, and Ctrl-C reaches cns as SIGINT.
+  const restore = "\x1b[0m\x1b[?25h\x1b[?1049l";
+  // Ctrl-C is how a watch ends, so it exits 0; the terminal is not in raw mode, and Ctrl-C reaches
+  // cns as SIGINT. The handlers stay until the terminal is restored, so a second Ctrl-C cannot end
+  // cns with the alternate screen still on.
   const handlers = Object.entries({ SIGINT: 0, SIGTERM: 143, SIGHUP: 129 }).map(([signal, code]) => {
-    const handler = () => { exitCode = code; stop.abort(new Error("cns sessions --watch was stopped.")); };
-    try { process.once(signal, handler); } catch { /* A platform without this signal never sends it. */ }
+    const handler = () => { if (!stop.signal.aborted) exitCode = code; stop.abort(new Error("cns sessions --watch was stopped.")); };
+    try { process.on(signal, handler); } catch { /* A platform without this signal never sends it. */ }
     return [signal, handler] as const;
   });
   const ignore = () => {};
   process.stdout.on("error", ignore);
   const links = new Links(identity, stop.signal);
   const p = paint(process.stdout);
-  const started = Date.now();
-  let at = started;
-  let seen = new Map<string, Seen>();
-  let last: PeekedDevice[] | undefined;
   const render = () => {
     if (stop.signal.aborted) return;
-    const width = viewWidth();
-    const view = last ? formatPeek(last, { width, p, mark: (device, session) => idleMark(seen.get(seenKey(device, session)), session, at, started) }) : [];
-    const notes = last ? notesEverywhere(last) : ["Asking every device for its sessions..."];
-    const title = `cns sessions --watch: every ${WATCH_MS / 1000} seconds${last ? `, last at ${new Date(at).toLocaleTimeString()}` : ""}. Ctrl-C stops.`;
-    const lines = watchScreen(title, view, notes, { width, rows: process.stdout.rows || 24 });
+    const title = `cns sessions --watch: every ${WATCH_MS / 1000} seconds, at ${new Date().toLocaleTimeString()}. Ctrl-C stops.`;
+    const lines = watch.lines(title, { width: viewWidth(), rows: process.stdout.rows || 24, p });
     process.stdout.write(`\x1b[H${lines.map((line) => `${line}\x1b[K`).join("\r\n")}\x1b[J`);
   };
+  const watch = new Watch(devices.map((device) => device.name), async (name) => {
+    const [result] = await peekAll(devices.filter((device) => device.name === name), links, peek.lines, stop.signal);
+    return result!;
+  }, { changed: render });
   // The alternate screen, as cns ui uses, keeps what the terminal showed before; the cursor is hidden while the view redraws.
   process.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J");
   process.stdout.on("resize", render);
+  const timer = setInterval(() => { watch.tick(); render(); }, WATCH_MS);
   try {
+    watch.tick();
     render();
-    while (!stop.signal.aborted) {
-      let results: PeekedDevice[];
-      try { results = await peekAll(devices, links, peek.lines, stop.signal); }
-      catch { break; }
-      at = Date.now();
-      seen = remember(seen, results, at);
-      last = results;
-      render();
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(done, WATCH_MS);
-        function done() { clearTimeout(timer); stop.signal.removeEventListener("abort", done); resolve(); }
-        stop.signal.addEventListener("abort", done, { once: true });
-      });
-    }
+    await new Promise<void>((resolve) => {
+      if (stop.signal.aborted) resolve();
+      stop.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
   } finally {
     stop.abort();
+    clearInterval(timer);
     links.closeAll();
     process.stdout.off("resize", render);
-    await new Promise<void>((resolve) => process.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l", () => resolve()));
+    await new Promise<void>((resolve) => process.stdout.write(restore, () => resolve()));
     for (const [signal, handler] of handlers) process.off(signal, handler);
     process.stdout.off("error", ignore);
   }
