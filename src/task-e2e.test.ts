@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { stopDaemon } from "./commands/daemon.js";
+import { generateIdentity } from "./identity.js";
 import { cliEnvironment, cliInvocation, testDevices } from "./test-support.js";
 
 // Prints READY and its folder, then got:LINE for each line typed, until Ctrl-D.
@@ -114,6 +116,20 @@ test("cns task saves a job, starts it on its device, lists it, joins it at a ter
   assert.match(refused.stderr, /^Permission denied: sessions:create not granted to laptop\. To allow it, run on phone: cns peer grant laptop sessions:create\n$/);
   assert.deepEqual((await listed()).map(({ name, state }) => [name, state]), [["spare", "not-started"], ["agent", "not-started"]]);
   await ok("task", "rm", "agent");
+
+  // A job saved for another key than the one its device's name has now does not start there, and is shown as unknown.
+  const file = path.join(laptop!.dir, ".cns", "daemon-tasks.json");
+  const saved = await readFile(file, "utf8");
+  const other = JSON.parse(saved);
+  other.jobs[0].publicKey = generateIdentity().publicKey;
+  await writeFile(file, JSON.stringify(other), { mode: 0o600 });
+  const changed = await cns("task", "spare", "-d");
+  assert.deepEqual([changed.code, changed.stderr], [1, "The job spare was saved for the device paired as studio then, and studio is now another device, with another key, so the job does not start there. If that is the device you mean, save the job again: cns task rm spare, then cns task add spare studio -- COMMAND.\n"], changed.output);
+  const changedList = await cns("task");
+  assert.equal(changedList.code, 1, changedList.output);
+  assert.match(changedList.stdout, /\nspare +studio +unknown +/);
+  assert.match(changedList.stderr, /^cns: The job spare was saved for the device paired as studio then/);
+  await writeFile(file, saved, { mode: 0o600 });
 
   // An offline device holds up nothing: it is named with the reason on stderr, its jobs show as unknown, exit 1.
   await stopDaemon(studio!.state);
