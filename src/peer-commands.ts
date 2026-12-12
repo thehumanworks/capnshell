@@ -502,7 +502,7 @@ function refuseFindTo(pattern: string, destination: string, all: boolean): void 
  * The devices `names` lists, DEVICE,DEVICE, or with none (--all) every paired device, for a command
  * that reaches several; `example` shows how to list them, and `reach` what the command does to them.
  */
-function fleetOf(names: string | undefined, example: string, reach: string): ExpectedPeer[] {
+export function fleetOf(names: string | undefined, example: string, reach: string): ExpectedPeer[] {
   const listed = names?.split(",") ?? [];
   if (listed.includes("")) throw new Error(`Separate the devices' names with commas alone: ${example}.`);
   const devices = severalDevices(listed);

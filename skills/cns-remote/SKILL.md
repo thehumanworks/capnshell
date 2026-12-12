@@ -77,6 +77,11 @@ cns queue j5c81e07                                              # one line per d
 cns queue cancel j5c81e07                                       # cancels those that have not ended
 ```
 
+To hand another coding agent a prompt on a device, read-only, queue it the same way:
+`cns agent claude studio --cwd /srv/app -- 'Summarise the failing tests.'` (or `codex`, `pi`)
+prints an ID, and `cns queue ID --json` has its answer as `stdout` once `status` is `exit 0`.
+`--key NAME` makes asking twice queue it once. `cns queue --json` lists every queued command.
+
 - The daemon here (`cns up`) runs it once its link to the device has been up 20 seconds (a
   minute through the relay), as `cns run` would, with the device's grants as they are then; one at a
   time per device. A device that is only busy is asked again 15 seconds later. The ID is on stdout.

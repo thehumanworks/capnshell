@@ -436,6 +436,48 @@ test("a job queues one command for each device under one job ID, and each runs a
   assert.equal(daemon.ran.length, 2);
 });
 
+test("a key queues its command once: the same request again returns the first, another request under it is refused", async (t) => {
+  const { daemon, start } = setup(t);
+  const studio = daemon.device("studio");
+  const nas = daemon.device("nas");
+  const queue = start();
+  const request = { publicKey: studio, command: "make test", cwd: "/srv/app", timeoutMs: 5000, key: "review:42" };
+  const first = queue.add(request);
+  assert.equal(first.existing, undefined);
+  assert.equal(JSON.parse(queueFiles.read(first.id)!).key, "review:42");
+  // Asked again, as after a lost answer, also with another --at: nothing new, and the first one's ID.
+  assert.deepEqual(queue.add({ ...request, at: Date.now() + 60_000 }), { ...first, existing: true });
+  assert.equal(queue.list().length, 1);
+  // Anything else under the key is another command: refused, with the one that holds it.
+  for (const other of [{ ...request, command: "make clean" }, { ...request, cwd: "/tmp" }, { ...request, timeoutMs: 1 }, { ...request, publicKey: nas }]) {
+    assert.throws(() => queue.add(other), new RegExp(`^Error: The key review:42 names another queued command, ${first.id}, so nothing was queued\\. cns queue ${first.id} shows it; give this one a key of its own\\.$`));
+  }
+  assert.throws(() => queue.addJob({ publicKeys: [studio], command: "make test", cwd: "/srv/app", timeoutMs: 5000, key: "review:42" }), /names another queued command/);
+  assert.throws(() => queue.add({ ...request, key: "no spaces" }), /A key is 1-128 letters/);
+  assert.equal(queue.list().length, 1);
+
+  // It holds after the command ran, and after a restart: a finished run is not run again.
+  daemon.linked.add(studio);
+  queue.linked(studio);
+  await eventually(() => stateOf(queue, first.id) === "exited", "it runs");
+  queue.stop();
+  const restarted = start();
+  assert.deepEqual(restarted.add(request), { ...first, online: true, existing: true });
+  assert.equal(daemon.ran.length, 1);
+  // Without a key, the same command queues again, as before keys.
+  const { key: _key, ...plain } = request;
+  assert.notEqual(restarted.add(plain).id, first.id);
+
+  // A job under a key: the same devices in any order are the same job; other devices are not.
+  const job = restarted.addJob({ publicKeys: [studio, nas], command: "uptime", key: "fleet-1" });
+  const again = restarted.addJob({ publicKeys: [nas, studio], command: "uptime", key: "fleet-1" });
+  assert.equal(again.job, job.job);
+  assert.equal(again.existing, true);
+  assert.deepEqual(again.queued.map((entry) => entry.id).sort(), job.queued.map((entry) => entry.id).sort());
+  assert.throws(() => restarted.addJob({ publicKeys: [studio], command: "uptime", key: "fleet-1" }), new RegExp(`names another queued command, ${job.job},`));
+  assert.throws(() => restarted.add({ publicKey: studio, command: "uptime", key: "fleet-1" }), /names another queued command/);
+});
+
 test("a job is all or nothing: a device not paired here, one named twice, or no room for every command queues none", (t) => {
   const { daemon, start } = setup(t);
   const studio = daemon.device("studio");

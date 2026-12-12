@@ -34,6 +34,8 @@ const idSchema = z.string().regex(/^[0-9a-f]{8}$/);
 const jobSchema = z.string().regex(/^j[0-9a-f]{7}$/);
 /** Whether `id` is shaped as a job's ID rather than a command's. */
 export const isJobId = (id: string) => jobSchema.safeParse(id).success;
+/** A caller's own name for what it queues, so that queuing it again queues nothing new (cns agent --key). */
+const keySchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/, "A key is 1-128 letters, digits and . _ : -, and starts with a letter or digit.");
 const states = ["waiting", "running", "exited", "failed", "interrupted", "cancelled"] as const;
 const queuedSchema = z.object({
   id: idSchema,
@@ -49,6 +51,8 @@ const queuedSchema = z.object({
   /** Not before this time, in milliseconds since the epoch. */
   at: z.number().optional(),
   queuedAt: z.number(),
+  /** The key it was queued under, if any: no other command is queued under it while this one is kept. */
+  key: keySchema.optional(),
   state: z.enum(states),
   startedAt: z.number().optional(),
   endedAt: z.number().optional(),
@@ -69,6 +73,7 @@ const requestSchema = z.strictObject({
   cwd: z.string().min(1).optional(),
   timeoutMs: z.int().min(0).max(MAX_TIMEOUT_MS).optional(),
   at: z.int().positive().optional(),
+  key: keySchema.optional(),
 });
 export type QueueRequest = z.infer<typeof requestSchema>;
 
@@ -208,22 +213,42 @@ export class CommandQueue {
   }
 
   /** Queue a command; it runs at once when the device is online and its time has come. */
-  add(request: unknown): { id: string; device: string; online: boolean } {
+  add(request: unknown): { id: string; device: string; online: boolean; existing?: true } {
     const { publicKey, ...fields } = requestSchema.parse(request);
-    const [entry] = this.#queue([publicKey], fields);
-    return { id: entry!.id, device: entry!.device, online: this.#online(publicKey) };
+    const held = this.#held([publicKey], fields, false);
+    const [entry] = held ?? this.#queue([publicKey], fields);
+    return { id: entry!.id, device: entry!.device, online: this.#online(publicKey), ...held ? { existing: true } : {} };
   }
 
   /**
    * Queue one command for each of several devices, as one job: all of them, or, when a device is
    * not paired here or the queue has no room for every one, none.
    */
-  addJob(request: unknown): { job: string; queued: Array<{ id: string; device: string; online: boolean }> } {
+  addJob(request: unknown): { job: string; queued: Array<{ id: string; device: string; online: boolean }>; existing?: true } {
     const { publicKeys, ...fields } = jobRequestSchema.parse(request);
+    const queued = (entries: QueuedCommand[]) => entries.map((entry) => ({ id: entry.id, device: entry.device, online: this.#online(entry.publicKey) }));
+    const held = this.#held(publicKeys, fields, true);
+    if (held) return { job: held[0]!.job!, queued: queued(held), existing: true };
     let job: string;
     do job = `j${randomBytes(4).toString("hex").slice(1)}`; while ([...this.#entries.values()].some((entry) => entry.job === job));
-    const entries = this.#queue(publicKeys, fields, job);
-    return { job, queued: entries.map((entry) => ({ id: entry.id, device: entry.device, online: this.#online(entry.publicKey) })) };
+    return { job, queued: queued(this.#queue(publicKeys, fields, job)) };
+  }
+
+  /**
+   * The commands kept under the request's key, waiting, running or finished, when it is the same
+   * request: the same command, folder and timeout for the same devices, alone or as a job. They
+   * are returned and nothing is queued, so a caller that asks twice, as after a lost answer, runs
+   * its command once. The first request's --at stands. Another request under the key is refused.
+   * A finished command is forgotten after KEEP_FINISHED_MS, and its key with it.
+   */
+  #held(publicKeys: string[], { key, command, cwd, timeoutMs }: Omit<QueueRequest, "publicKey">, asJob: boolean): QueuedCommand[] | undefined {
+    if (key === undefined) return undefined;
+    const held = [...this.#entries.values()].filter((entry) => entry.key === key).sort((a, b) => a.device.localeCompare(b.device));
+    if (!held.length) return undefined;
+    const same = held.length === publicKeys.length && new Set(publicKeys).size === publicKeys.length
+      && held.every((entry) => publicKeys.includes(entry.publicKey) && entry.command === command && entry.cwd === cwd && entry.timeoutMs === timeoutMs && (entry.job !== undefined) === asJob);
+    if (!same) throw new Error(`The key ${key} names another queued command, ${held[0]!.job ?? held[0]!.id}, so nothing was queued. cns queue ${held[0]!.job ?? held[0]!.id} shows it; give this one a key of its own.`);
+    return held;
   }
 
   /** Save an entry for each device, or none: when a file cannot be written, those written before it are removed. */
@@ -239,7 +264,7 @@ export class CommandQueue {
         ? `${waiting} commands are queued already and at most ${MAX_QUEUED} wait at once, so there is no room for one on each of these ${publicKeys.length} devices, and nothing was queued. cns queue lists them; cns queue cancel ID cancels one.`
         : `${MAX_QUEUED} commands are queued already. cns queue lists them; cns queue cancel ID cancels one.`);
     }
-    const { command, cwd, timeoutMs, at } = fields;
+    const { command, cwd, timeoutMs, at, key } = fields;
     const queuedAt = Date.now();
     const entries: QueuedCommand[] = [];
     try {
@@ -248,7 +273,7 @@ export class CommandQueue {
         do id = randomBytes(4).toString("hex"); while (this.#entries.has(id) || queueFiles.exists(id));
         const entry: QueuedCommand = {
           id, ...job === undefined ? {} : { job }, device: devices[index]!, publicKey, command, ...cwd === undefined ? {} : { cwd },
-          ...timeoutMs === undefined ? {} : { timeoutMs }, ...at === undefined ? {} : { at }, queuedAt, state: "waiting",
+          ...timeoutMs === undefined ? {} : { timeoutMs }, ...at === undefined ? {} : { at }, queuedAt, ...key === undefined ? {} : { key }, state: "waiting",
         };
         queueFiles.create(id, JSON.stringify(entry) + "\n");
         entries.push(entry);
