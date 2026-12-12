@@ -100,7 +100,9 @@ test("cns --usage-spec prints every command and option as a usage spec", async (
   assert.match(kdl, /\nflag "-f --token-file" help="[^"]+" global=#true \{\n    arg "<path>"\n\}\ncmd "run" /);
   const afterDelimiter = [...kdl.matchAll(/^( *)arg "\[command\]…" required=#false var=#true double_dash="required"$/gm)].map((match) => match[1]!.length);
   assert.deepEqual(afterDelimiter, [4, 4, 8, 8], "cns run, cns shell, cns secret run and cns task add");
-  assert.equal(kdl.match(/double_dash/g)?.length, 4);
+  // And cns agent's prompt.
+  assert.match(kdl, /^    arg "\[prompt\]…" required=#false var=#true double_dash="required"$/m);
+  assert.equal(kdl.match(/double_dash/g)?.length, 5);
   assert.match(kdl, /flag "-A --auto" help="[^"]+" \{\n\s+arg "<mode>" \{\n\s+choices "on" "off" "status"/);
   let printed = "";
   await runCli(["--usage-spec"], { out: (text) => { printed += text; }, err: () => {} });

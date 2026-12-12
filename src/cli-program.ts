@@ -2,6 +2,7 @@ import { actionFlag, choice, choiceOperand, Command, commandLine, describe, hand
 import { deviceAndRest, oneDevice } from "./options.js";
 import { daemonCommand, deviceFlag, mcpCommand, missingValue, noWakeFlag, peerCommands, stateFlag, type Act } from "./peer-commands.js";
 import { taskCommand } from "./task-command.js";
+import { agentCommand } from "./agent-command.js";
 import { CNS_VERSION } from "./version.js";
 
 /** -f, --token-file: read before or after any command's name. cns up and cns daemon start also list it as their own. */
@@ -774,8 +775,8 @@ export function createCli(): AnyCommand {
       "Or as it is written there, until Ctrl-C: cns run studio -- cns audit --follow",
     ].join("\n")));
 
-  const queued = { id: optionalOperand("id", "A queued command's ID, or a job's, as cns run printed it"), options: { state: stateFlag() } };
-  const queueList = act<{ id: string | undefined; options: { state: string | undefined } }>(async ({ id, options }) => {
+  const queued = { id: optionalOperand("id", "A queued command's ID, or a job's, as cns run printed it"), options: { json: toggle("json", "j", "Print them as JSON; with a command's ID, that one with its output"), state: stateFlag() } };
+  const queueList = act<{ id: string | undefined; options: { state: string | undefined; json: boolean | undefined } }>(async ({ id, options }) => {
     const { queueList } = await import("./commands/queue-cli.js"); await queueList(id, options);
   });
   // cns queue and cns queue ID are cns queue list and cns queue list ID.
@@ -793,6 +794,11 @@ export function createCli(): AnyCommand {
       "cns run with several devices, or --all, queues the command once for each device as one job, with",
       "an ID of its own: j and 7 more characters, which no command's ID is. The JOB column then says which",
       "commands are in a job, and cns queue JOB prints one line per device with how each ended.",
+      "--json prints the commands as kept, as [{ id, job?, key?, device, publicKey, command, cwd?,",
+      "timeoutMs?, at?, queuedAt, state, status, startedAt?, endedAt?, exitCode?, timedOut?, note? }]:",
+      "status is the STATUS column, and times are milliseconds since the epoch. With a command's ID it",
+      "prints that one object, with stdout, stderr, and stdoutCut and stderrCut, true when only the",
+      "stream's last 64 KiB were kept.",
     ].join("\n"))),
       Command.make("cancel", { id: operand("id", "The queued command's ID, or a job's, as cns run printed it"), options: { state: stateFlag() } },
         act(async ({ id, options }) => { const { queueCancel } = await import("./commands/queue-cli.js"); await queueCancel(id, options); })).pipe(
@@ -1071,6 +1077,7 @@ export function createCli(): AnyCommand {
       start("up", "Run this device as a paired peer: start its daemon, or report the running one (also cns daemon start)"),
       pair, serve, devices, audit, queue, status, doctor, upgrade, wake, forward, proxy, mount, identity, ui, attach,
       taskCommand(act),
+      agentCommand(act),
       stop("stop", `Stop the local daemon and its peer connections${keeps} (also cns daemon stop)`),
       completion, helpCommand(["cns"]),
     ]),

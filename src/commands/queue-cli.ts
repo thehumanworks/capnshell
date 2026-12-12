@@ -20,6 +20,10 @@ const BEFORE_JOBS = "before cns run queued one command for several devices";
 async function ask<T>(call: () => Promise<T>): Promise<T> {
   try { return await call(); }
   catch (error) {
+    // A daemon from before keys refuses a request that has one, and queues nothing.
+    if (/Unrecognized key/.test(errorMessage(error)) && /\bkey\b/.test(errorMessage(error))) {
+      throw new Error("This device's daemon runs a cns from before cns agent --key, so nothing was queued. Restart it on this cns with cns daemon restart, then run this again.", { cause: error });
+    }
     const missing = /'(queue\w*)' is not a function/.exec(errorMessage(error))?.[1];
     if (missing === undefined) throw error;
     // Jobs came later than the queue: a daemon may have the one and not the other.
@@ -29,7 +33,7 @@ async function ask<T>(call: () => Promise<T>): Promise<T> {
 }
 
 /** Input that cns run would forward to the command: a pipe, a file or a socket, not a terminal or /dev/null. */
-function pipedInput(config: PeerConfig): boolean {
+function pipedInput(config: Pick<PeerConfig, "stdin">): boolean {
   if (config.stdin === false || process.stdin.isTTY) return false;
   try {
     const stat = fstatSync(0);
@@ -40,13 +44,17 @@ function pipedInput(config: PeerConfig): boolean {
 const when = (time: number) => `${localDay(new Date(time))} ${localTime(new Date(time))}`;
 
 /** `cns run --when-online` or `--at`: hand the command to this device's daemon and print its ID. */
-export async function queueRun(config: PeerConfig): Promise<number> {
+export async function queueRun(config: Pick<PeerConfig, "expect" | "command" | "cwd" | "timeoutMs" | "stdin" | "fleet"> & { queue?: { at?: number; key?: string } }): Promise<number> {
   if (pipedInput(config)) throw new Error("A queued command runs later, without input, and cns keeps nothing piped to it. Pass -n to queue it without input, or run it now without --when-online and --at.");
   const at = config.queue?.at;
+  const key = config.queue?.key;
   const fields = {
     command: config.command!,
     ...config.cwd === undefined ? {} : { cwd: config.cwd }, ...config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }, ...at === undefined ? {} : { at },
+    ...key === undefined ? {} : { key },
   };
+  // The same key again: the daemon queued nothing new, and the ID printed is the first one's.
+  const again = (id: string) => `cns: the key ${key} was queued before, as ${id}, so nothing new was queued. cns queue ${id} shows how it went; to run it again, give another key.`;
   const runs = (device: string, online: boolean) => at !== undefined ? `runs on ${device} at ${when(at)}, or once it is online after that`
     : online ? `runs on ${device} now, over this device's link to it` : `runs on ${device} once it is online`;
   if (config.fleet && config.fleet.length > MAX_QUEUED) {
@@ -57,12 +65,13 @@ export async function queueRun(config: PeerConfig): Promise<number> {
     if (config.fleet) {
       // Several devices: one command for each, as one job, which the daemon queues all or none of.
       const request: QueueJobRequest = { publicKeys: config.fleet.map((device) => device.publicKey), ...fields };
-      const { job, queued } = await ask(() => control.remote.queueAddJob(request)).catch((error: unknown) => {
+      const { job, queued, existing } = await ask(() => control.remote.queueAddJob(request)).catch((error: unknown) => {
         // The daemon may have queued some or all of it before the connection was lost.
         if (!/^(Peer closed WebSocket|WebSocket connection failed)/.test(errorMessage(error))) throw error;
         throw new Error(`The connection to this device's daemon was lost while it queued the job (${errorMessage(error)}). Run cns queue to see what was queued before running the command again.`, { cause: error });
       });
       process.stdout.write(`${job}\n`);
+      if (existing) { console.error(again(job)); return 0; }
       console.error([
         `cns: queued job ${job}, one command for ${queued.length === 1 ? "its one device" : `each of ${queued.length} devices`}:`,
         ...queued.map(({ id, device, online }) => `cns:   ${id} ${runs(strictlyPrintable(device), online)}.`),
@@ -71,8 +80,9 @@ export async function queueRun(config: PeerConfig): Promise<number> {
       return 0;
     }
     const request: QueueRequest = { publicKey: config.expect.publicKey, ...fields };
-    const { id, device, online } = await ask(() => control.remote.queueAdd(request));
+    const { id, device, online, existing } = await ask(() => control.remote.queueAdd(request));
     process.stdout.write(`${id}\n`);
+    if (existing) { console.error(again(id)); return 0; }
     console.error(`cns: queued ${id}: it ${runs(device, online)}. cns queue ${id} shows how it went; cns queue cancel ${id} cancels it.`);
     return 0;
   } finally { control.close(); }
@@ -92,7 +102,7 @@ function timing(entry: QueuedCommand): string {
 }
 
 /** `cns queue [ID]`: every queued command, one line each; with an ID, that one with its output. */
-export async function queueList(id: string | undefined, options: { state?: string }): Promise<void> {
+export async function queueList(id: string | undefined, options: { state?: string; json?: boolean }): Promise<void> {
   const control = await daemon(options.state);
   let entries: QueuedCommand[];
   try {
@@ -104,6 +114,11 @@ export async function queueList(id: string | undefined, options: { state?: strin
       throw error;
     });
   } finally { control.close(); }
+  if (options.json) {
+    const listed = entries.map(asJson);
+    console.log(JSON.stringify(id !== undefined && !isJobId(id) ? listed[0] : listed, null, 2));
+    return;
+  }
   if (id !== undefined && isJobId(id)) { console.log(jobTable(id, entries)); return; }
   if (id !== undefined) { process.stdout.write(details(entries[0]!)); return; }
   if (!entries.length) { console.error("Nothing is queued. cns run DEVICE --when-online -- COMMAND queues a command for a device that is offline."); return; }
@@ -112,6 +127,20 @@ export async function queueList(id: string | undefined, options: { state?: strin
   const table = [["ID", ...jobs ? ["JOB"] : [], "STATUS", "DEVICE", "WHEN", "COMMAND"],
     ...entries.map((entry) => [entry.id, ...jobs ? [entry.job ?? "-"] : [], outcome(entry), strictlyPrintable(entry.device), timing(entry), shown(entry.command)])];
   console.log(columns(table, paint(process.stdout)));
+}
+
+/** Whether only the end of a stream was kept, as its length says. */
+const cut = (text: string) => Buffer.byteLength(text) > MAX_OUTPUT_BYTES - 4;
+
+/**
+ * A queued command for --json: its fields as kept, with `status` as the STATUS column words it. For
+ * one command, its output too, and stdoutCut and stderrCut, true when only a stream's end was kept.
+ */
+export function asJson(entry: QueuedCommand): Record<string, unknown> {
+  return {
+    ...entry, status: outcome(entry),
+    ...entry.stdout === undefined ? {} : { stdoutCut: cut(entry.stdout) }, ...entry.stderr === undefined ? {} : { stderrCut: cut(entry.stderr) },
+  };
 }
 
 /** A job: its command, then one line per device with how its command ended. */
@@ -137,8 +166,8 @@ export function details(entry: QueuedCommand): string {
     const text = entry[stream];
     if (text === undefined) continue;
     // Only so much is kept: a stream that reached it says so.
-    const cut = Buffer.byteLength(text) > MAX_OUTPUT_BYTES - 4 ? ` (only its last ${MAX_OUTPUT_BYTES / 1024} KiB are kept)` : "";
-    lines.push(`--- ${stream}${cut}${text ? "" : ": none"}`);
+    const kept = cut(text) ? ` (only its last ${MAX_OUTPUT_BYTES / 1024} KiB are kept)` : "";
+    lines.push(`--- ${stream}${kept}${text ? "" : ": none"}`);
     if (text) lines.push(text.replace(/\n$/, ""));
   }
   return lines.join("\n") + "\n";

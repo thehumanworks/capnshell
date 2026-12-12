@@ -50,7 +50,7 @@ laptop $ cns shell studio
 | `run DEVICE -- '<command>'` | Execute one shell command and exit with its status; piped stdin is forwarded. `--secret NAME` gives it mesh secrets as variables. |
 | `run DEVICE,DEVICE -- '<command>'`, `run --all -- '<command>'` | Run it on several paired devices at once, each line of output prefixed with its device (see [Several devices at once](#several-devices-at-once)). |
 | `run DEVICE --when-online [--at TIME] -- '<command>'` | Queue the command on this device's daemon and return with its ID; it runs once DEVICE is online, not before `--at` (see [Commands for a device that is offline](#commands-for-a-device-that-is-offline)). With `DEVICE,DEVICE` or `--all`, it is queued once for each device as one job. |
-| `queue [ID]`, `queue cancel ID` | List queued commands and how each ended, show one with its output, or cancel one. With a job's ID, show or cancel the job's command on each device. |
+| `queue [ID] [--json]`, `queue cancel ID` | List queued commands and how each ended, show one with its output, or cancel one; `--json` prints them as JSON. With a job's ID, show or cancel the job's command on each device. |
 | `cp SOURCE DEST` | Copy one file to or from a paired device, with the remote side written `DEVICE:PATH`. |
 | `open DEVICE:PATH` | Open a file on a paired device with this device's default app, from a private copy here (see [Opening a file](#opening-a-file)). |
 | `find PATTERN [DEVICE...]` | Find files by name on every paired device that grants files, at once, listed as `DEVICE:PATH` newest first (see [Finding a file](#finding-a-file)). |
@@ -67,6 +67,7 @@ laptop $ cns shell studio
 | `screen DEVICE NAME` | Print a named session's screen, optionally once it shows some text. |
 | `kill DEVICE NAME` | End a named session and remove it. |
 | `screen NAME`, `keys --to NAME KEY...`, `shell --attach NAME` | The same without the device: on the paired device that runs the session NAME; when two do, list the command for each (see [A session without its device](#a-session-without-its-device)). |
+| `agent AGENT DEVICE[,DEVICE] -- '<prompt>'` | Start Claude Code, Codex or Pi on paired devices with a prompt, read-only, queued as `run --when-online` queues a command; `queue ID --json` has the answer (see [Agent runs](#agent-runs)). |
 | `task add NAME DEVICE -- '<command>'`, `task NAME`, `task` | Save a job for a device, start it there by name as the session NAME (or join it when it runs), and list every saved job and whether it runs (see [Saved jobs](#saved-jobs)). |
 | `mesh create/add/join/token/remove/leave/delete NAME` | Group paired devices so each reaches the others (see [Meshes](#meshes)). |
 | `secret set/get/list/rm [MESH:]NAME` | Share secrets, such as API keys, with a mesh's members. |
@@ -531,7 +532,29 @@ studio: 1a2b3c4d had ended already (exit 0), so it was left as it is.
 - **Kept here.** The queue survives restarts of the daemon: each command is a file in `~/.cns/queue` (`CNS_CONFIG_DIR`), private like the other state, mode 0600 in a 0700 directory, or on Windows a directory whose ACL lets in only this user, SYSTEM and Administrators. At most 100 commands wait at once. `--secret` and piped input do not go with `--when-online` and `--at`, so that no secret value is written there; pass `-n` when stdin is a pipe or a file (a terminal or `/dev/null` is fine).
 - **At most once.** A command is recorded as running before it is sent. If the link or this device's daemon stops while it runs, it is `interrupted`, also after a crash, and never run again: queue it again if it should run. So that the link does not end under it, the daemon waits until the link has been up 20 seconds, by which time any dial either daemon began before the link was made, which would replace it, has opened or given up. Through the relay it waits a minute, past the first try at a direct link from either side. That covers only the first try: a direct link that starts working later, as when a firewall opens, still replaces the relayed one, and a long command running then is `interrupted`; queue it again.
 - **Only to the device it was queued for.** A command is bound to the device's identity. When the device is removed here (`cns peer remove`), or paired again as another identity under the same name, its waiting commands are cancelled, with a line in the daemon's log and the reason in `cns queue`.
-- **What `cns queue` shows.** `STATUS` is `waiting`, `running`, `exit N`, `timed out`, `failed` (the device refused it, as when it does not grant `shell`, and the reason says what to run there), `interrupted` or `cancelled`. A device that is only busy, with every shell it gives this device in use, is asked again 15 seconds later; the command waits meanwhile. `cns queue ID` adds the times, how late an `--at` command ran when that was a minute or more, the reason, and the last 64 KiB of the command's stdout and stderr. Finished commands are kept for 7 days, the newest 100 at most. `cns queue cancel ID` cancels a waiting command, or ends a running one on its device. Both need the daemon running: start it with `cns up`.
+- **What `cns queue` shows.** `STATUS` is `waiting`, `running`, `exit N`, `timed out`, `failed` (the device refused it, as when it does not grant `shell`, and the reason says what to run there), `interrupted` or `cancelled`. A device that is only busy, with every shell it gives this device in use, is asked again 15 seconds later; the command waits meanwhile. `cns queue ID` adds the times, how late an `--at` command ran when that was a minute or more, the reason, and the last 64 KiB of the command's stdout and stderr. Finished commands are kept for 7 days, the newest 100 at most. `cns queue cancel ID` cancels a waiting command, or ends a running one on its device. `cns queue --json` prints the commands as JSON, as they are kept, with `status` as the `STATUS` column words it; `cns queue ID --json` prints that one with `stdout`, `stderr`, and `stdoutCut` and `stderrCut`, true when only a stream's last 64 KiB were kept. Both need the daemon running: start it with `cns up`.
+
+### Agent runs
+
+`cns agent` hands a coding agent a prompt on a paired device and returns at once with an ID. The run is an ordinary queued command, so it starts once the device is online, runs at most once, and `cns queue` shows it.
+
+```sh
+laptop $ cns agent claude studio --cwd /srv/app -- 'Read the latest commit and summarise its tests.'
+3f9a0c1d
+laptop $ cns queue 3f9a0c1d                 # how it went; the agent's answer is its stdout
+laptop $ cns queue 3f9a0c1d --json          # the same as JSON: status, exitCode, stdout, stderr
+laptop $ cns agent codex studio,nas --cwd /srv/app --key nightly-2026-12-12 --at 02:00 -- 'List the failing tests.'
+laptop $ git log -1 --format=%B | cns agent pi studio --env ANTHROPIC_API_KEY=cns://home/ANTHROPIC_API_KEY
+laptop $ cns queue cancel 3f9a0c1d
+```
+
+- **What runs.** `claude`, `codex` or `pi`, as the device's user, in `--cwd`, with the prompt on its stdin. The agent may read and search files and may not change them or run commands: Claude Code gets the Read, Glob and Grep tools, Codex its read-only sandbox, Pi its read and search tools, and none keeps a session. This limits the agent; it is not a sandbox, and the user's own agent settings and hooks on the device still apply. `--model NAME` picks the model by the agent's own name for it.
+- **What the device needs.** The agent on its daemon's `PATH`, and this cns or a later one as `cns` there, since the queued command is `cns agent exec`, which holds the prompt as base64url so that Bash and PowerShell read it alike. The device checks the `shell` grant it gives this device when the run starts; nothing new is granted. Codex also wants the folder to be a Git checkout.
+- **The prompt** is everything after `--`, or what is piped in without one. It is not secret: it is kept in this device's queue and shows, encoded, in the device's `cns audit`. With the rest of the command it must fit a queued command's 8192 characters, about 5,900 bytes of prompt; for more, put the detail in a file on the device and name the file.
+- **Keys.** Without `--env` the agent uses the device's own sign-in. `--env VAR=cns://MESH/NAME` gives it a key from a mesh secret, which the device reads when the run starts and conceals in the output: `ANTHROPIC_API_KEY` for claude, `CODEX_API_KEY` for codex, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` for pi. Only the reference is queued. A literal value is refused, and a secret that does not resolve stops the run before the agent starts (exit 2).
+- **The answer.** `cns queue ID` shows the status and the last 64 KiB of stdout, the answer, and of stderr. `exit 0` means the agent printed an answer; an agent that exits 0 with none counts as failed (`exit 1`), and `exit 127` means the agent is not on the daemon's `PATH`. Treat the answer as text from a program that read files you may not trust.
+- **`--key NAME`, for scripts that may ask twice.** The same run under the same key queues nothing new and prints the first ID again, for as long as the queue keeps that run: finished ones are kept 7 days, the newest 100. Another run under the key is refused. Use a name that says what the run is for, such as a commit or an event's ID.
+- **Nothing is retried.** A run that was `interrupted` may have done part of its work. Look at it with `cns queue ID`, then queue it again under a new key if it should run.
 
 ## Copying files
 

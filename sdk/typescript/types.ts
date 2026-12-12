@@ -3,6 +3,7 @@
 export const ABOUT = "Shells, terminals and files on your paired devices, on Linux, macOS and Windows";
 
 export type AutoChoice = "on" | "off" | "status";
+export type AgentChoice = "claude" | "codex" | "pi";
 export type ShellChoice = "bash" | "zsh" | "fish" | "pwsh";
 
 /** Global flags available on all subcommands. */
@@ -819,6 +820,8 @@ export interface QueueArgs {
 }
 
 export interface QueueFlags extends GlobalFlags {
+  /** Print them as JSON; with a command's ID, that one with its output */
+  json?: boolean;
   /** Local daemon state file */
   state?: string;
 }
@@ -829,6 +832,8 @@ export interface QueueListArgs {
 }
 
 export interface QueueListFlags extends GlobalFlags {
+  /** Print them as JSON; with a command's ID, that one with its output */
+  json?: boolean;
   /** Local daemon state file */
   state?: string;
 }
@@ -1024,6 +1029,45 @@ export interface TaskListFlags extends GlobalFlags {
   json?: boolean;
   /** The local daemon's state file; the jobs are kept beside it */
   state?: string;
+}
+
+export interface AgentArgs {
+  /** The agent to start: claude, codex or pi */
+  agent: AgentChoice;
+  /** The paired device, or several: DEVICE,DEVICE */
+  devices?: string;
+  prompt?: string[];
+}
+
+export interface AgentFlags extends GlobalFlags {
+  /** Absolute folder on the device the agent works in (default: the home there) */
+  cwd?: string;
+  /** The model the agent uses, by the agent's own name for it (default: the agent's) */
+  model?: string;
+  /** Give the agent's key from a mesh secret the device reads; given again for more */
+  env?: string[];
+  /** A name for this run: queuing the same run under it again queues nothing new */
+  key?: string;
+  /** Start at this local time, HH:MM or YYYY-MM-DDTHH:MM, or once the device is online after that */
+  at?: string;
+  /** End the run after this long, 0-2147483647 ms (default: 900000; 0 disables it) */
+  timeout?: string;
+  /** Every paired device, in place of DEVICE */
+  all?: boolean;
+}
+
+export interface AgentExecArgs {
+  /** The agent to start: claude, codex or pi */
+  agent: AgentChoice;
+}
+
+export interface AgentExecFlags extends GlobalFlags {
+  /** The model the agent uses, by the agent's own name for it (default: the agent's) */
+  model?: string;
+  /** Give the agent's key from a mesh secret the device reads; given again for more */
+  env?: string[];
+  /** The prompt, as cns agent encodes it */
+  promptB64?: string;
 }
 
 export interface StopFlags extends GlobalFlags {

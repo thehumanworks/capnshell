@@ -744,12 +744,14 @@ cmd "audit" help="Show what paired devices did on this device: the commands, ter
 }
 cmd "queue" help="List the commands cns run --when-online and --at queued on this device's daemon, and how each ended; or cancel one" {
     long_help "List the commands cns run --when-online and --at queued on this device's daemon, and how each ended; or cancel one\n\ncns queue lists them, cns queue ID shows one with its output, and cns queue JOB shows a job's commands, one line per device, as cns queue list does (see its --help)."
+    flag "-j --json" help="Print them as JSON; with a command's ID, that one with its output"
     flag "-S --state" help="Local daemon state file" {
         arg "<path>"
     }
     arg "[id]" help="A queued command's ID, or a job's, as cns run printed it" required=#false
     cmd "list" help="List queued commands, waiting and finished; with an ID, show that one with its output, or with a job's ID, how it ended on each device" {
-        long_help "List queued commands, waiting and finished; with an ID, show that one with its output, or with a job's ID, how it ended on each device\n\nThis device's daemon (cns up) keeps the commands that cns run --when-online and --at queue, in\n~/.cns/queue, and runs each once its link to the device is up and its time has come, one at a\ntime per device, as the device's grants are then. STATUS is waiting, running, exit N, timed out,\nfailed (the device refused it), interrupted (the link or this daemon stopped while it ran; it is\nnever run twice) or cancelled (also when the device was removed, or paired again as another\ndevice). The last 64 KiB of each stream is kept. At most 100 wait at once; finished ones are\nkept for 7 days, at most 100. cns queue ID shows that one too.\ncns run with several devices, or --all, queues the command once for each device as one job, with\nan ID of its own: j and 7 more characters, which no command's ID is. The JOB column then says which\ncommands are in a job, and cns queue JOB prints one line per device with how each ended."
+        long_help "List queued commands, waiting and finished; with an ID, show that one with its output, or with a job's ID, how it ended on each device\n\nThis device's daemon (cns up) keeps the commands that cns run --when-online and --at queue, in\n~/.cns/queue, and runs each once its link to the device is up and its time has come, one at a\ntime per device, as the device's grants are then. STATUS is waiting, running, exit N, timed out,\nfailed (the device refused it), interrupted (the link or this daemon stopped while it ran; it is\nnever run twice) or cancelled (also when the device was removed, or paired again as another\ndevice). The last 64 KiB of each stream is kept. At most 100 wait at once; finished ones are\nkept for 7 days, at most 100. cns queue ID shows that one too.\ncns run with several devices, or --all, queues the command once for each device as one job, with\nan ID of its own: j and 7 more characters, which no command's ID is. The JOB column then says which\ncommands are in a job, and cns queue JOB prints one line per device with how each ended.\n--json prints the commands as kept, as [{ id, job?, key?, device, publicKey, command, cwd?,\ntimeoutMs?, at?, queuedAt, state, status, startedAt?, endedAt?, exitCode?, timedOut?, note? }]:\nstatus is the STATUS column, and times are milliseconds since the epoch. With a command's ID it\nprints that one object, with stdout, stderr, and stdoutCut and stderrCut, true when only the\nstream's last 64 KiB were kept."
+        flag "-j --json" help="Print them as JSON; with a command's ID, that one with its output"
         flag "-S --state" help="Local daemon state file" {
             arg "<path>"
         }
@@ -908,6 +910,51 @@ cmd "task" help="Start a saved job on its paired device by name, or list the sav
         flag "-j --json" help="Print the jobs as JSON"
         flag "-S --state" help="The local daemon's state file; the jobs are kept beside it" {
             arg "<path>"
+        }
+    }
+    cmd "help" help="display help for command" hide=#true {
+        arg "[command]…" required=#false var=#true
+    }
+}
+cmd "agent" help="Start a coding agent (claude, codex or pi) on paired devices with a prompt, queued as cns run --when-online queues a command" {
+    long_help "Start a coding agent (claude, codex or pi) on paired devices with a prompt, queued as cns run --when-online queues a command\n\nStarts Claude Code (claude), Codex (codex) or Pi (pi) on a paired device with a prompt, and returns\nat once with an ID, as cns run --when-online does: this device's daemon (cns up) keeps the run and\nstarts it once the device is online, and not before --at. With several devices, studio,nas or\n--all, each gets the same prompt, as one job.\n  cns agent claude studio --cwd /srv/app -- 'Read the latest commit and summarise its tests.'\n  cns queue ID            (how it went; the agent's answer is its stdout)\n  cns queue ID --json     (the same as JSON: status, exitCode, stdout, stderr)\n  cns queue cancel ID     (cancels it, or ends it on the device)\nThe prompt is everything after --, or what is piped in when there is no --. It is not secret: it\nis kept in this device's queue and shows in the device's cns audit.\nThe agent may read and search files in --cwd, and may not change them or run commands. It keeps\nno session, gets the prompt on stdin, and its answer is what it prints. It runs as the device's\nuser, with that user's own agent settings and sign-in, under the shell grant the device gives this\none. The device needs the agent on its daemon's PATH, and this cns or a later one as cns there: the\nqueued command is cns agent exec, which every shell reads the same way.\n--env VAR=cns://MESH/NAME gives the agent a key from a mesh secret, which the device reads when the\nrun starts and conceals in the output: ANTHROPIC_API_KEY for claude, CODEX_API_KEY for codex,\nANTHROPIC_API_KEY or OPENAI_API_KEY for pi. Only the reference is queued, never a value. Without\n--env the agent uses the device's own sign-in.\n--key NAME names the run, for scripts that may ask twice: the same run under the same key queues\nnothing new and prints the first ID again, for as long as the queue keeps that run (finished runs\nare kept 7 days, the newest 100). Another run under that key is refused. A run that was\ninterrupted is never started again by itself: look at what it did, then queue it under a new key.\n--timeout is 15 minutes unless given; the queue keeps the last 64 KiB of the answer."
+    flag "-w --cwd" help="Absolute folder on the device the agent works in (default: the home there)" {
+        arg "<path>"
+    }
+    flag "-m --model" help="The model the agent uses, by the agent's own name for it (default: the agent's)" {
+        arg "<name>"
+    }
+    flag "-E --env" help="Give the agent's key from a mesh secret the device reads; given again for more" var=#true {
+        arg "<VAR=cns://MESH/NAME>"
+    }
+    flag "-k --key" help="A name for this run: queuing the same run under it again queues nothing new" {
+        arg "<name>"
+    }
+    flag "-A --at" help="Start at this local time, HH:MM or YYYY-MM-DDTHH:MM, or once the device is online after that" {
+        arg "<time>"
+    }
+    flag "-t --timeout" help="End the run after this long, 0-2147483647 ms (default: 900000; 0 disables it)" {
+        arg "<ms>"
+    }
+    flag "-a --all" help="Every paired device, in place of DEVICE"
+    arg "<agent>" help="The agent to start: claude, codex or pi" {
+        choices "claude" "codex" "pi"
+    }
+    arg "[devices]" help="The paired device, or several: DEVICE,DEVICE" required=#false
+    arg "[prompt]…" required=#false var=#true double_dash="required"
+    cmd "exec" help="Start the agent on this device, as the command cns agent queues does" {
+        long_help "Start the agent on this device, as the command cns agent queues does\n\ncns agent queues this command for a device; it is not meant to be typed. It starts the agent\nwithout a shell, with the prompt on its stdin, reads each --env from this device's mesh secrets\nand conceals their values in what the agent prints. If a secret does not resolve, the agent is\nnot started and the status is 2. It exits with the agent's status, 127 when the agent is not\non PATH, and 1 when the agent exits 0 without printing an answer."
+        flag "-m --model" help="The model the agent uses, by the agent's own name for it (default: the agent's)" {
+            arg "<name>"
+        }
+        flag "-E --env" help="Give the agent's key from a mesh secret the device reads; given again for more" var=#true {
+            arg "<VAR=cns://MESH/NAME>"
+        }
+        flag "-p --prompt-b64" help="The prompt, as cns agent encodes it" {
+            arg "<base64url>"
+        }
+        arg "<agent>" help="The agent to start: claude, codex or pi" {
+            choices "claude" "codex" "pi"
         }
     }
     cmd "help" help="display help for command" hide=#true {
