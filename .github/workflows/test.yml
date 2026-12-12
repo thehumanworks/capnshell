@@ -97,6 +97,13 @@ jobs:
           bun-version-file: package.json
       # The version mise.toml names; scripts/verify-specs.ts refuses any other.
       - run: npm install --global @informalsystems/quint@0.33.0
+      # quint downloads its evaluator and its checker into ~/.quint through the GitHub API, without a
+      # token, and a runner whose address is over that API's limit fails the job before anything is
+      # checked. Kept between runs, they are downloaded only when the quint version changes.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.quint
+          key: quint-0.33.0-${{ runner.os }}-${{ runner.arch }}
       # The runner image carries this JDK; quint fetches the checker it runs on it.
       - name: Check the specs
         run: |
