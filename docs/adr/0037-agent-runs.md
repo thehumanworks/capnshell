@@ -62,12 +62,29 @@ its output.
 - **`cns queue --json`** prints the queue's entries as kept, with `status` as the table words it;
   for one command, its output with `stdoutCut` and `stderrCut`. This replaces parsing the table.
 
+## Amendment, 2026-12-15: `--write`
+
+Tomas decided that agents should also be able to edit files and run commands.
+
+- **Asked for per run, never the default.** `cns agent ... --write` puts `--write` in the queued
+  `cns agent exec` command, so `cns queue` and the device's audit log show which runs had it.
+  Without it every run is read-only, as before. There is no setting that makes it the default.
+- **What it turns on** is each agent's own means, and nothing else changes: Claude Code gets
+  `--tools Read,Glob,Grep,Edit,Write,Bash --allowedTools Edit,Write,Bash`, still in `dontAsk`
+  mode, so anything else that would ask is denied; Codex gets `--sandbox workspace-write` (not
+  `danger-full-access`); Pi gets `edit,write,bash` beside its read tools. MCP tools, extensions
+  and saved sessions stay off.
+- **No new grant.** The device already lets the controller run any command under `shell`, so a
+  writing agent reaches nothing the controller could not reach with `cns run`. A new grant would
+  add a prompt without adding a boundary. The limit is the agent's, not a sandbox of cns; Codex's
+  is the only one the operating system enforces.
+- **Interrupted runs** stay interrupted, and now may have left files half changed. Nothing is
+  retried; the person looks first.
+
 ## Left out
 
 - The adapter's `save-task` and `start-task`: `cns task add NAME DEVICE -- claude` already saves
   and starts an agent as a named session (ADR 0036).
-- Agents that may write files or run commands. That is a wider permission on the device and
-  needs its own decision.
 - `--key` on `cns run --when-online`. The daemon takes it; the flag can be added when wanted.
 
 ## Consequences

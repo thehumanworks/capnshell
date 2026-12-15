@@ -20,7 +20,11 @@ const AGENT_HELP = [
   "  cns queue cancel ID     (cancels it, or ends it on the device)",
   "The prompt is everything after --, or what is piped in when there is no --. It is not secret: it",
   "is kept in this device's queue and shows in the device's cns audit.",
-  "The agent may read and search files in --cwd, and may not change them or run commands. It keeps",
+  "The agent may read and search files in --cwd, and may not change them or run commands. --write",
+  "lets this one run also edit files and run commands there: claude gets its Edit, Write and Bash",
+  "tools, codex its workspace-write sandbox, pi its edit, write and bash tools. That is the agent's",
+  "own limit, not a sandbox of cns: a command the agent runs can reach what the device's user can.",
+  "A --write run that was interrupted may have left the folder half changed. The agent keeps",
   "no session, gets the prompt on stdin, and its answer is what it prints. It runs as the device's",
   "user, with that user's own agent settings and sign-in, under the shell grant the device gives this",
   "one. The device needs the agent on its daemon's PATH, and this cns or a later one as cns there: the",
@@ -41,6 +45,7 @@ export function agentCommand(act: Act = handler): AnyCommand {
   const agents = () => import("./commands/agent-cli.js");
   const agent = choiceOperand("agent", AGENTS, "The agent to start: claude, codex or pi");
   const model = text("model", "m", "name", "The model the agent uses, by the agent's own name for it (default: the agent's)");
+  const write = toggle("write", "W", "Let the agent edit files in its folder and run commands there, for this run (default: it may only read)");
   const env = list("env", "E", "VAR=cns://MESH/NAME", "Give the agent's key from a mesh secret the device reads; given again for more");
   const timeout = (value: string | undefined) => {
     if (value === undefined) return undefined;
@@ -51,7 +56,7 @@ export function agentCommand(act: Act = handler): AnyCommand {
     agent, devices: optionalOperand("devices", "The paired device, or several: DEVICE,DEVICE"), prompt: commandLine("prompt"),
     options: {
       cwd: text("cwd", "w", "path", "Absolute folder on the device the agent works in (default: the home there)"),
-      model, env,
+      model, env, write,
       key: text("key", "k", "name", "A name for this run: queuing the same run under it again queues nothing new"),
       at: text("at", "A", "time", "Start at this local time, HH:MM or YYYY-MM-DDTHH:MM, or once the device is online after that"),
       timeout: text("timeout", "t", "ms", `End the run after this long, 0-${MAX_TIMEOUT_MS} ms (default: 900000; 0 disables it)`),
@@ -63,7 +68,7 @@ export function agentCommand(act: Act = handler): AnyCommand {
     const devices = fleetOf(named, "cns agent claude studio,nas -- PROMPT", "start an agent on");
     const { agentQueue, promptFromStdin } = await agents();
     const prompt = invocation.rest === undefined ? await promptFromStdin() : words.join(" ");
-    process.exitCode = await agentQueue({ agent: name, prompt, ...options.model === undefined ? {} : { model: options.model }, ...options.env ? { env: options.env } : {} },
+    process.exitCode = await agentQueue({ agent: name, prompt, ...options.model === undefined ? {} : { model: options.model }, ...options.env ? { env: options.env } : {}, ...options.write ? { write: true } : {} },
       devices, options.all === true || named!.includes(","), {
         ...options.cwd === undefined ? {} : { cwd: options.cwd }, ...options.key === undefined ? {} : { key: options.key },
         ...options.at === undefined ? {} : { at: parseAt(options.at) }, ...options.timeout === undefined ? {} : { timeoutMs: timeout(options.timeout)! },
@@ -71,11 +76,11 @@ export function agentCommand(act: Act = handler): AnyCommand {
   })).pipe(
     describe("Start a coding agent (claude, codex or pi) on paired devices with a prompt, queued as cns run --when-online queues a command", AGENT_HELP, "<agent> <device>[,<device>...] [options] -- <prompt...>"),
     Command.withSubcommands([
-      Command.make("exec", { agent, options: { model, env, promptB64: text("prompt-b64", "p", "base64url", "The prompt, as cns agent encodes it") } },
+      Command.make("exec", { agent, options: { model, env, write, promptB64: text("prompt-b64", "p", "base64url", "The prompt, as cns agent encodes it") } },
         act(async ({ agent: name, options }) => {
           if (options.promptB64 === undefined) throw new Error("cns agent exec runs on a device, as the command cns agent queued for it. To start an agent on a device, run cns agent AGENT DEVICE -- PROMPT.");
           const [{ agentExec }, { decodedPrompt }] = await Promise.all([agents(), import("./agents.js")]);
-          process.exitCode = await agentExec({ agent: name, prompt: decodedPrompt(options.promptB64), ...options.model === undefined ? {} : { model: options.model }, ...options.env ? { env: options.env } : {} });
+          process.exitCode = await agentExec({ agent: name, prompt: decodedPrompt(options.promptB64), ...options.model === undefined ? {} : { model: options.model }, ...options.env ? { env: options.env } : {}, ...options.write ? { write: true } : {} });
         })).pipe(describe("Start the agent on this device, as the command cns agent queues does", [
         "cns agent queues this command for a device; it is not meant to be typed. It starts the agent",
         "without a shell, with the prompt on its stdin, reads each --env from this device's mesh secrets",

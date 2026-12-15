@@ -31,6 +31,9 @@ test("cns agent exec starts the agent without a shell, with the prompt on stdin,
   assert.equal(ran.code, 0, ran.stderr);
   assert.equal(ran.stdout, `--print --output-format text --no-session-persistence --permission-mode dontAsk --tools Read,Glob,Grep --disallowedTools mcp__* --model sonnet\n${prompt}`);
   assert.equal(ran.stderr, "to-stderr\n");
+  // --write reaches the agent as its own flags, and only when the queued command has it.
+  const writing = await exec({ agent: "claude", prompt: "hi", write: true });
+  assert.equal(writing.stdout, "--print --output-format text --no-session-persistence --permission-mode dontAsk --tools Read,Glob,Grep,Edit,Write,Bash --allowedTools Edit,Write,Bash --disallowedTools mcp__*\nhi");
 
   // Exit 0 without an answer is not a success; the agent's own failure keeps its status and stderr.
   const silent = await exec({ agent: "codex", prompt: "hi" });

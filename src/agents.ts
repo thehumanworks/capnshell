@@ -16,6 +16,8 @@ export interface AgentRun {
   model?: string;
   /** VAR=cns://MESH/NAME, each a variable the agent reads its key from. */
   env?: string[];
+  /** The agent may change files in its folder and run commands there (cns agent --write). Without it, it may only read. */
+  write?: boolean;
 }
 
 /** The variables an agent may get from a mesh secret: its own provider keys, and nothing that steers what it runs. */
@@ -31,14 +33,19 @@ const BASE64URL = /^[A-Za-z0-9_-]+$/;
 
 /**
  * What the agent is started as: it reads the prompt from stdin, prints its answer to stdout,
- * keeps no session, and may read and search files but not change them or run commands.
+ * keeps no session, and may read and search files but not change them or run commands. With
+ * `write`, it may also edit files and run commands, each by the agent's own means: Claude Code
+ * gets Edit, Write and Bash, approved beforehand, as nobody is there to ask; Codex its
+ * workspace-write sandbox, which keeps writes to the folder; Pi its edit, write and bash tools.
+ * Either way no MCP tools or extensions, and nothing that asks is ever approved.
  */
-export function agentArgv({ agent, model }: Pick<AgentRun, "agent" | "model">): string[] {
+export function agentArgv({ agent, model, write = false }: Pick<AgentRun, "agent" | "model" | "write">): string[] {
   const chosen = model === undefined ? [] : ["--model", model];
   switch (agent) {
-    case "claude": return ["claude", "--print", "--output-format", "text", "--no-session-persistence", "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep", "--disallowedTools", "mcp__*", ...chosen];
-    case "codex": return ["codex", "exec", "--ephemeral", "--sandbox", "read-only", ...chosen, "-"];
-    case "pi": return ["pi", "--print", "--mode", "text", "--no-session", "--no-extensions", "--tools", "read,grep,find,ls", ...chosen];
+    case "claude": return ["claude", "--print", "--output-format", "text", "--no-session-persistence", "--permission-mode", "dontAsk",
+      "--tools", write ? "Read,Glob,Grep,Edit,Write,Bash" : "Read,Glob,Grep", ...write ? ["--allowedTools", "Edit,Write,Bash"] : [], "--disallowedTools", "mcp__*", ...chosen];
+    case "codex": return ["codex", "exec", "--ephemeral", "--sandbox", write ? "workspace-write" : "read-only", ...chosen, "-"];
+    case "pi": return ["pi", "--print", "--mode", "text", "--no-session", "--no-extensions", "--tools", write ? "read,grep,find,ls,edit,write,bash" : "read,grep,find,ls", ...chosen];
   }
 }
 
@@ -63,8 +70,8 @@ export function checkedRun(run: AgentRun): AgentRun {
 
 /** The command queued for the device: cns agent exec there, in words every shell reads alike. */
 export function agentCommand(run: AgentRun): string {
-  const { agent, prompt, model, env = [] } = checkedRun(run);
-  const words = ["cns", "agent", "exec", agent, ...model === undefined ? [] : ["--model", model], ...env.flatMap((binding) => ["--env", binding]),
+  const { agent, prompt, model, env = [], write } = checkedRun(run);
+  const words = ["cns", "agent", "exec", agent, ...write ? ["--write"] : [], ...model === undefined ? [] : ["--model", model], ...env.flatMap((binding) => ["--env", binding]),
     "--prompt-b64", Buffer.from(prompt, "utf8").toString("base64url")];
   return words.join(" ");
 }
