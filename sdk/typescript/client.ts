@@ -2493,6 +2493,7 @@ export class Agent {
     if (flags.cwd !== undefined) { result.push("--cwd", String(flags.cwd)); }
     if (flags.model !== undefined) { result.push("--model", String(flags.model)); }
     if (flags.env !== undefined) { for (const v of flags.env) { result.push("--env", String(v)); } }
+    if (flags.write) { result.push("--write"); }
     if (flags.key !== undefined) { result.push("--key", String(flags.key)); }
     if (flags.at !== undefined) { result.push("--at", String(flags.at)); }
     if (flags.timeout !== undefined) { result.push("--timeout", String(flags.timeout)); }
@@ -2522,6 +2523,7 @@ export class AgentExec {
     if (flags.tokenFile !== undefined) { result.push("--token-file", String(flags.tokenFile)); }
     if (flags.model !== undefined) { result.push("--model", String(flags.model)); }
     if (flags.env !== undefined) { for (const v of flags.env) { result.push("--env", String(v)); } }
+    if (flags.write) { result.push("--write"); }
     if (flags.promptB64 !== undefined) { result.push("--prompt-b64", String(flags.promptB64)); }
     return result;
   }

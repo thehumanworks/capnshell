@@ -6,6 +6,9 @@ manual compatibility check against the real installed `codex`, `claude` and `pi`
 It uses two temporary loopback daemons per selected agent, the checkout's own `cns` and a
 synthetic Git repository. It does not connect to your existing Capnshell mesh or daemon.
 
+The suite covers read-only runs. `cns agent --write` runs (ADR 0037, amendment) are not
+covered by it.
+
 ## Prerequisites and safety
 
 - Linux or macOS, Git, Bash, Bun (the version in `package.json`), installed dependencies

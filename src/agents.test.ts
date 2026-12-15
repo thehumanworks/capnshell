@@ -19,6 +19,19 @@ test("each agent starts read-only, without a saved session, with the model only 
   assert.deepEqual(agentArgv({ agent: "pi" }), ["pi", "--print", "--mode", "text", "--no-session", "--no-extensions", "--tools", "read,grep,find,ls"]);
 });
 
+test("--write, and only --write, gives each agent its tools that edit files and run commands", () => {
+  assert.deepEqual(agentArgv({ agent: "claude", write: true }), ["claude", "--print", "--output-format", "text", "--no-session-persistence", "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep,Edit,Write,Bash", "--allowedTools", "Edit,Write,Bash", "--disallowedTools", "mcp__*"]);
+  assert.deepEqual(agentArgv({ agent: "codex", write: true, model: "gpt-5" }), ["codex", "exec", "--ephemeral", "--sandbox", "workspace-write", "--model", "gpt-5", "-"]);
+  assert.deepEqual(agentArgv({ agent: "pi", write: true }), ["pi", "--print", "--mode", "text", "--no-session", "--no-extensions", "--tools", "read,grep,find,ls,edit,write,bash"]);
+  // A run says so in its queued command, where cns queue and the device's audit log show it; one without it never does.
+  assert.deepEqual(agentCommand({ agent: "claude", prompt: "x", write: true }).split(" ").slice(0, 5), ["cns", "agent", "exec", "claude", "--write"]);
+  for (const agent of ["claude", "codex", "pi"] as const) {
+    assert.ok(!agentCommand({ agent, prompt: "--write" }).includes("--write"));
+    assert.ok(!agentCommand({ agent, prompt: "x", write: false }).includes("--write"));
+    assert.ok(!agentArgv({ agent }).some((word) => /write|Edit|Bash|bash/.test(word)), agent);
+  }
+});
+
 test("a run is refused before anything is queued: unknown agents, empty prompts, models that are not names, and any variable but the agent's own key from a mesh secret", () => {
   const run: AgentRun = { agent: "codex", prompt: "Review it" };
   for (const [patch, said] of [

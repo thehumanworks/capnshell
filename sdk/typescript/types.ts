@@ -1046,6 +1046,8 @@ export interface AgentFlags extends GlobalFlags {
   model?: string;
   /** Give the agent's key from a mesh secret the device reads; given again for more */
   env?: string[];
+  /** Let the agent edit files in its folder and run commands there, for this run (default: it may only read) */
+  write?: boolean;
   /** A name for this run: queuing the same run under it again queues nothing new */
   key?: string;
   /** Start at this local time, HH:MM or YYYY-MM-DDTHH:MM, or once the device is online after that */
@@ -1066,6 +1068,8 @@ export interface AgentExecFlags extends GlobalFlags {
   model?: string;
   /** Give the agent's key from a mesh secret the device reads; given again for more */
   env?: string[];
+  /** Let the agent edit files in its folder and run commands there, for this run (default: it may only read) */
+  write?: boolean;
   /** The prompt, as cns agent encodes it */
   promptB64?: string;
 }
