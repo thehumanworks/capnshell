@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#fff9e9" />
+    <title>Cap’n Shell — One CLI for all your devices</title>
+    <meta
+      name="description"
+      content="Run commands, open shells and move files between your Linux, macOS and Windows devices. Pair once and connect by name with cns."
+    />
+    <link rel="icon" href="shell.svg" />
+    <link rel="preload" href="fonts/FableSerif-Bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+    <script src="sea.js" defer></script>
+    <script src="page.js" defer></script>
+  </head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+        <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13" /></symbol>
+        <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h18m-8-8 8 8-8 8" /></symbol>
+        <symbol id="download" viewBox="0 0 24 24">
+          <path d="M12 2v13m-6-6 6 6 6-6M3 15v5q0 1 1 1h16q1 0 1-1v-5" />
+        </symbol>
+        <symbol id="copy" viewBox="0 0 24 24">
+          <rect x="8" y="8" width="13" height="13" rx="2" />
+          <path d="M15 5V4q0-2-2-2H4Q2 2 2 4v9q0 2 2 2h1" />
+        </symbol>
+        <symbol id="check" viewBox="0 0 24 24"><path d="m3 12 6 6L21 5" /></symbol>
+        <symbol id="github" viewBox="0 0 24 24">
+          <path
+            fill="currentColor"
+            stroke="none"
+            d="M12 .7A11.6 11.6 0 0 0 8.34 23.3c.58.1.8-.25.8-.56v-2.17c-3.25.7-3.94-1.36-3.94-1.36-.53-1.34-1.3-1.7-1.3-1.7-1.05-.72.08-.7.08-.7 1.17.08 1.79 1.2 1.79 1.2 1.04 1.78 2.73 1.27 3.4.97.1-.75.4-1.26.74-1.55-2.6-.3-5.32-1.3-5.32-5.8 0-1.29.45-2.33 1.2-3.16-.12-.3-.52-1.5.11-3.12 0 0 .98-.32 3.22 1.2a11 11 0 0 1 5.86 0C17.2 5.03 18.2 5.35 18.2 5.35c.63 1.63.23 2.82.11 3.12.75.83 1.2 1.87 1.2 3.16 0 4.51-2.73 5.5-5.33 5.8.42.36.8 1.07.8 2.16v3.15c0 .31.2.67.8.56A11.6 11.6 0 0 0 12 .7"
+          />
+        </symbol>
+        <symbol id="star" viewBox="0 0 60 70">
+          <path
+            d="M30 2Q32 29 58 35 33 39 30 68 27 40 2 35 27 30 30 2Z"
+            stroke="currentColor"
+            stroke-width="3"
+            stroke-linejoin="round"
+            fill="#ffc43a"
+          />
+        </symbol>
+        <symbol id="gull" viewBox="0 0 80 34">
+          <path
+            d="M2 4Q29 3 37 29 44 6 77 5"
+            stroke="currentColor"
+            stroke-width="5"
+            fill="none"
+            stroke-linecap="round"
+          />
+        </symbol>
+        <symbol id="cloud" viewBox="0 0 240 88">
+          <g stroke="currentColor" stroke-width="3" fill="none" stroke-linecap="round">
+            <path
+              d="M10 64h216M32 64q3-22 33-21C64 17 87 3 107 4q38 2 42 36c19-12 50 0 52 24M44 77h55m8 0h10m69 5h49"
+            />
+          </g>
+        </symbol>
+      </defs>
+    </svg>
+    <header>
+      <a class="brand" href="#top"><img src="shell.svg" width="44" height="42" alt="" />Cap’n Shell</a>
+      <nav id="links" aria-label="Main">
+        <a href="#features">Features</a>
+        <a href="#start">How it works</a>
+        <a href="https://github.com/thehumanworks/capnshell#readme" target="_blank" rel="noopener"
+          >Docs <svg class="icon"><use href="#external" /></svg
+        ></a>
+      </nav>
+      <a class="button small" href="#install"
+        ><svg class="icon"><use href="#download" /></svg>Install cns</a
+      >
+      <button class="menu" aria-controls="links" aria-expanded="false" aria-label="Menu">
+        <span></span><span></span>
+      </button>
+    </header>
+    <main id="top">
+      <section class="hero" aria-label="Cap’n Shell">
+        <div class="sky" aria-hidden="true">
+          <svg class="cloud c1"><use href="#cloud" /></svg><svg class="cloud c2"><use href="#cloud" /></svg
+          ><svg class="cloud c3"><use href="#cloud" /></svg> <svg class="gull g1"><use href="#gull" /></svg
+          ><svg class="gull g2"><use href="#gull" /></svg><svg class="gull g3"><use href="#gull" /></svg>
+        </div>
+        <div class="intro">
+          <h1 aria-label="Cap’n Shell">
+            <span class="title" aria-hidden="true">
+              <span class="line"><i>C</i><i>A</i><i>P</i><i>’</i><i>N</i></span>
+              <span class="line"><i>S</i><i>H</i><i>E</i><i>L</i><i>L</i></span>
+              <svg class="star"><use href="#star" /></svg>
+              <svg class="rays" viewBox="0 0 60 60">
+                <path
+                  d="M46 26 38 2q-1-4-7 0t10 26ZM30 35 5 16q-4-2-5 5t28 18ZM23 49 4 50q-6 3 0 9t20-5Z"
+                  fill="#ff6036"
+                />
+              </svg>
+              <svg class="swoop" viewBox="0 0 515 38">
+                <path fill="#275dff" d="M5 23Q216-12 503 9c12 1 15 12 4 12Q243 4 6 34C-2 35-2 25 5 23Z" />
+                <path fill="#275dff" d="M145 32Q306 8 454 24q8 5-2 6-150-9-307 7Z" />
+              </svg>
+            </span>
+          </h1>
+          <p>Run commands, open shells, and move files across your devices with one tiny CLI.</p>
+          <div class="actions">
+            <a href="#start" class="button primary"
+              >Get started <svg class="icon"><use href="#arrow" /></svg
+            ></a>
+            <a
+              href="https://github.com/thehumanworks/capnshell"
+              target="_blank"
+              rel="noopener"
+              class="button secondary"
+              ><svg class="icon"><use href="#github" /></svg>View on GitHub</a
+            >
+          </div>
+        </div>
+        <canvas id="horizon" aria-hidden="true"></canvas>
+        <div class="voyage">
+          <button class="ship" aria-label="Make Mint Bear ride a wave" title="Ride a wave">
+            <img
+              width="1374"
+              height="1145"
+              src="captain.webp"
+              fetchpriority="high"
+              alt="Mint Bear steering a golden sailboat with a terminal prompt on its sail"
+            />
+            <svg class="pennant" viewBox="0 0 380 210" aria-hidden="true">
+              <path fill="#ff4e27" stroke="#0c1629" stroke-width="10" stroke-linejoin="round" />
+              <path fill="#101d37" />
+            </svg>
+            <svg class="eyes" viewBox="0 0 1374 1145" aria-hidden="true">
+              <g transform="rotate(-7 453 486)">
+                <rect x="345" y="427" width="60" height="119" rx="28" fill="#0d172c" />
+                <rect x="501" y="427" width="60" height="119" rx="28" fill="#0d172c" />
+                <g class="gaze" fill="#baffdf">
+                  <rect x="355" y="438" width="40" height="96" rx="20" />
+                  <rect x="511" y="438" width="40" height="96" rx="20" />
+                </g>
+              </g>
+            </svg>
+          </button>
+        </div>
+        <canvas id="surf" aria-hidden="true"></canvas>
+        <div class="sea-controls">
+          <a href="#features"
+            ><svg class="icon"><use href="#arrow" /></svg>Scroll to explore</a
+          >
+          <button id="motion" aria-label="Pause animation">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>
+          </button>
+        </div>
+      </section>
+      <section class="features" id="features">
+        <div class="wrap">
+          <img class="fish" alt="" src="fish.svg" loading="lazy" />
+          <div class="kicker">Features</div>
+          <h2>One CLI, all your devices.</h2>
+          <div class="demo">
+            <div class="choices">
+              <details open name="feature">
+                <summary>Remote shells</summary>
+                <p>
+                  Open a terminal on a paired device by name. Leave a session running and pick it up later
+                  from another machine.
+                </p>
+              </details>
+              <details name="feature">
+                <summary>File transfers</summary>
+                <p>
+                  Copy a file in either direction or mount a remote folder as a drive. Only devices with file
+                  access can use it.
+                </p>
+              </details>
+              <details name="feature">
+                <summary>Parallel commands</summary>
+                <p>Run one command on several devices at once. Each line tells you which machine sent it.</p>
+              </details>
+              <details name="feature">
+                <summary>Private connections</summary>
+                <p>
+                  Pair once and choose what each device can do. Connections stay encrypted end to end, even
+                  through a relay.
+                </p>
+              </details>
+            </div>
+            <div class="terminal">
+              <div class="bar">
+                <span></span>laptop
+                <button class="copy" aria-label="Copy command">
+                  <svg class="icon"><use href="#copy" /></svg>
+                </button>
+              </div>
+              <pre aria-label="Example terminal session"><code>$ cns shell studio
+studio $ hostname
+studio
+studio $ </code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="setup wrap" id="start">
+        <div class="kicker">How it works</div>
+        <h2>Get underway.<img src="lighthouse.svg" class="beacon" alt="" loading="lazy" /></h2>
+        <div class="course">
+          <svg aria-hidden="true" class="route"><path /></svg>
+          <ol>
+            <li id="install">
+              <h3>Install cns</h3>
+              <p>
+                Use <a href="https://mise.jdx.dev/" target="_blank" rel="noopener">mise</a> on both devices or
+                <a
+                  href="https://github.com/thehumanworks/capnshell/releases/latest"
+                  target="_blank"
+                  rel="noopener"
+                  >download a release</a
+                >
+                for macOS, Linux or Windows.
+              </p>
+              <div class="command"><code>mise use -g github:thehumanworks/capnshell</code></div>
+            </li>
+            <li>
+              <h3>Pair your devices</h3>
+              <p>On the device you want to reach, start cns and ask for a pairing code.</p>
+              <div class="command"><code>cns up&#10;cns pair</code></div>
+              <p>
+                On the other device, enter the code you received in place of this example. Compare
+                fingerprints and confirm on both devices.
+              </p>
+              <div class="command"><code>cns pair 42-orbit-canyon-velvet</code></div>
+            </li>
+            <li>
+              <h3>Connect by name</h3>
+              <p>Replace <code>studio</code> with your paired device’s name to open an interactive shell.</p>
+              <div class="command"><code>cns shell studio</code></div>
+            </li>
+          </ol>
+        </div>
+        <a
+          class="button primary"
+          href="https://github.com/thehumanworks/capnshell#usage"
+          target="_blank"
+          rel="noopener"
+          >Read the docs <svg class="icon"><use href="#external" /></svg
+        ></a>
+      </section>
+    </main>
+    <footer>
+      <a class="brand" href="#top"><img src="shell.svg" width="44" height="42" alt="" />Cap’n Shell</a
+      ><a href="#top">Back to top ↑</a>
+    </footer>
+    <div id="notice" role="status"></div>
+  </body>
+</html>
