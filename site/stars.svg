@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 800" fill="#fff8dc">
+  <defs>
+    <path id="spark" d="M0-12Q1-1 9 0 1 1 0 12-1 1-9 0-1-1 0-12"/>
+    <g id="dots">
+      <circle r="1.8" cx="24" cy="41"/><circle r="2.2" cx="67" cy="145"/><circle r="1.1" cx="207" cy="90"/>
+      <circle r="1.6" cx="290" cy="15"/><circle r="1.4" cx="365" cy="165"/><circle r="2" cx="436" cy="112"/>
+      <circle r="1.8" cx="112" cy="232"/><circle r="1.1" cx="328" cy="266"/><circle r="1.9" cx="445" cy="247"/>
+      <circle r="1.5" cx="216" cy="190"/><circle r="1.6" cx="189" cy="41"/>
+    </g>
+  </defs>
+  <g opacity=".54">
+    <use href="#dots" x="26" y="91"/><use href="#dots" x="503" y="14"/><use href="#dots" x="953" y="80"/>
+    <use href="#dots" x="-27" y="375"/><use href="#dots" x="464" y="348"/><use href="#dots" x="988" y="402"/>
+  </g>
+  <use href="#spark" x="673" y="363"/><use href="#spark" x="862" y="150"/><use href="#spark" x="1275" y="186"/>
+  <use href="#spark" x="946" y="273"/><use href="#spark" x="1392" y="449"/><use href="#spark" x="628" y="566"/>
+  <use href="#spark" x="352" y="118"/><use href="#spark" x="64" y="375"/>
+  <path stroke="#9be2ff" stroke-width="1.5" stroke-dasharray="3 6" fill="none" opacity=".65" d="m1169 167 64-24 42 43 62-30 38 34"/>
+  <circle r="4" cx="1169" cy="167"/><circle r="4" cx="1233" cy="143"/><circle r="4" cx="1337" cy="156"/><circle r="4" cx="1375" cy="190"/>
+</svg>

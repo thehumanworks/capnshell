@@ -81,6 +81,7 @@
     <main id="top">
       <section class="hero" aria-label="Cap’n Shell">
         <div class="sky" aria-hidden="true">
+          <div class="starlight"><span></span></div>
           <svg class="cloud c1"><use href="#cloud" /></svg><svg class="cloud c2"><use href="#cloud" /></svg
           ><svg class="cloud c3"><use href="#cloud" /></svg> <svg class="gull g1"><use href="#gull" /></svg
           ><svg class="gull g2"><use href="#gull" /></svg><svg class="gull g3"><use href="#gull" /></svg>
@@ -124,6 +125,8 @@
               width="1374"
               height="1145"
               src="captain.webp"
+              srcset="captain-small.webp 804w, captain.webp 1374w"
+              sizes="(max-width: 499px) 91vw, (max-width: 760px) 457px, 45vw"
               fetchpriority="high"
               alt="Mint Bear steering a golden sailboat with a terminal prompt on its sail"
             />
@@ -148,6 +151,16 @@
           <a href="#features"
             ><svg class="icon"><use href="#arrow" /></svg>Scroll to explore</a
           >
+          <button id="night" aria-label="Night sailing" aria-pressed="false" title="Sail at night">
+            <svg class="icon moon" viewBox="0 0 24 24">
+              <path d="M21 14A10 10 0 0 1 10 2a10 10 0 1 0 11 12Z" />
+              <path d="M17 2v6m-3-3h6" />
+            </svg>
+            <svg class="icon sun" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="5" />
+              <path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2" />
+            </svg>
+          </button>
           <button id="motion" aria-label="Pause animation">
             <svg class="icon" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>
           </button>
@@ -186,17 +199,40 @@
                 </p>
               </details>
             </div>
-            <div class="terminal">
-              <div class="bar">
-                <span></span>laptop
-                <button class="copy" aria-label="Copy command">
-                  <svg class="icon"><use href="#copy" /></svg>
-                </button>
-              </div>
-              <pre aria-label="Example terminal session"><code>$ cns shell studio
+            <div class="dive">
+              <img
+                src="octopus.webp"
+                alt=""
+                class="octopus"
+                width="1100"
+                height="647"
+                loading="lazy"
+                decoding="async"
+                fetchpriority="low"
+              />
+              <img
+                src="octopus.webp"
+                alt=""
+                class="octopus grip"
+                width="1100"
+                height="647"
+                loading="lazy"
+                decoding="async"
+                fetchpriority="low"
+              />
+              <div class="bubbles" aria-hidden="true"><i></i><i></i><i></i></div>
+              <div class="terminal">
+                <div class="bar">
+                  <span></span>laptop
+                  <button class="copy" aria-label="Copy command">
+                    <svg class="icon"><use href="#copy" /></svg>
+                  </button>
+                </div>
+                <pre aria-label="Example terminal session"><code>$ cns shell studio
 studio $ hostname
 studio
 studio $ </code></pre>
+              </div>
             </div>
           </div>
         </div>
@@ -210,7 +246,8 @@ studio $ </code></pre>
             <li id="install">
               <h3>Install cns</h3>
               <p>
-                Use <a href="https://mise.jdx.dev/" target="_blank" rel="noopener">mise</a> on both devices or
+                Install on both devices with
+                <a href="https://mise.jdx.dev/" target="_blank" rel="noopener">mise</a> or
                 <a
                   href="https://github.com/thehumanworks/capnshell/releases/latest"
                   target="_blank"
@@ -219,7 +256,31 @@ studio $ </code></pre>
                 >
                 for macOS, Linux or Windows.
               </p>
-              <div class="command"><code>mise use -g github:thehumanworks/capnshell</code></div>
+              <div class="methods" aria-label="Installation method" role="group">
+                <button aria-pressed="true" data-method="mise">mise</button>
+                <button aria-pressed="false" data-method="script">Shell script</button>
+                <button aria-pressed="false" data-method="manual">Manual</button>
+              </div>
+              <div id="mise" class="method">
+                <div class="command"><code>mise use -g github:thehumanworks/capnshell</code></div>
+              </div>
+              <div id="script" class="method" hidden>
+                <p>On macOS or Linux, this script downloads the latest release and checks its checksum.</p>
+                <!-- prettier-ignore -->
+                <div class="command"><code>curl -fsSL https://github.com/thehumanworks/capnshell/releases/latest/download/install.sh | sh</code></div>
+              </div>
+              <div id="manual" class="method" hidden>
+                <p>
+                  Choose your operating system and CPU from the
+                  <a
+                    href="https://github.com/thehumanworks/capnshell/releases/latest"
+                    target="_blank"
+                    rel="noopener"
+                    >release assets</a
+                  >. Check the archive against <code>SHA256SUMS</code>, then extract <code>cns</code> or
+                  <code>cns.exe</code> into a folder on your PATH.
+                </p>
+              </div>
             </li>
             <li>
               <h3>Pair your devices</h3>

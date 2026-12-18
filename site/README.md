@@ -17,6 +17,6 @@ Visit <http://localhost:3000/>. The site uses relative asset URLs and needs no b
 
 ## Artwork and fonts
 
-Mint Bear is adapted from the [Mint Bear plugin](https://github.com/nothumancode/plugins/tree/main/mint-bear). The captain illustration is an original generated adaptation using the face and seated pose references.
+Mint Bear is adapted from the [Mint Bear plugin](https://github.com/nothumancode/plugins/tree/main/mint-bear). The captain illustration uses the face and seated pose references. The octopus was generated as companion artwork, using the captain as a style reference.
 
-Fable Serif, Codex Sans and Codex Mono are from [agenTTF](https://github.com/nothumancode/agenttf). Keep both SIL Open Font License notices with the web fonts in `fonts/`.
+Fable Serif, Codex Sans and Codex Mono are from [agenTTF](https://github.com/nothumancode/agenttf). These web fonts are subset to Latin characters, common punctuation and arrows. Keep both SIL Open Font License notices with the web fonts in `fonts/`.

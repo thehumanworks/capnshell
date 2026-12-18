@@ -89,6 +89,8 @@ const route = course.querySelector("svg");
 const fish = document.querySelector(".fish");
 const lighthouse = document.querySelector(".beacon");
 const demo = document.querySelector(".demo");
+const dive = document.querySelector(".dive");
+const bubbles = document.querySelectorAll(".bubbles i");
 const steps = [...course.querySelectorAll("li")];
 let pending = false;
 const clamp = (t) => Math.max(0, Math.min(1, t));
@@ -120,8 +122,9 @@ function progress() {
   pending = false;
   const still = reduced.matches || heroScene.dataset.still === "true";
   const viewport = window.innerHeight;
-  const demoTop = demo.getBoundingClientRect().top;
+  const demoTop = demo.parentElement.getBoundingClientRect().top + demo.offsetTop;
   const top = course.getBoundingClientRect().top;
+  const peek = still ? 1 : clamp((viewport - demoTop - dive.offsetTop) / (viewport * 0.28));
   const entry = still ? 1 : clamp((viewport - demoTop) / (viewport * 0.53));
   const distance = still ? 0.5 : clamp(1 - demoTop / viewport);
   const path = still || !route.clientHeight ? 1 : clamp((viewport * 0.74 - top) / route.clientHeight);
@@ -135,6 +138,13 @@ function progress() {
     (8 - distance * 22) +
     "deg)";
   demo.style.translate = "0 " + (1 - entry) * 60 + "px";
+  dive.style.setProperty("--rise", (1 - peek) ** 2 * 26 + "%");
+  dive.style.setProperty("--grip", clamp(peek * 5 - 4));
+  bubbles.forEach((bubble, i) => {
+    bubble.style.translate = still
+      ? "none"
+      : Math.sin(distance * 9 + i * 2) * 10 + "px " + (1 - distance) * 38 + "px";
+  });
   lighthouse.style.translate = "0 " + (still ? 0 : clamp(top / viewport) * 30) + "px";
 }
 function requestProgress() {
@@ -180,5 +190,17 @@ document.querySelectorAll(".copy").forEach((button) => {
       notice.textContent = "";
     }, 2000);
     setTimeout(() => use.setAttribute("href", "#copy"), 1600);
+  };
+});
+
+// Keep all three installation paths available without OS detection.
+const methods = document.querySelectorAll(".methods button");
+methods.forEach((button) => {
+  button.onclick = () => {
+    methods.forEach((option) => {
+      const selected = button === option;
+      option.setAttribute("aria-pressed", selected);
+      document.getElementById(option.dataset.method).hidden = !selected;
+    });
   };
 });

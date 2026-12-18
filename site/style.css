@@ -441,7 +441,7 @@ canvas {
   rotate: 90deg;
   animation: down 2.3s infinite;
 }
-#motion {
+.sea-controls button {
   display: grid;
   place-items: center;
   border: 1.6px solid;
@@ -453,7 +453,7 @@ canvas {
     background 0.2s,
     color 0.2s;
 }
-#motion:hover {
+.sea-controls button:hover {
   background: var(--paper);
   color: var(--blue);
 }
@@ -538,7 +538,7 @@ h2 {
 }
 .demo {
   display: grid;
-  grid-template-columns: 42% 50%;
+  grid-template-columns: 40% 46%;
   justify-content: space-between;
   align-items: center;
 }
@@ -567,7 +567,7 @@ details[open] summary {
   color: var(--gold);
 }
 details[open] summary:after {
-  content: "−";
+  content: "→";
 }
 details p {
   padding: 0 25px 24px 0;
@@ -583,10 +583,8 @@ details p {
 .terminal {
   border: 3px solid var(--ink);
   box-shadow: 7px 8px var(--ink);
-  transform: rotate(-2deg);
-  min-height: 18em;
+  min-height: 14em;
   position: relative;
-  transition: rotate 0.35s;
 }
 .bar,
 .command {
@@ -701,6 +699,8 @@ footer {
   border-top: 2px solid var(--ink);
 }
 #notice {
+  width: max-content;
+  max-width: calc(100% - 32px);
   position: fixed;
   z-index: 10;
   bottom: 32px;
@@ -777,9 +777,6 @@ h3,
   stroke-width: 3;
   stroke-dasharray: 4 9;
   stroke-linecap: round;
-}
-.terminal:hover {
-  rotate: 2deg;
 }
 pre b {
   font-weight: 500;
@@ -994,7 +991,7 @@ details[open] p {
   .sea-controls a {
     font-size: 11px;
   }
-  #motion {
+  .sea-controls button {
     width: 34px;
     height: 34px;
   }
@@ -1048,7 +1045,6 @@ details[open] p {
   .terminal {
     min-height: 14em;
     box-shadow: 4px 5px var(--ink);
-    transform: rotate(-1deg);
   }
   pre {
     padding: 1.5em 1em;
@@ -1156,9 +1152,6 @@ details[open] p {
   details[open] p {
     animation: none;
   }
-  .terminal:hover {
-    rotate: none;
-  }
 }
 @media (scripting: none) {
   .ship img {
@@ -1178,5 +1171,267 @@ details[open] p {
   }
   .hero:after {
     height: calc(210px + min(74vw, 380px));
+  }
+}
+
+/* The terminal sits between the arms. The upper fingers overlap the bar. */
+.dive {
+  position: relative;
+  isolation: isolate;
+  transform: rotate(-2deg);
+  padding-top: 31%;
+}
+.terminal {
+  font-size: clamp(13px, 1.19vw, 18px);
+}
+.octopus {
+  position: absolute;
+  width: 136%;
+  left: -18%;
+  top: -2%;
+  pointer-events: none;
+  z-index: -1;
+}
+.octopus {
+  height: auto;
+  translate: 0 var(--rise, 0);
+}
+.grip {
+  z-index: 1;
+  opacity: var(--grip, 1);
+  clip-path: polygon(
+    45% 30%,
+    84% 29%,
+    85% 41%,
+    82.5% 42%,
+    81.3% 46%,
+    80% 48%,
+    74% 48%,
+    74% 41%,
+    59% 41%,
+    59% 50%,
+    45% 49%
+  );
+}
+.bubbles {
+  position: absolute;
+  top: -1%;
+  left: 23%;
+  width: 18%;
+  height: 28%;
+}
+.bubbles i {
+  position: absolute;
+  border: 2px solid #98dcff;
+  border-radius: 50%;
+  width: 23%;
+  aspect-ratio: 1;
+  bottom: 0;
+  left: 14%;
+}
+.bubbles i:nth-child(2) {
+  width: 12%;
+  bottom: 36%;
+  left: 55%;
+}
+.bubbles i:nth-child(3) {
+  width: 17%;
+  bottom: 65%;
+  left: 29%;
+}
+.bubbles i::before {
+  content: "";
+  position: absolute;
+  top: 17%;
+  left: 20%;
+  width: 28%;
+  height: 19%;
+  background: var(--paper);
+  border-radius: 50%;
+  rotate: -36deg;
+}
+.methods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45em;
+  margin-bottom: 14px;
+}
+.methods button {
+  padding: 0.46em 1em;
+  border-radius: 50px;
+  border: 1.5px solid;
+  font-weight: 700;
+  font-size: 16px;
+}
+.methods button[aria-pressed="true"] {
+  color: var(--paper);
+  background: var(--ink);
+}
+.methods button:hover {
+  box-shadow: 0 2px var(--blue);
+}
+@media (max-width: 760px) {
+  .dive {
+    width: min(94%, 465px);
+    margin: auto;
+    padding-top: min(29%, 145px);
+  }
+  .octopus {
+    width: 119%;
+    left: -9.5%;
+    top: 3%;
+  }
+
+  .methods button {
+    font-size: 14px;
+    padding: 0.53em 0.85em;
+  }
+}
+@media (scripting: none) {
+  .methods {
+    display: none;
+  }
+}
+
+/* Night sailing */
+#night {
+  margin-left: auto;
+  margin-right: 12px;
+}
+.sun,
+.night .moon {
+  display: none;
+}
+.night .sun {
+  display: block;
+}
+#night:hover svg {
+  transform: rotate(-18deg);
+}
+.night {
+  --blue: #153b99;
+}
+.night body {
+  background: #111e40;
+  color: var(--paper);
+}
+.night header .brand img,
+.night footer img {
+  filter: invert(1);
+}
+.night .small,
+.night .secondary,
+.night nav.open,
+.night li:before {
+  color: var(--ink);
+}
+.night .primary {
+  background: #2c58ea;
+  box-shadow: 0 4px #03091b;
+}
+.night .hero {
+  background:
+    radial-gradient(ellipse 70% 64% at 75% 92%, #536cb5 0%, transparent 100%),
+    linear-gradient(#111e40, #192e60 70%, #48428e);
+}
+.night .command,
+.night .terminal {
+  background: #080f27;
+}
+.night .methods button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--gold);
+}
+.night p a:hover {
+  color: var(--gold);
+}
+.night .cloud {
+  color: #819fdf;
+}
+.night .gull {
+  display: none;
+}
+.night nav a::after {
+  background: var(--gold);
+}
+.night .star {
+  color: #151e47;
+  filter: drop-shadow(0 0 10px #ffd36c99);
+}
+.night .swoop path {
+  fill: #80dbff;
+}
+.night .route {
+  stroke: #73cfff;
+}
+.night .ship img {
+  filter: drop-shadow(0 0 4px #ffefad44);
+}
+.night .starlight {
+  position: absolute;
+  inset: 0;
+  background: url(stars.svg) center top / max(830px, 100%) auto repeat-y;
+}
+.night .starlight span {
+  position: absolute;
+  width: 5vw;
+  aspect-ratio: 1;
+  top: 19%;
+  left: 53%;
+  border-radius: 50%;
+  box-shadow: -1.45vw 1vw 0 -0.12vw #fff1be;
+  transform: rotate(-20deg);
+}
+@media (max-width: 760px) {
+  .night .starlight {
+    top: -120%;
+    background-size: 720px auto;
+  }
+  .night .starlight span {
+    top: 59%;
+    left: 14%;
+    width: 10vw;
+    box-shadow: -3.3vw 2vw 0 -0.6vw #fff1be;
+  }
+  .sea-controls button {
+    width: 42px;
+    height: 42px;
+  }
+  #night {
+    margin-right: 8px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .night .starlight span {
+    animation: moonrise 0.7s ease-out both;
+  }
+  @keyframes moonrise {
+    from {
+      translate: 0 45%;
+      opacity: 0;
+    }
+  }
+}
+.bar {
+  padding: clamp(14px, 1.6vw, 22px) 15px 4px 26px;
+}
+.terminal pre {
+  padding: 1.6em 1.25em;
+}
+@media (max-width: 1100px) and (min-width: 761px) {
+  .dive {
+    margin-right: 6%;
+  }
+  .terminal pre {
+    padding: 1.4em 0.9em;
+  }
+}
+@media (max-width: 760px) {
+  .bar {
+    padding: 10px 12px 3px 24px;
+  }
+
+  .terminal pre {
+    padding: 1.2em 1em;
   }
 }

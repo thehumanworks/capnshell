@@ -10,7 +10,9 @@
   const reduce = matchMedia("(prefers-reduced-motion: reduce)");
   const ink = "#101d37",
     foam = "#fffcf0",
-    blue = "#2356ef";
+    day = ["#92dcff", "#3999fa", "#2356ef"],
+    night = ["#64a5dd", "#3466c5", "#153b99"];
+  let palette = day;
   const { sin, cos, PI } = Math;
   let width, height, size, base, unit, left, mobile;
   let time = 0,
@@ -31,8 +33,8 @@
     mobile = width <= 760;
     unit = Math.min(size / 535, 1.65);
     // Restrict both high-DPI buffers to the water and spray.
-    const scale = Math.min(devicePixelRatio, 2);
-    const seaHeight = Math.min(height, Math.ceil(height - base + 0.055 * size + height * 0.05 + 205 * unit));
+    const scale = Math.min(devicePixelRatio, 1.75, 3000 / width);
+    const seaHeight = Math.min(height, Math.ceil(height - base + 0.055 * size + height * 0.05 + 155 * unit));
     for (const ctx of [back, front]) {
       ctx.canvas.width = Math.round(width * scale);
       ctx.canvas.height = Math.round(seaHeight * scale);
@@ -73,13 +75,14 @@
   function layer(ctx, depth, color, edge) {
     ctx.beginPath();
     ctx.moveTo(-5, height + 4);
-    for (let x = -5; x < width + 10; x += 4) ctx.lineTo(x, water(x, depth));
+    for (let x = -5; x < width + 10; x += Math.max(4, size / 90)) ctx.lineTo(x, water(x, depth));
     ctx.lineTo(width + 5, height + 4);
     paint(ctx, color, 2.5, edge);
   }
 
   function ripples(ctx, depth, color, count, offset) {
     ctx.lineCap = "round";
+    ctx.beginPath();
     for (let i = 0; i < count; i++) {
       const span = width + 220;
       const x =
@@ -87,15 +90,14 @@
       const y = water(x, depth) + (13 + 11 * cos(i * 12.94) + offset) * unit;
       if (depth > 0 && x < width * 0.06 + 200 && y > height * 0.965 - 46) continue;
       const length = (19 + 13 * sin(i * 41 + time * 0.6)) * unit;
-      ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.bezierCurveTo(x + length * 0.45, y - 3 * unit, x + length * 0.65, y + 2 * unit, x + length, y - 1);
       if (i % 3 === 0) {
         ctx.moveTo(x + length + 8 * unit, y - 1);
         ctx.lineTo(x + length + 11 * unit, y - 2);
       }
-      paint(ctx, null, 2.5, color);
     }
+    paint(ctx, null, 2.5, color);
   }
 
   function splash(x, y, direction, amount) {
@@ -156,7 +158,11 @@
 
   // A traveling wave from the fixed hoist to the free tip. The two
   // edges taper together but have slightly different tension.
+  let lastPennant = -1;
   function pennant() {
+    // The small cloth reads smoothly at 30 fps even on high-refresh displays.
+    if (time - lastPennant < 0.031) return;
+    lastPennant = time;
     function point(s, edge) {
       const wave = Math.sin(9 * s - time * 4.3);
       const x = 362 - edge * 14 - (319 - edge * 14) * s + 9 * sin(9 * s - time * 4.3) * s;
@@ -170,8 +176,8 @@
       return x.toFixed(1) + " " + y.toFixed(1);
     }
     let outline = "M" + point(0, 0);
-    for (let i = 1; i <= 36; i++) outline += "L" + point(i / 36, 0);
-    for (let i = 35; i >= 0; i--) outline += "L" + point(i / 36, 1);
+    for (let i = 1; i <= 24; i++) outline += "L" + point(i / 24, 0);
+    for (let i = 23; i >= 0; i--) outline += "L" + point(i / 24, 1);
     cloth.setAttribute("d", outline + "Q332 101 362 55Z");
     let shading = "";
     for (const [s, e] of [
@@ -198,9 +204,11 @@
   }
 
   function expression() {
-    lookX += (aimX - lookX) * 0.1;
-    lookY += (aimY - lookY) * 0.1;
-    gaze.setAttribute("transform", "translate(" + lookX + " " + lookY + ")");
+    if (Math.abs(aimX - lookX) > 0.1 || Math.abs(aimY - lookY) > 0.1) {
+      lookX += (aimX - lookX) * 0.1;
+      lookY += (aimY - lookY) * 0.1;
+      gaze.setAttribute("transform", "translate(" + lookX + " " + lookY + ")");
+    }
     const blink = Math.abs((time % 5.3) - 4.2);
     for (let i = 0; i < eyes.length; i++) {
       const close = i ? Math.min(blink, Math.abs(time - jump - 0.4) * 0.38) : blink;
@@ -209,7 +217,7 @@
   }
   hero.addEventListener("pointermove", (event) => {
     aimX = Math.tanh(((event.clientX - left - size * 0.33) / size) * 3) * 10;
-    aimY = Math.tanh(((event.clientY - hero.getBoundingClientRect().top - base + size * 0.5) / size) * 3) * 7;
+    aimY = Math.tanh(((event.clientY + window.scrollY - base + size * 0.5) / size) * 3) * 7;
   });
   hero.addEventListener("pointerleave", () => {
     aimX = aimY = 0;
@@ -239,18 +247,22 @@
     title.style.translate = -scroll * width * 0.09 + "px 0";
     back.clearRect(0, 0, width, height);
     front.clearRect(0, 0, width, height);
-    layer(back, -1.05, "#92dcff", ink);
+    layer(back, -1.05, palette[0], ink);
     ripples(back, -1.05, foam, 18, 2);
-    layer(front, 0, "#3999fa", ink);
+    layer(front, 0, palette[1], ink);
     ripples(front, 0, "#cdf4ff", 22, 2);
     splash(middle + size * 0.325, water(middle + size * 0.325), 1, 1 + leap);
     splash(middle - size * 0.39, water(middle - size * 0.39), -1, 0.8 + leap);
-    layer(front, 1.15, blue, ink);
+    layer(front, 1.15, palette[2], ink);
     ripples(front, 1.15, "#79baff", 19, 4);
     ripples(front, 1.15, "#4987fd", 14, 44);
   }
 
   function animate(now) {
+    if (previous && now - previous < 1000 / 65) {
+      frame = requestAnimationFrame(animate);
+      return;
+    }
     if (previous) time += Math.min(0.05, (now - previous) / 1000);
     previous = now;
     render();
@@ -268,9 +280,27 @@
     ship.setAttribute("aria-label", paused ? "Make Mint Bear wink" : "Make Mint Bear ride a wave");
     ship.title = paused ? "Wink" : "Ride a wave";
     control.querySelector("path").setAttribute("d", paused ? "M6 4 19 12 6 20Z" : "M8 5v14M16 5v14");
-    if (!paused && visible) frame = requestAnimationFrame(animate);
+    if (!paused && visible && !document.hidden) frame = requestAnimationFrame(animate);
   }
 
+  const theme = document.getElementById("night");
+  function setNight(enabled) {
+    palette = enabled ? night : day;
+    document.documentElement.classList.toggle("night", enabled);
+    document.querySelector('meta[name="theme-color"]').content = enabled ? "#111e40" : "#fff9e9";
+    theme.setAttribute("aria-pressed", enabled);
+    theme.title = enabled ? "Sail by day" : "Sail at night";
+    if (paused && width) render();
+  }
+  theme.onclick = () => {
+    setNight(palette === day);
+    try {
+      localStorage.setItem("cns-night", String(palette === night));
+    } catch {}
+  };
+  try {
+    setNight(localStorage.getItem("cns-night") === "true");
+  } catch {}
   control.onclick = () => {
     paused = !paused;
     sync();
@@ -291,6 +321,7 @@
       ship.classList.toggle("wink");
     } else if (time - jump > 1) jump = time;
   };
+  document.addEventListener("visibilitychange", sync);
   const sizing = new ResizeObserver(resize);
   sizing.observe(hero);
   sizing.observe(voyage);
