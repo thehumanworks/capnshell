@@ -33,12 +33,15 @@
   --blue: #2356ef;
   --gold: #ffca42;
   --gutter: 6vw;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
   --display: Fable, Georgia, serif;
 }
 * {
   box-sizing: border-box;
 }
 html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   scroll-behavior: smooth;
 }
 body {
@@ -48,6 +51,10 @@ body {
   font:
     400 18px/1.5 Codex,
     sans-serif;
+  overflow-x: clip;
+}
+/* Keep the fish's entrance inside the page even when the waves overflow .features. */
+main {
   overflow-x: clip;
 }
 a,
@@ -417,8 +424,18 @@ canvas {
     0 100%
   );
 }
-#surf {
+#surf,
+.spray {
   z-index: 1;
+}
+.spray {
+  transform-origin: 50% 81.69%;
+}
+/* Reserve scroll frames for the boat and sea. The sky resumes at rest. */
+.underway .sky svg,
+.underway .star,
+.underway .sea-controls a svg {
+  animation-play-state: paused;
 }
 .sea-controls {
   position: absolute;
@@ -537,6 +554,7 @@ h2 {
   -webkit-text-stroke: 0.018em;
 }
 .demo {
+  position: relative;
   display: grid;
   grid-template-columns: 40% 46%;
   justify-content: space-between;
@@ -881,7 +899,7 @@ details[open] p {
     --gutter: 5.5vw;
   }
   header {
-    height: 76px;
+    height: clamp(54px, 10svh, 76px);
   }
   .brand {
     font-size: clamp(20px, 5.6vw, 28px);
@@ -931,10 +949,16 @@ details[open] p {
     gap: 20px;
   }
   .hero {
-    height: auto;
-    display: flex;
-    flex-direction: column;
-    min-height: min(100svh, 1010px);
+    /* Stable with both browser bars open. The ship fits what's left after the
+       copy, so a third line of text doesn't push the helm below the fold. */
+    --depth: calc(clamp(64px, 20svh - 65px, 102px) + var(--safe-bottom));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: max-content minmax(min(32vw, 18svh), 1fr);
+    gap: clamp(12px, 3svh, 32px);
+    height: min(100svh, 1010px);
+    min-height: min-content;
+    padding-bottom: var(--depth);
   }
   .intro {
     left: 0;
@@ -943,12 +967,12 @@ details[open] p {
     text-align: center;
     position: relative;
     top: auto;
-    padding-top: clamp(98px, 13svh, 133px);
+    padding-top: clamp(65px, 12.3svh, 124px);
   }
   h1 {
     margin: 0 auto 0.34em;
     line-height: 0.9;
-    font-size: min(19vw, 92px);
+    font-size: min(19vw, clamp(43px, 10svh, 92px));
   }
   .title {
     translate: -0.035em;
@@ -971,7 +995,7 @@ details[open] p {
   .actions {
     justify-content: center;
     gap: 12px;
-    margin-top: 20px;
+    margin-top: clamp(12px, 2.4svh, 20px);
   }
   .actions .button {
     font-size: clamp(14px, 3.6vw, 17px);
@@ -980,20 +1004,19 @@ details[open] p {
     gap: 0.45em;
   }
   .voyage {
-    left: 50%;
-    width: min(91vw, 490px);
-    margin-left: max(-45.5vw, -245px);
-    bottom: 102px;
+    position: relative;
+    inset: auto;
+    place-self: end center;
+    height: 100%;
+    max-height: 75.833vw;
+    width: auto;
+    aspect-ratio: 1374 / 1145;
   }
   .sea-controls {
-    bottom: 2%;
+    bottom: calc(1.8% + var(--safe-bottom));
   }
   .sea-controls a {
     font-size: 11px;
-  }
-  .sea-controls button {
-    width: 34px;
-    height: 34px;
   }
   .gull {
     width: 7vw;
@@ -1091,35 +1114,25 @@ details[open] p {
   .setup h2 {
     font-size: min(9vw, 56px);
   }
-  .hero::after {
-    content: "";
-    display: block;
-    height: calc(153px + min(74vw, 380px));
-    min-height: 0;
-  }
   .sky {
-    top: auto;
-    bottom: 0;
-    height: calc(142px + min(74vw, 380px));
+    grid-row: 2 / 3;
+    top: -12px;
+    bottom: calc(-1 * var(--depth));
+    height: auto;
   }
 }
 @media (min-width: 500px) and (max-width: 760px) {
   .voyage {
-    width: min(79vw, 457px);
-    margin-left: max(-39.5vw, -228.5px);
+    max-height: min(65.83vw, 381px);
   }
   .intro {
-    padding-top: clamp(96px, 11.4svh, 120px);
+    padding-top: clamp(65px, 11.8svh, 120px);
   }
   h1 {
-    font-size: 84px;
+    font-size: min(84px, 11svh);
   }
   .intro p {
     font-size: 17px;
-  }
-  .hero::after,
-  .sky {
-    height: calc(144px + min(65vw, 380px));
   }
 }
 @media (max-width: 370px) {
@@ -1131,6 +1144,124 @@ details[open] p {
   }
   .actions .button {
     font-size: 13px;
+  }
+  .intro p {
+    font-size: 15px;
+  }
+}
+
+/* On short, wide screens give the captain a column alongside the copy. */
+@media (min-width: 480px) and (max-width: 1024px) and (max-height: 600px) and (min-aspect-ratio: 11/10) {
+  :root {
+    --gutter: 5vw;
+    --mast: clamp(50px, 16svh, 72px);
+  }
+  header {
+    height: var(--mast);
+  }
+  .brand {
+    font-size: clamp(21px, 3.4vw, 27px);
+  }
+  .small {
+    font-size: 13px;
+  }
+  nav {
+    top: var(--mast);
+  }
+  .hero {
+    display: grid;
+    grid-template-columns: 51% 49%;
+    grid-template-rows: 1fr;
+    gap: 0;
+    height: 100svh;
+    min-height: min-content;
+    padding: var(--mast) var(--gutter) calc(64px + var(--safe-bottom));
+  }
+  .intro {
+    position: relative;
+    inset: auto;
+    align-self: center;
+    transform: none;
+    padding: 0 0 clamp(0px, 10svh - 32px, 24px);
+    text-align: left;
+  }
+  h1 {
+    font-size: min(9.4vw, 13svh);
+    margin: 0 0 0.31em;
+  }
+  .intro p {
+    margin: 0;
+    max-width: 21em;
+    font-size: clamp(13px, min(2.15vw, 4.3svh), 17px);
+    line-height: 1.3;
+  }
+  .actions {
+    margin-top: clamp(9px, 3.5svh, 18px);
+    justify-content: flex-start;
+    gap: 1.4vw;
+  }
+  .actions .button {
+    font-size: clamp(13px, min(1.9vw, 4.1svh), 16px);
+    height: 2.95em;
+    padding: 0 0.7em;
+    gap: 0.4em;
+    white-space: nowrap;
+  }
+  .voyage {
+    position: relative;
+    inset: auto;
+    place-self: end center;
+    aspect-ratio: 1374 / 1145;
+    width: auto;
+    height: 100%;
+    min-height: 0;
+    max-height: 36vw;
+  }
+  .sky {
+    grid-row: auto;
+    inset: 0;
+    height: 100%;
+  }
+  .gull {
+    width: 3.6vw;
+    height: 1.7vw;
+  }
+  .g1 {
+    left: 48%;
+    top: 29%;
+  }
+  .g2 {
+    left: 53%;
+    top: 24%;
+  }
+  .c1 {
+    left: 42%;
+    top: 42%;
+    width: 12vw;
+    height: 5vw;
+  }
+  .c2 {
+    right: -3%;
+    top: 21%;
+    width: 14vw;
+    height: 6vw;
+  }
+  .c3 {
+    display: none;
+  }
+  .sea-controls {
+    bottom: calc(7px + var(--safe-bottom));
+  }
+  @media (max-width: 575px) {
+    .hero {
+      grid-template-columns: 56% 44%;
+    }
+    .voyage {
+      max-height: 32vw;
+    }
+    .actions .icon {
+      display: none;
+    }
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1166,11 +1297,10 @@ details[open] p {
   .hero {
     background: linear-gradient(to top, var(--blue) 17%, transparent 17%);
   }
-  .voyage {
-    bottom: 17%;
-  }
-  .hero:after {
-    height: calc(210px + min(74vw, 380px));
+  @media (min-width: 761px) {
+    .voyage {
+      bottom: 17%;
+    }
   }
 }
 
@@ -1194,11 +1324,9 @@ details[open] p {
 }
 .octopus {
   height: auto;
-  translate: 0 var(--rise, 0);
 }
 .grip {
   z-index: 1;
-  opacity: var(--grip, 1);
   clip-path: polygon(
     45% 30%,
     84% 29%,
@@ -1382,7 +1510,7 @@ details[open] p {
   box-shadow: -1.45vw 1vw 0 -0.12vw #fff1be;
   transform: rotate(-20deg);
 }
-@media (max-width: 760px) {
+@media (max-width: 760px) and (orientation: portrait) {
   .night .starlight {
     top: -120%;
     background-size: 720px auto;
@@ -1393,10 +1521,8 @@ details[open] p {
     width: 10vw;
     box-shadow: -3.3vw 2vw 0 -0.6vw #fff1be;
   }
-  .sea-controls button {
-    width: 42px;
-    height: 42px;
-  }
+}
+@media (max-width: 760px) {
   #night {
     margin-right: 8px;
   }

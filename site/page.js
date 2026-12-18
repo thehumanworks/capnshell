@@ -92,71 +92,101 @@ const demo = document.querySelector(".demo");
 const dive = document.querySelector(".dive");
 const bubbles = document.querySelectorAll(".bubbles i");
 const steps = [...course.querySelectorAll("li")];
-let pending = false;
+const compact = matchMedia("(max-width: 760px)");
+const octopus = dive.querySelectorAll(".octopus");
+const grip = dive.querySelector(".grip");
 const clamp = (t) => Math.max(0, Math.min(1, t));
+let viewport, demoTop, diveTop, courseTop, routeHeight;
+let lastDistance, lastPath, lastBeacon, lastPeek;
+let pending = false;
+let scrollTop = window.scrollY;
 
-function drawRoute() {
-  const middle = steps[1].offsetTop + 26;
-  const end = steps[2].offsetTop + 26;
-  route.setAttribute("height", end);
-  route.setAttribute("width", 70);
-  route
-    .querySelector("path")
-    .setAttribute(
-      "d",
-      "M26 26 C-44 110 94 " +
-        (middle - 95) +
-        " 26 " +
-        middle +
-        " C-76 " +
-        (middle + 135) +
-        " 114 " +
-        (end - 135) +
-        " 26 " +
-        end,
-    );
+// Keep layout reads out of scroll frames. The demo moves, so measure its
+// normal position relative to the untransformed wrapper, not its live box.
+function measure() {
+  scrollTop = window.scrollY;
+  viewport = compact.matches ? Math.min(window.innerHeight, heroScene.offsetHeight) : window.innerHeight;
+  demoTop = demo.parentElement.getBoundingClientRect().top + scrollTop + demo.offsetTop;
+  diveTop = demoTop + dive.offsetTop;
+  courseTop = course.getBoundingClientRect().top + scrollTop;
+  routeHeight = 0;
+  if (route.getClientRects().length) {
+    const middle = steps[1].offsetTop + 26;
+    const end = steps[2].offsetTop + 26;
+    routeHeight = end;
+    route.setAttribute("height", end);
+    route.setAttribute("width", 70);
+    route
+      .querySelector("path")
+      .setAttribute(
+        "d",
+        `M26 26 C-44 110 94 ${middle - 95} 26 ${middle} C-76 ${middle + 135} 114 ${end - 135} 26 ${end}`,
+      );
+  }
+  lastDistance = lastPath = lastBeacon = lastPeek = undefined;
   requestProgress();
 }
 
 function progress() {
   pending = false;
   const still = reduced.matches || heroScene.dataset.still === "true";
-  const viewport = window.innerHeight;
-  const demoTop = demo.parentElement.getBoundingClientRect().top + demo.offsetTop;
-  const top = course.getBoundingClientRect().top;
-  const peek = still ? 1 : clamp((viewport - demoTop - dive.offsetTop) / (viewport * 0.28));
-  const entry = still ? 1 : clamp((viewport - demoTop) / (viewport * 0.53));
-  const distance = still ? 0.5 : clamp(1 - demoTop / viewport);
-  const path = still || !route.clientHeight ? 1 : clamp((viewport * 0.74 - top) / route.clientHeight);
-  route.style.clipPath = "inset(0 -100% " + (1 - path) * 100 + "% -100%)";
-  fish.style.transform =
-    "translate(" +
-    (42 - distance * 64) +
-    "%, " +
-    (Math.sin(distance * 8) * 14 - 10) +
-    "%) rotate(" +
-    (8 - distance * 22) +
-    "deg)";
-  demo.style.translate = "0 " + (1 - entry) * 60 + "px";
-  dive.style.setProperty("--rise", (1 - peek) ** 2 * 26 + "%");
-  dive.style.setProperty("--grip", clamp(peek * 5 - 4));
-  bubbles.forEach((bubble, i) => {
-    bubble.style.translate = still
-      ? "none"
-      : Math.sin(distance * 9 + i * 2) * 10 + "px " + (1 - distance) * 38 + "px";
-  });
-  lighthouse.style.translate = "0 " + (still ? 0 : clamp(top / viewport) * 30) + "px";
+  const bottom = scrollTop + viewport;
+  const distance = still ? 0.5 : clamp((bottom - demoTop) / viewport);
+  const entry = still ? 1 : clamp((bottom - demoTop) / (viewport * 0.53));
+  const peek = still ? 1 : clamp((bottom - diveTop) / (viewport * 0.28));
+  const beacon = still ? 0 : clamp((courseTop - scrollTop) / viewport);
+  const path = still || !routeHeight ? 1 : clamp((scrollTop + viewport * 0.74 - courseTop) / routeHeight);
+  if (path !== lastPath) {
+    if (routeHeight) route.style.clipPath = `inset(0 -100% ${(1 - path) * 100}% -100%)`;
+    lastPath = path;
+  }
+  if (beacon !== lastBeacon) {
+    lighthouse.style.transform = beacon ? `translateY(${beacon * 30}px)` : "";
+    lastBeacon = beacon;
+  }
+  if (distance !== lastDistance) {
+    fish.style.transform = `translate3d(${42 - distance * 64}%,${Math.sin(distance * 8) * 14 - 10}%,0) rotate(${8 - distance * 22}deg)`;
+    demo.style.transform = compact.matches || entry === 1 ? "" : `translateY(${(1 - entry) * 60}px)`;
+    bubbles.forEach((bubble, i) => {
+      bubble.style.transform = still
+        ? "none"
+        : `translate3d(${Math.sin(distance * 9 + i * 2) * 10}px,${(1 - distance) * 38}px,0)`;
+    });
+    lastDistance = distance;
+  }
+  if (peek !== lastPeek) {
+    const rise = (1 - peek) ** 2;
+    dive.style.translate = compact.matches && rise ? `0 ${rise * 42}px` : "";
+    for (const arm of octopus) {
+      arm.style.transform = compact.matches || !rise ? "" : `translateY(${rise * 26}%)`;
+    }
+    grip.style.opacity = compact.matches ? "" : clamp(peek * 5 - 4);
+    lastPeek = peek;
+  }
 }
 function requestProgress() {
   if (!pending) requestAnimationFrame(progress);
   pending = true;
 }
-new ResizeObserver(drawRoute).observe(course);
-window.addEventListener("scroll", requestProgress, { passive: true });
-window.addEventListener("resize", requestProgress);
-motion.addEventListener("click", requestProgress);
-reduced.addEventListener("change", requestProgress);
-drawRoute();
+const geometry = new ResizeObserver(measure);
+for (const section of [heroScene, demo.parentElement, demo, course, lighthouse.parentElement])
+  geometry.observe(section);
+window.addEventListener(
+  "scroll",
+  () => {
+    const y = window.scrollY;
+    if (scrollTop === y) return;
+    scrollTop = y;
+    requestProgress();
+  },
+  { passive: true },
+);
+window.addEventListener("resize", () => {
+  if (!compact.matches && window.innerHeight !== viewport) measure();
+});
+motion.addEventListener("click", measure);
+reduced.addEventListener("change", measure);
+measure();
 
 const notice = document.querySelector("#notice");
 let hide;

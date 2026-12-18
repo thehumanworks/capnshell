@@ -23,13 +23,14 @@
           bun = pkgs.callPackage ./nix/bun.nix { };
           capnweb-shell = pkgs.callPackage ./nix/package.nix { inherit bun; };
           portless = pkgs.callPackage ./nix/portless.nix { };
+          site = pkgs.callPackage ./nix/site.nix { };
         in
         {
-          inherit capnweb-shell portless;
+          inherit capnweb-shell portless site;
           cns = capnweb-shell;
           default = capnweb-shell;
           usage = pkgs.callPackage ./nix/usage.nix { };
-          site = pkgs.callPackage ./nix/site.nix { };
+          test-site = pkgs.callPackage ./nix/site-test.nix { inherit site; };
           cns-site = pkgs.writeShellApplication {
             name = "cns-site";
             runtimeInputs = [
