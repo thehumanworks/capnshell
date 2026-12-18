@@ -1275,6 +1275,8 @@ nix flake check
 
 `nix develop` opens a shell with the pinned Bun and the [usage](https://usage.jdx.dev) CLI, which reads what `cns --usage-spec` prints and writes the [TypeScript client](#typescript-client). `nix build .#usage` builds that `usage` alone.
 
+Interactive shells also start the [landing page](site/README.md) with live reload and print its Portless URL. Use `nix develop .#site` for just the website or `CNS_SITE_AUTOSTART=0 nix develop` to skip startup. Run `cns-site stop` to stop the background server. `nix build .#site` puts the static site in `result/`.
+
 To install it from GitHub without a checkout:
 
 ```sh
